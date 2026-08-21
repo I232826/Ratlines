@@ -127,7 +127,7 @@ func TestFilterForUnknownDeviceGetsNothing(t *testing.T) {
 }
 
 func TestServerServesFilteredViewAndRequiresToken(t *testing.T) {
-	srv := NewServer(testNetwork(), "secret")
+	srv := NewServer(testNetwork(), "secret", "")
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -157,7 +157,7 @@ func TestServerServesFilteredViewAndRequiresToken(t *testing.T) {
 }
 
 func TestServerAnnounceUpdatesEndpoint(t *testing.T) {
-	srv := NewServer(testNetwork(), "")
+	srv := NewServer(testNetwork(), "", "")
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -176,7 +176,7 @@ func TestServerAnnounceUpdatesEndpoint(t *testing.T) {
 }
 
 func TestServerAnnounceRejectsKeyMismatch(t *testing.T) {
-	srv := NewServer(testNetwork(), "")
+	srv := NewServer(testNetwork(), "", "")
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -215,7 +215,7 @@ func TestServerCertAuth(t *testing.T) {
 	}
 	certJSON, _ := json.Marshal(deviceCert)
 
-	srv := NewServer(testNetwork(), "")
+	srv := NewServer(testNetwork(), "", "")
 	srv.SetTrustAnchors(ta)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

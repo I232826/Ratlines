@@ -1,0 +1,539 @@
+'use strict';
+
+const App = {
+  token: sessionStorage.getItem('ratlines_token') || '',
+  data: {},
+  pollTimer: null,
+
+  async api(path, opts = {}) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (this.token) headers['Authorization'] = 'Bearer ' + this.token;
+    const resp = await fetch(path, { ...opts, headers });
+    if (resp.status === 401) {
+      this.logout();
+      throw new Error('unauthorized');
+    }
+    if (!resp.ok) throw new Error(await resp.text());
+    if (resp.status === 200 || resp.status === 201) {
+      const ct = resp.headers.get('content-type') || '';
+      if (ct.includes('json')) return resp.json();
+    }
+    return null;
+  },
+
+  login(token) {
+    this.token = token;
+    sessionStorage.setItem('ratlines_token', token);
+  },
+
+  logout() {
+    this.token = '';
+    sessionStorage.removeItem('ratlines_token');
+    if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
+    location.hash = '#/login';
+    this.render();
+  },
+
+  el(tag, attrs, ...children) {
+    const e = document.createElement(tag);
+    if (attrs) Object.entries(attrs).forEach(([k, v]) => {
+      if (k === 'className') e.className = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2).toLowerCase(), v);
+      else e.setAttribute(k, v);
+    });
+    children.flat().forEach(c => {
+      if (c == null) return;
+      e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+    });
+    return e;
+  },
+
+  mount(el) {
+    const root = document.getElementById('app');
+    root.innerHTML = '';
+    root.appendChild(el);
+  },
+
+  async render() {
+    const hash = location.hash || '#/';
+    if (!this.token && hash !== '#/login') {
+      location.hash = '#/login';
+      return this.renderLogin();
+    }
+    if (hash === '#/login') return this.renderLogin();
+    if (hash === '#/nodes') return this.renderPage('nodes', renderNodes);
+    if (hash === '#/roles') return this.renderPage('roles', renderRoles);
+    if (hash === '#/revocations') return this.renderPage('revocations', renderRevocations);
+    if (hash === '#/topology') return this.renderPage('topology', renderTopology);
+    return this.renderPage('dashboard', renderDashboard);
+  },
+
+  renderLogin() {
+    if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
+    const { el, mount } = this;
+    const errEl = el('div', { className: 'login-error' });
+    const input = el('input', { type: 'password', placeholder: 'Bearer token' });
+    const btn = el('button', { className: 'btn-primary', onClick: async () => {
+      const tok = input.value.trim();
+      if (!tok) return;
+      this.login(tok);
+      try {
+        await this.api('/v1/admin/network');
+        location.hash = '#/';
+        this.render();
+      } catch {
+        errEl.textContent = 'Authentication failed';
+        this.logout();
+      }
+    }}, 'Log in');
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') btn.click(); });
+    mount(el('div', { className: 'login-wrap' },
+      el('div', { className: 'login-box' },
+        el('div', { className: 'login-logo' },
+          el('div', { className: 'wordmark' },
+            el('span', { className: 'wordmark-line' }),
+            'RATLINES',
+            el('span', { className: 'wordmark-line' })
+          ),
+          el('div', { className: 'tagline' }, 'SAFE NOT SECRET')
+        ),
+        input, btn, errEl
+      )
+    ));
+  },
+
+  async renderPage(name, renderFn) {
+    const { el, mount } = this;
+    const nav = [
+      ['#/', 'Dashboard'],
+      ['#/nodes', 'Nodes'],
+      ['#/roles', 'Roles'],
+      ['#/revocations', 'Revocations'],
+      ['#/topology', 'Topology'],
+    ];
+
+    const sidebar = el('nav', { className: 'sidebar' },
+      el('div', { className: 'sidebar-brand' },
+        el('div', { className: 'wordmark' },
+          el('span', { className: 'wordmark-line' }),
+          'RATLINES',
+          el('span', { className: 'wordmark-line' })
+        ),
+        el('span', { className: 'tagline' }, 'SAFE NOT SECRET')
+      ),
+      ...nav.map(([href, label]) =>
+        el('a', {
+          href,
+          className: (location.hash || '#/') === href ? 'active' : ''
+        }, label)
+      ),
+      el('button', { className: 'logout', onClick: () => this.logout() }, 'Log out')
+    );
+
+    const content = el('div', { className: 'main' });
+    mount(el('div', { className: 'app' }, sidebar, content));
+
+    try {
+      await renderFn.call(this, content);
+    } catch (err) {
+      content.innerHTML = '<p style="color:var(--red)">Error: ' + err.message + '</p>';
+    }
+
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.pollTimer = setInterval(() => {
+      if ((location.hash || '#/') === '#/' || location.hash === '#/nodes') {
+        renderFn.call(this, content).catch(() => {});
+      }
+    }, 15000);
+  },
+
+  confirm(title, msg) {
+    return new Promise(resolve => {
+      const { el } = this;
+      const overlay = el('div', { className: 'confirm-overlay' },
+        el('div', { className: 'confirm-box' },
+          el('h3', null, title),
+          el('p', null, msg),
+          el('div', { className: 'actions' },
+            el('button', { onClick: () => { overlay.remove(); resolve(false); } }, 'Cancel'),
+            el('button', { className: 'btn-danger', onClick: () => { overlay.remove(); resolve(true); } }, 'Confirm')
+          )
+        )
+      );
+      document.body.appendChild(overlay);
+    });
+  }
+};
+
+async function renderDashboard(container) {
+  const [devs, network] = await Promise.all([
+    this.api('/v1/admin/devices'),
+    this.api('/v1/admin/network')
+  ]);
+
+  const online = devs.filter(d => d.status === 'online').length;
+  const idle = devs.filter(d => d.status === 'idle').length;
+  const inactive = devs.filter(d => d.status === 'inactive').length;
+  const revoked = (network.revoked || []).length;
+
+  const { el } = this;
+  container.innerHTML = '';
+  container.appendChild(el('h1', null, 'Dashboard'));
+
+  const statRow = el('div', { className: 'stat-row' },
+    statCard(el, 'Total Devices', devs.length, ''),
+    statCard(el, 'Online', online, 'color:var(--green)'),
+    statCard(el, 'Idle', idle, 'color:var(--yellow)'),
+    statCard(el, 'Inactive', inactive, ''),
+    statCard(el, 'Revoked', revoked, revoked > 0 ? 'color:var(--red)' : '')
+  );
+  container.appendChild(statRow);
+
+  // Role distribution
+  const roleCounts = {};
+  devs.forEach(d => (d.roles || []).forEach(r => { roleCounts[r] = (roleCounts[r] || 0) + 1; }));
+  const roleCard = el('div', { className: 'role-card' },
+    el('h3', null, 'Role Distribution'),
+    ...Object.entries(roleCounts).sort((a, b) => b[1] - a[1]).map(([role, count]) =>
+      el('div', { style: 'display:flex;justify-content:space-between;padding:.25rem 0' },
+        el('span', { className: 'badge badge-role' }, role),
+        el('span', null, String(count))
+      )
+    )
+  );
+  container.appendChild(roleCard);
+
+  // Recent activity
+  const seen = devs.filter(d => d.last_seen).sort((a, b) =>
+    new Date(b.last_seen) - new Date(a.last_seen)
+  ).slice(0, 10);
+  if (seen.length > 0) {
+    const actCard = el('div', { className: 'role-card' },
+      el('h3', null, 'Recent Announcements'),
+      ...seen.map(d => el('div', { style: 'display:flex;justify-content:space-between;padding:.25rem 0' },
+        el('span', null, d.name),
+        el('span', { className: 'mono', style: 'color:var(--text-dim)' }, timeAgo(d.last_seen))
+      ))
+    );
+    container.appendChild(actCard);
+  }
+}
+
+async function renderNodes(container) {
+  const devs = await this.api('/v1/admin/devices');
+  const { el } = this;
+  container.innerHTML = '';
+
+  const header = el('div', { className: 'section-header' },
+    el('h1', null, 'Nodes')
+  );
+  container.appendChild(header);
+
+  const table = el('table', null,
+    el('thead', null, el('tr', null,
+      el('th', null, 'Name'), el('th', null, 'Roles'), el('th', null, 'Mesh IP'),
+      el('th', null, 'Endpoint'), el('th', null, 'Status'), el('th', null, 'Last Seen'),
+      el('th', null, '')
+    )),
+    el('tbody', null,
+      ...devs.map(d => el('tr', null,
+        el('td', null, el('strong', null, d.name)),
+        el('td', null, ...(d.roles || []).map(r => el('span', { className: 'badge badge-role' }, r))),
+        el('td', { className: 'mono' }, d.mesh_ip),
+        el('td', { className: 'mono' }, d.endpoint || '-'),
+        el('td', null, statusBadge(el, d.status)),
+        el('td', { className: 'mono' }, d.last_seen ? timeAgo(d.last_seen) : '-'),
+        el('td', null, el('button', { className: 'btn-danger', onClick: async () => {
+          if (await this.confirm('Revoke ' + d.name + '?', 'Public key: ' + d.public_key)) {
+            await this.api('/v1/admin/revoke', {
+              method: 'POST',
+              body: JSON.stringify({ public_key: d.public_key, reason: 'revoked via admin UI' })
+            });
+            renderNodes.call(this, container);
+          }
+        }}, 'Revoke'))
+      ))
+    )
+  );
+  const wrap = el('div', { className: 'table-wrap' });
+  wrap.appendChild(table);
+  container.appendChild(wrap);
+}
+
+async function renderRoles(container) {
+  const [policy, devs] = await Promise.all([
+    this.api('/v1/admin/policy'),
+    this.api('/v1/admin/devices')
+  ]);
+
+  const counts = {};
+  devs.forEach(d => (d.roles || []).forEach(r => { counts[r] = (counts[r] || 0) + 1; }));
+
+  const { el } = this;
+  container.innerHTML = '';
+  container.appendChild(el('h1', null, 'Roles'));
+
+  (policy.roles || []).forEach(role => {
+    const targets = (role.rules || []).flatMap(r => r.to || []);
+    const caps = (role.capabilities || []);
+    const channels = (role.channels || []);
+
+    const card = el('div', { className: 'role-card' },
+      el('h3', null,
+        role.name,
+        el('span', { style: 'font-weight:400;color:var(--text-dim);margin-left:.5rem;font-size:.85rem' },
+          (counts[role.name] || 0) + ' devices'
+        )
+      ),
+      el('div', { className: 'meta' },
+        el('div', null, 'Reaches: ',
+          targets.length ? targets.map(t =>
+            el('span', { className: 'badge badge-role' }, t)
+          ) : [el('span', { style: 'color:var(--text-dim)' }, 'none')]
+        ),
+        caps.length ? el('div', { style: 'margin-top:.3rem' }, 'Capabilities: ',
+          ...caps.map(c => el('span', { className: 'badge', style: 'background:rgba(219,109,40,.15);color:var(--orange);margin-right:.25rem' }, c))
+        ) : null,
+        channels.length ? el('div', { style: 'margin-top:.3rem' }, 'Channels: ',
+          ...channels.map(c => el('span', { className: 'badge', style: 'background:rgba(88,166,255,.12);color:var(--accent);margin-right:.25rem' }, c))
+        ) : null
+      )
+    );
+    container.appendChild(card);
+  });
+}
+
+async function renderRevocations(container) {
+  const [revoked, devs] = await Promise.all([
+    this.api('/v1/admin/revoked'),
+    this.api('/v1/admin/devices')
+  ]);
+
+  const { el } = this;
+  container.innerHTML = '';
+
+  container.appendChild(el('h1', null, 'Revocations'));
+
+  // Revoke form
+  const select = el('select', null,
+    el('option', { value: '' }, '-- Select device --'),
+    ...devs.map(d => el('option', { value: d.public_key }, d.name + ' (' + d.public_key.slice(0, 12) + '...)'))
+  );
+  const reasonInput = el('input', { type: 'text', placeholder: 'Reason for revocation' });
+  const form = el('div', { className: 'role-card', style: 'margin-bottom:1.5rem' },
+    el('h3', null, 'Revoke a Device'),
+    el('div', { className: 'form-group' }, el('label', null, 'Device'), select),
+    el('div', { className: 'form-group' }, el('label', null, 'Reason'), reasonInput),
+    el('button', { className: 'btn-danger', onClick: async () => {
+      const pk = select.value;
+      if (!pk) return;
+      const name = select.options[select.selectedIndex].textContent;
+      if (await this.confirm('Revoke?', 'Revoke ' + name + '?')) {
+        await this.api('/v1/admin/revoke', {
+          method: 'POST',
+          body: JSON.stringify({ public_key: pk, reason: reasonInput.value || 'no reason' })
+        });
+        renderRevocations.call(this, container);
+      }
+    }}, 'Revoke')
+  );
+  container.appendChild(form);
+
+  // Current revocations
+  if (revoked.length === 0) {
+    container.appendChild(el('p', { style: 'color:var(--text-dim)' }, 'No revoked keys.'));
+    return;
+  }
+
+  const keyToName = {};
+  devs.forEach(d => { keyToName[d.public_key] = d.name; });
+
+  const table = el('table', null,
+    el('thead', null, el('tr', null,
+      el('th', null, 'Public Key'), el('th', null, 'Device')
+    )),
+    el('tbody', null,
+      ...revoked.map(key => el('tr', null,
+        el('td', { className: 'mono' }, el('span', { className: 'truncate', title: key }, key)),
+        el('td', null, keyToName[key] || '-')
+      ))
+    )
+  );
+  const tableWrap = el('div', { className: 'table-wrap' });
+  tableWrap.appendChild(table);
+  container.appendChild(tableWrap);
+}
+
+async function renderTopology(container) {
+  const topo = await this.api('/v1/admin/topology');
+  const { el } = this;
+  container.innerHTML = '';
+  container.appendChild(el('h1', null, 'Network Topology'));
+
+  const W = 800, H = 500;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+
+  const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+  const marker = document.createElementNS('http://www.w3.org/2000/svg', 'marker');
+  marker.setAttribute('id', 'arrow');
+  marker.setAttribute('viewBox', '0 0 10 6');
+  marker.setAttribute('refX', '28');
+  marker.setAttribute('refY', '3');
+  marker.setAttribute('markerWidth', '8');
+  marker.setAttribute('markerHeight', '6');
+  marker.setAttribute('orient', 'auto-start-reverse');
+  const arrowPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  arrowPath.setAttribute('d', 'M0,0 L10,3 L0,6 Z');
+  arrowPath.setAttribute('fill', '#3a3a32');
+  marker.appendChild(arrowPath);
+  defs.appendChild(marker);
+  svg.appendChild(defs);
+
+  const roleColors = {
+    owner: '#a088c0', server: '#7dba6a', desktop: '#d4c9a8',
+    mobile: '#d4a932', guest: '#9e9a8e'
+  };
+
+  const nodes = topo.nodes.map((n, i) => ({
+    ...n,
+    x: W / 2 + (Math.cos(i * 2 * Math.PI / topo.nodes.length)) * 150,
+    y: H / 2 + (Math.sin(i * 2 * Math.PI / topo.nodes.length)) * 150,
+    vx: 0, vy: 0
+  }));
+
+  const nameToIdx = {};
+  nodes.forEach((n, i) => { nameToIdx[n.name] = i; });
+
+  // Force simulation
+  for (let iter = 0; iter < 200; iter++) {
+    // Repulsion
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        let dx = nodes[j].x - nodes[i].x;
+        let dy = nodes[j].y - nodes[i].y;
+        let dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        let force = 8000 / (dist * dist);
+        let fx = dx / dist * force;
+        let fy = dy / dist * force;
+        nodes[i].vx -= fx; nodes[i].vy -= fy;
+        nodes[j].vx += fx; nodes[j].vy += fy;
+      }
+    }
+    // Attraction along tunnels
+    topo.tunnels.forEach(t => {
+      const a = nodes[nameToIdx[t.from]], b = nodes[nameToIdx[t.to]];
+      if (!a || !b) return;
+      let dx = b.x - a.x, dy = b.y - a.y;
+      let dist = Math.sqrt(dx * dx + dy * dy) || 1;
+      let force = (dist - 160) * 0.05;
+      let fx = dx / dist * force, fy = dy / dist * force;
+      a.vx += fx; a.vy += fy;
+      b.vx -= fx; b.vy -= fy;
+    });
+    // Center gravity
+    nodes.forEach(n => {
+      n.vx += (W / 2 - n.x) * 0.005;
+      n.vy += (H / 2 - n.y) * 0.005;
+    });
+    // Apply + dampen
+    nodes.forEach(n => {
+      n.x += n.vx * 0.3;
+      n.y += n.vy * 0.3;
+      n.vx *= 0.7; n.vy *= 0.7;
+      n.x = Math.max(40, Math.min(W - 40, n.x));
+      n.y = Math.max(40, Math.min(H - 40, n.y));
+    });
+  }
+
+  // Draw tunnels
+  topo.tunnels.forEach(t => {
+    const a = nodes[nameToIdx[t.from]], b = nodes[nameToIdx[t.to]];
+    if (!a || !b) return;
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', a.x); line.setAttribute('y1', a.y);
+    line.setAttribute('x2', b.x); line.setAttribute('y2', b.y);
+    line.setAttribute('stroke', '#3a3a32');
+    line.setAttribute('stroke-width', '2');
+    svg.appendChild(line);
+  });
+
+  // Draw reach arrows
+  topo.reach.forEach(r => {
+    const a = nodes[nameToIdx[r.from]], b = nodes[nameToIdx[r.to]];
+    if (!a || !b) return;
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', a.x); line.setAttribute('y1', a.y);
+    line.setAttribute('x2', b.x); line.setAttribute('y2', b.y);
+    line.setAttribute('stroke', 'none');
+    line.setAttribute('stroke-width', '0');
+    line.setAttribute('marker-end', 'url(#arrow)');
+    svg.appendChild(line);
+  });
+
+  // Draw nodes
+  nodes.forEach(n => {
+    const color = roleColors[(n.roles || [])[0]] || '#8b949e';
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+
+    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('cx', n.x); circle.setAttribute('cy', n.y);
+    circle.setAttribute('r', '18');
+    circle.setAttribute('fill', color);
+    circle.setAttribute('fill-opacity', '0.2');
+    circle.setAttribute('stroke', color);
+    circle.setAttribute('stroke-width', '2');
+    g.appendChild(circle);
+
+    const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    text.setAttribute('x', n.x); text.setAttribute('y', n.y + 30);
+    text.setAttribute('text-anchor', 'middle');
+    text.setAttribute('fill', '#e8e4da');
+    text.setAttribute('font-size', '11');
+    text.setAttribute('font-family', "'SF Mono', Consolas, monospace");
+    text.textContent = n.name;
+    g.appendChild(text);
+
+    const roleText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    roleText.setAttribute('x', n.x); roleText.setAttribute('y', n.y + 4);
+    roleText.setAttribute('text-anchor', 'middle');
+    roleText.setAttribute('fill', color);
+    roleText.setAttribute('font-size', '10');
+    roleText.setAttribute('font-weight', '600');
+    roleText.setAttribute('font-family', "'SF Mono', Consolas, monospace");
+    roleText.textContent = (n.roles || [])[0] || '';
+    g.appendChild(roleText);
+
+    svg.appendChild(g);
+  });
+
+  const wrap = el('div', { className: 'topo-wrap' });
+  wrap.appendChild(svg);
+  container.appendChild(wrap);
+}
+
+// Helpers
+function statCard(el, label, value, style) {
+  return el('div', { className: 'stat-card' },
+    el('div', { className: 'label' }, label),
+    el('div', { className: 'value', style: style || '' }, String(value))
+  );
+}
+
+function statusBadge(el, status) {
+  const cls = { online: 'badge-online', idle: 'badge-idle', inactive: 'badge-inactive' };
+  return el('span', { className: 'badge ' + (cls[status] || 'badge-inactive') }, status);
+}
+
+function timeAgo(iso) {
+  const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+  return Math.floor(s / 86400) + 'd ago';
+}
+
+// Boot
+window.addEventListener('hashchange', () => App.render());
+App.render();

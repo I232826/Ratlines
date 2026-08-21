@@ -111,17 +111,20 @@ func (h *HTTPSource) auth(req *http.Request) {
 //
 // Both can be active simultaneously; a request passes if either succeeds.
 type Server struct {
-	mu      sync.RWMutex
-	net     Network
-	token   string
-	anchors *cert.TrustAnchors
+	mu        sync.RWMutex
+	net       Network
+	token     string
+	anchors   *cert.TrustAnchors
+	statePath string
+	lastSeen  map[string]time.Time
 }
 
 // NewServer returns a coordinator serving the given initial state.
 // Pass an empty token to disable bearer auth. Pass nil anchors to
-// disable cert auth. At least one should be set.
-func NewServer(n Network, token string) *Server {
-	return &Server{net: n, token: token}
+// disable cert auth. At least one should be set. statePath is the
+// path to the network state JSON file (used by the admin save endpoint).
+func NewServer(n Network, token, statePath string) *Server {
+	return &Server{net: n, token: token, statePath: statePath, lastSeen: make(map[string]time.Time)}
 }
 
 // SetTrustAnchors enables certificate-based authentication on the
@@ -160,10 +163,19 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/network", s.handleNetwork)
 	mux.HandleFunc("/v1/announce", s.handleAnnounce)
+	mux.Handle("/v1/admin/", s.adminHandler())
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 	return mux
+}
+
+// LastSeen returns the last announce timestamp for a device.
+func (s *Server) LastSeen(name string) (time.Time, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	t, ok := s.lastSeen[name]
+	return t, ok
 }
 
 func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
@@ -213,6 +225,7 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.net.Devices[i].Endpoint = a.Endpoint
+		s.lastSeen[a.Name] = time.Now()
 		w.WriteHeader(http.StatusOK)
 		return
 	}

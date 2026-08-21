@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"ratlines/pkg/coord"
+	"ratlines/pkg/webui"
 )
 
 func main() {
@@ -44,10 +45,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	srv := coord.NewServer(network, *token)
+	srv := coord.NewServer(network, *token, *statePath)
+	mux := http.NewServeMux()
+	mux.Handle("/", srv.Handler())
+	mux.Handle("/ui/", http.StripPrefix("/ui", webui.Handler()))
 	httpSrv := &http.Server{
 		Addr:              *addr,
-		Handler:           srv.Handler(),
+		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
