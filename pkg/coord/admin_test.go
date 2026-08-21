@@ -30,6 +30,16 @@ func adminPost(ts *httptest.Server, path, token string, body any) (*http.Respons
 	return http.DefaultClient.Do(req)
 }
 
+func adminPut(ts *httptest.Server, path, token string, body any) (*http.Response, error) {
+	data, _ := json.Marshal(body)
+	req, _ := http.NewRequest("PUT", ts.URL+path, bytes.NewReader(data))
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return http.DefaultClient.Do(req)
+}
+
 func TestAdminNetworkRequiresAuth(t *testing.T) {
 	srv := NewServer(testNetwork(), "secret", "")
 	ts := httptest.NewServer(srv.Handler())

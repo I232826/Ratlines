@@ -2,18 +2,29 @@ package coord
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
 
+// RoomPermissions controls who can read/post/manage a specific room.
+// Empty slices mean no restriction (all roles allowed for that action).
+type RoomPermissions struct {
+	Read    []string `json:"read,omitempty"`
+	Post    []string `json:"post,omitempty"`
+	Manage  []string `json:"manage,omitempty"`
+}
+
 // ChatRoom is a named channel devices can send messages to.
 type ChatRoom struct {
-	Name        string    `json:"name"`
-	Description string    `json:"description,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	Pinned      bool      `json:"pinned,omitempty"`
+	Name        string           `json:"name"`
+	Description string           `json:"description,omitempty"`
+	CreatedAt   time.Time        `json:"created_at"`
+	Pinned      bool             `json:"pinned,omitempty"`
+	Permissions *RoomPermissions `json:"permissions,omitempty"`
 }
 
 // ChatMessage is a single message in a room.
@@ -53,6 +64,7 @@ func (s *Server) chatHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/admin/rooms", s.handleRooms)
 	mux.HandleFunc("/v1/admin/rooms/", s.handleRoom)
+	mux.HandleFunc("/v1/admin/chat/permissions", s.handleChatPermissions)
 	return mux
 }
 
@@ -152,6 +164,17 @@ func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if sub == "permissions" {
+		s.handleRoomPermissions(w, r, roomName)
+		return
+	}
+
+	// DELETE /v1/admin/rooms/{name}/messages/{id}
+	if strings.HasPrefix(sub, "messages/") {
+		s.handleMessageDelete(w, r, roomName, strings.TrimPrefix(sub, "messages/"))
+		return
+	}
+
 	if sub == "" && r.Method == http.MethodDelete {
 		if roomName == "ask-the-network" {
 			http.Error(w, "cannot delete the default room", http.StatusForbidden)
@@ -235,6 +258,133 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request, room str
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(msg)
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleRoomPermissions(w http.ResponseWriter, r *http.Request, roomName string) {
+	switch r.Method {
+	case http.MethodGet:
+		s.mu.RLock()
+		var perms *RoomPermissions
+		for _, room := range s.chat.Rooms {
+			if room.Name == roomName {
+				perms = room.Permissions
+				break
+			}
+		}
+		s.mu.RUnlock()
+		if perms == nil {
+			perms = &RoomPermissions{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(perms)
+
+	case http.MethodPut:
+		var perms RoomPermissions
+		if err := json.NewDecoder(r.Body).Decode(&perms); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		for i, room := range s.chat.Rooms {
+			if room.Name == roomName {
+				s.chat.Rooms[i].Permissions = &perms
+				break
+			}
+		}
+		s.mu.Unlock()
+		s.broadcast(Event{Type: "permissions_update", Data: map[string]string{"room": roomName}})
+		w.WriteHeader(http.StatusOK)
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleMessageDelete(w http.ResponseWriter, r *http.Request, roomName, idStr string) {
+	if r.Method != http.MethodDelete {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	msgID, err := strconv.Atoi(idStr)
+	if err != nil {
+		http.Error(w, "invalid message id", http.StatusBadRequest)
+		return
+	}
+
+	s.mu.Lock()
+	found := false
+	for i, m := range s.chat.Messages {
+		if m.Room == roomName && m.ID == msgID {
+			s.chat.Messages = append(s.chat.Messages[:i], s.chat.Messages[i+1:]...)
+			found = true
+			break
+		}
+	}
+	s.mu.Unlock()
+
+	if !found {
+		http.Error(w, "message not found", http.StatusNotFound)
+		return
+	}
+	s.broadcast(Event{Type: "message_delete", Data: map[string]any{"room": roomName, "id": msgID}})
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleChatPermissions returns a summary of all room permissions for the admin view.
+func (s *Server) handleChatPermissions(w http.ResponseWriter, r *http.Request) {
+	if !s.adminAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		s.mu.RLock()
+		type roomPermsInfo struct {
+			Room        string           `json:"room"`
+			Permissions *RoomPermissions `json:"permissions"`
+		}
+		out := make([]roomPermsInfo, len(s.chat.Rooms))
+		for i, room := range s.chat.Rooms {
+			p := room.Permissions
+			if p == nil {
+				p = &RoomPermissions{}
+			}
+			out[i] = roomPermsInfo{Room: room.Name, Permissions: p}
+		}
+		s.mu.RUnlock()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(out)
+
+	case http.MethodPut:
+		var req struct {
+			Room        string          `json:"room"`
+			Permissions RoomPermissions `json:"permissions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Room == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		found := false
+		for i, room := range s.chat.Rooms {
+			if room.Name == req.Room {
+				s.chat.Rooms[i].Permissions = &req.Permissions
+				found = true
+				break
+			}
+		}
+		s.mu.Unlock()
+		if !found {
+			http.Error(w, fmt.Sprintf("room %q not found", req.Room), http.StatusNotFound)
+			return
+		}
+		s.broadcast(Event{Type: "permissions_update", Data: map[string]string{"room": req.Room}})
+		w.WriteHeader(http.StatusOK)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

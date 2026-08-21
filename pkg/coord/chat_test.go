@@ -2,6 +2,7 @@ package coord
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -161,6 +162,97 @@ func TestChatPersistence(t *testing.T) {
 	resp.Body.Close()
 	if len(msgs) != 1 || msgs[0].Body != "test persist" {
 		t.Errorf("messages not persisted: %+v", msgs)
+	}
+}
+
+func TestChatRoomPermissions(t *testing.T) {
+	srv := NewServer(testNetwork(), "tok", "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Get default permissions (should be empty = unrestricted)
+	resp, _ := adminGet(ts, "/v1/admin/chat/permissions", "tok")
+	var perms []struct {
+		Room        string          `json:"room"`
+		Permissions RoomPermissions `json:"permissions"`
+	}
+	json.NewDecoder(resp.Body).Decode(&perms)
+	resp.Body.Close()
+	if len(perms) < 1 {
+		t.Fatal("expected at least 1 room in permissions")
+	}
+
+	// Set permissions on ask-the-network
+	resp, _ = adminPut(ts, "/v1/admin/chat/permissions", "tok", map[string]any{
+		"room": "ask-the-network",
+		"permissions": map[string]any{
+			"post":   []string{"owner", "server"},
+			"manage": []string{"owner"},
+		},
+	})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("set permissions: expected 200, got %d", resp.StatusCode)
+	}
+
+	// Verify permissions were saved
+	resp, _ = adminGet(ts, "/v1/admin/chat/permissions", "tok")
+	json.NewDecoder(resp.Body).Decode(&perms)
+	resp.Body.Close()
+	found := false
+	for _, rp := range perms {
+		if rp.Room == "ask-the-network" {
+			found = true
+			if len(rp.Permissions.Post) != 2 {
+				t.Errorf("expected 2 post roles, got %d", len(rp.Permissions.Post))
+			}
+			if len(rp.Permissions.Manage) != 1 {
+				t.Errorf("expected 1 manage role, got %d", len(rp.Permissions.Manage))
+			}
+		}
+	}
+	if !found {
+		t.Error("ask-the-network not found in permissions response")
+	}
+}
+
+func TestChatDeleteMessage(t *testing.T) {
+	srv := NewServer(testNetwork(), "tok", "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Send a message
+	resp, _ := adminPost(ts, "/v1/admin/rooms/ask-the-network/messages", "tok",
+		map[string]string{"sender": "srv", "body": "delete me"})
+	var msg ChatMessage
+	json.NewDecoder(resp.Body).Decode(&msg)
+	resp.Body.Close()
+
+	// Delete it
+	req, _ := http.NewRequest("DELETE", fmt.Sprintf("%s/v1/admin/rooms/ask-the-network/messages/%d", ts.URL, msg.ID), nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, _ = http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete message: expected 200, got %d", resp.StatusCode)
+	}
+
+	// Verify gone
+	resp, _ = adminGet(ts, "/v1/admin/rooms/ask-the-network/messages", "tok")
+	var msgs []ChatMessage
+	json.NewDecoder(resp.Body).Decode(&msgs)
+	resp.Body.Close()
+	if len(msgs) != 0 {
+		t.Errorf("expected 0 messages after delete, got %d", len(msgs))
+	}
+
+	// Delete nonexistent
+	req, _ = http.NewRequest("DELETE", ts.URL+"/v1/admin/rooms/ask-the-network/messages/999", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	resp, _ = http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("delete nonexistent: expected 404, got %d", resp.StatusCode)
 	}
 }
 

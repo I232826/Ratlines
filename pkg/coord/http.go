@@ -270,6 +270,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/v1/admin/", s.adminHandler())
 	mux.Handle("/v1/admin/rooms", s.chatHandler())
 	mux.Handle("/v1/admin/rooms/", s.chatHandler())
+	mux.Handle("/v1/admin/chat/", s.chatHandler())
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})

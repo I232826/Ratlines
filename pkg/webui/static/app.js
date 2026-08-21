@@ -86,6 +86,7 @@ const App = {
     if (hash === '#/revocations') return this.renderPage('revocations', renderRevocations);
     if (hash === '#/topology') return this.renderPage('topology', renderTopology);
     if (hash.startsWith('#/chats')) return this.renderPage('chats', renderChats);
+    if (hash === '#/permissions') return this.renderPage('permissions', renderPermissions);
     return this.renderPage('dashboard', renderDashboard);
   },
 
@@ -132,6 +133,7 @@ const App = {
       ['#/revocations', 'Revocations'],
       ['#/topology', 'Topology'],
       ['#/chats', 'Chats'],
+      ['#/permissions', 'Permissions'],
     ];
 
     const sidebar = el('nav', { className: 'sidebar' },
@@ -578,17 +580,35 @@ async function renderChats(container) {
   const roomList = el('div', { className: 'chat-rooms' },
     el('div', { className: 'chat-rooms-header' },
       el('h3', null, 'Rooms'),
-      el('button', { className: 'btn-sm', onClick: async () => {
-        const name = prompt('Room name:');
-        if (!name) return;
-        const desc = prompt('Description (optional):') || '';
-        try {
-          await this.api('/v1/admin/rooms', {
-            method: 'POST',
-            body: JSON.stringify({ name, description: desc })
-          });
-          renderChats.call(this, container);
-        } catch (e) { alert(e.message); }
+      el('button', { className: 'btn-sm', onClick: () => {
+        const overlay = el('div', { className: 'confirm-overlay' });
+        const nameInput = el('input', { type: 'text', placeholder: 'room-name' });
+        const descInput = el('input', { type: 'text', placeholder: 'Description (optional)' });
+        const errMsg = el('div', { className: 'login-error' });
+        const box = el('div', { className: 'confirm-box' },
+          el('h3', null, 'New Room'),
+          el('div', { className: 'form-group' }, el('label', null, 'Name'), nameInput),
+          el('div', { className: 'form-group' }, el('label', null, 'Description'), descInput),
+          errMsg,
+          el('div', { className: 'actions' },
+            el('button', { onClick: () => overlay.remove() }, 'Cancel'),
+            el('button', { className: 'btn-primary', onClick: async () => {
+              const name = nameInput.value.trim();
+              if (!name) { errMsg.textContent = 'Name required'; return; }
+              try {
+                await this.api('/v1/admin/rooms', {
+                  method: 'POST',
+                  body: JSON.stringify({ name, description: descInput.value.trim() })
+                });
+                overlay.remove();
+                renderChats.call(this, container);
+              } catch (e) { errMsg.textContent = e.message; }
+            }}, 'Create')
+          )
+        );
+        overlay.appendChild(box);
+        document.body.appendChild(overlay);
+        nameInput.focus();
       }}, '+')
     ),
     ...rooms.map(r => {
@@ -680,6 +700,117 @@ async function renderChats(container) {
       }
     });
   }
+}
+
+async function renderPermissions(container) {
+  const [permsData, policy] = await Promise.all([
+    this.api('/v1/admin/chat/permissions'),
+    this.api('/v1/admin/policy')
+  ]);
+
+  const allRoles = (policy.roles || []).map(r => r.name);
+  const { el } = this;
+  container.innerHTML = '';
+  container.appendChild(el('h1', null, 'Permissions'));
+
+  // Capability overview
+  const capCard = el('div', { className: 'role-card', style: 'margin-bottom:1.5rem' },
+    el('h3', null, 'Chat Capabilities by Role')
+  );
+  const capTable = el('table', null,
+    el('thead', null, el('tr', null,
+      el('th', null, 'Role'),
+      el('th', null, 'chat_post'),
+      el('th', null, 'chat_manage'),
+      el('th', null, 'admin')
+    )),
+    el('tbody', null,
+      ...(policy.roles || []).map(role => {
+        const caps = role.capabilities || [];
+        return el('tr', null,
+          el('td', null, el('strong', null, role.name)),
+          el('td', null, capBadge(el, caps.includes('chat_post'))),
+          el('td', null, capBadge(el, caps.includes('chat_manage'))),
+          el('td', null, capBadge(el, caps.includes('admin')))
+        );
+      })
+    )
+  );
+  const capWrap = el('div', { className: 'table-wrap' });
+  capWrap.appendChild(capTable);
+  capCard.appendChild(capWrap);
+  container.appendChild(capCard);
+
+  // Per-room permissions
+  container.appendChild(el('h1', { style: 'margin-top:1.5rem' }, 'Room Permissions'));
+  container.appendChild(el('p', { style: 'color:var(--text-dim);font-size:.8rem;margin-bottom:1rem' },
+    'Empty = all roles allowed. Select roles to restrict access.'
+  ));
+
+  permsData.forEach(rp => {
+    const perms = rp.permissions || {};
+    const card = el('div', { className: 'role-card', style: 'margin-bottom:1rem' },
+      el('h3', null, rp.room)
+    );
+
+    const actions = ['read', 'post', 'manage'];
+    actions.forEach(action => {
+      const current = perms[action] || [];
+      const row = el('div', { style: 'margin-bottom:.6rem' },
+        el('label', { style: 'display:block;font-size:.7rem;color:var(--text-dim);text-transform:uppercase;letter-spacing:.08em;margin-bottom:.3rem' },
+          action
+        )
+      );
+
+      const checkboxes = allRoles.map(role => {
+        const id = rp.room + '-' + action + '-' + role;
+        const checked = current.includes(role);
+        const cb = el('input', { type: 'checkbox', id });
+        if (checked) cb.checked = true;
+        const lbl = el('label', { for: id, style: 'font-size:.8rem;color:var(--text);margin-right:.8rem;cursor:pointer' },
+          ' ' + role
+        );
+        const wrap = el('span', { style: 'display:inline-flex;align-items:center;gap:.2rem' }, cb, lbl);
+        return { role, cb, wrap };
+      });
+
+      const cbRow = el('div', { style: 'display:flex;flex-wrap:wrap;gap:.3rem;align-items:center' },
+        ...checkboxes.map(c => c.wrap)
+      );
+      row.appendChild(cbRow);
+      card.appendChild(row);
+    });
+
+    const saveBtn = el('button', { className: 'btn-primary', style: 'margin-top:.4rem', onClick: async () => {
+      const newPerms = {};
+      actions.forEach(action => {
+        const selected = allRoles.filter(role => {
+          const cb = card.querySelector('#' + CSS.escape(rp.room + '-' + action + '-' + role));
+          return cb && cb.checked;
+        });
+        if (selected.length > 0) newPerms[action] = selected;
+      });
+      try {
+        await this.api('/v1/admin/chat/permissions', {
+          method: 'PUT',
+          body: JSON.stringify({ room: rp.room, permissions: newPerms })
+        });
+        saveBtn.textContent = 'Saved';
+        setTimeout(() => { saveBtn.textContent = 'Save'; }, 1500);
+      } catch (e) {
+        saveBtn.textContent = 'Error';
+        setTimeout(() => { saveBtn.textContent = 'Save'; }, 2000);
+      }
+    }}, 'Save');
+    card.appendChild(saveBtn);
+
+    container.appendChild(card);
+  });
+}
+
+function capBadge(el, has) {
+  if (has) return el('span', { className: 'badge badge-online' }, 'yes');
+  return el('span', { className: 'badge badge-inactive' }, 'no');
 }
 
 // Helpers

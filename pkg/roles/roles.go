@@ -19,6 +19,10 @@ const (
 	CapRevoke Capability = "revoke"
 	// CapAdmin allows managing roles and device assignments.
 	CapAdmin Capability = "admin"
+	// CapChatPost allows posting messages in chat rooms.
+	CapChatPost Capability = "chat_post"
+	// CapChatManage allows deleting messages and managing rooms.
+	CapChatManage Capability = "chat_manage"
 )
 
 // Wildcard matches any role in a Rule's To field.
@@ -172,31 +176,28 @@ func DefaultPolicy() Policy {
 		{
 			Name:         "owner",
 			Rules:        []Rule{{To: []string{Wildcard}}},
-			Capabilities: []Capability{CapStorageNode, CapRevoke, CapAdmin},
+			Capabilities: []Capability{CapStorageNode, CapRevoke, CapAdmin, CapChatPost, CapChatManage},
 			Channels:     []string{Wildcard},
 		},
 		{
 			Name:         "server",
 			Rules:        []Rule{{To: []string{"server", "desktop", "mobile"}}},
-			Capabilities: []Capability{CapStorageNode},
+			Capabilities: []Capability{CapStorageNode, CapChatPost},
 			Channels:     []string{Wildcard},
 		},
 		{
 			Name:         "desktop",
 			Rules:        []Rule{{To: []string{"server", "desktop", "mobile"}}},
-			Capabilities: []Capability{CapStorageNode},
+			Capabilities: []Capability{CapStorageNode, CapChatPost},
 			Channels:     []string{Wildcard},
 		},
 		{
-			// Phones and tablets: full mesh access, but never hold
-			// storage shards (limited space, battery, flaky links).
-			Name:     "mobile",
-			Rules:    []Rule{{To: []string{"server", "desktop", "mobile"}}},
-			Channels: []string{Wildcard},
+			Name:         "mobile",
+			Rules:        []Rule{{To: []string{"server", "desktop", "mobile"}}},
+			Capabilities: []Capability{CapChatPost},
+			Channels:     []string{Wildcard},
 		},
 		{
-			// Isolated: can reach servers only, no lateral movement to
-			// other devices, no storage, no channels by default.
 			Name:  "guest",
 			Rules: []Rule{{To: []string{"server"}}},
 		},
