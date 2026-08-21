@@ -213,19 +213,42 @@ async function renderDashboard(container) {
   );
   container.appendChild(statRow);
 
-  // Role distribution
+  // Charts row
+  const chartsRow = el('div', { className: 'charts-row' });
+
+  // Status donut chart
+  const statusData = [
+    { label: 'Online', value: online, color: '#7dba6a' },
+    { label: 'Idle', value: idle, color: '#d4a932' },
+    { label: 'Inactive', value: inactive, color: '#3a3a32' },
+  ];
+  const donutCard = el('div', { className: 'chart-card' },
+    el('h3', null, 'Device Status')
+  );
+  donutCard.appendChild(donutChart(statusData, devs.length));
+  chartsRow.appendChild(donutCard);
+
+  // Role distribution bar chart
   const roleCounts = {};
   devs.forEach(d => (d.roles || []).forEach(r => { roleCounts[r] = (roleCounts[r] || 0) + 1; }));
-  const roleCard = el('div', { className: 'role-card' },
+  const roleColors = { owner: '#a088c0', server: '#7dba6a', desktop: '#d4c9a8', mobile: '#d4a932', guest: '#9e9a8e' };
+  const roleEntries = Object.entries(roleCounts).sort((a, b) => b[1] - a[1]);
+  const maxCount = Math.max(...roleEntries.map(e => e[1]), 1);
+
+  const barCard = el('div', { className: 'chart-card' },
     el('h3', null, 'Role Distribution'),
-    ...Object.entries(roleCounts).sort((a, b) => b[1] - a[1]).map(([role, count]) =>
-      el('div', { style: 'display:flex;justify-content:space-between;padding:.25rem 0' },
-        el('span', { className: 'badge badge-role' }, role),
-        el('span', null, String(count))
+    ...roleEntries.map(([role, count]) =>
+      el('div', { className: 'bar-row' },
+        el('span', { className: 'bar-label' }, role),
+        el('div', { className: 'bar-track' },
+          el('div', { className: 'bar-fill', style: 'width:' + (count / maxCount * 100) + '%;background:' + (roleColors[role] || '#9e9a8e') })
+        ),
+        el('span', { className: 'bar-value' }, String(count))
       )
     )
   );
-  container.appendChild(roleCard);
+  chartsRow.appendChild(barCard);
+  container.appendChild(chartsRow);
 
   // Recent activity
   const seen = devs.filter(d => d.last_seen).sort((a, b) =>
@@ -556,6 +579,69 @@ function timeAgo(iso) {
   if (s < 3600) return Math.floor(s / 60) + 'm ago';
   if (s < 86400) return Math.floor(s / 3600) + 'h ago';
   return Math.floor(s / 86400) + 'd ago';
+}
+
+function donutChart(segments, total) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const size = 140, cx = size / 2, cy = size / 2, r = 52, stroke = 14;
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 ' + size + ' ' + size);
+  svg.setAttribute('width', size);
+  svg.setAttribute('height', size);
+  svg.style.display = 'block';
+  svg.style.margin = '.5rem auto';
+
+  if (total === 0) {
+    const c = document.createElementNS(NS, 'circle');
+    c.setAttribute('cx', cx); c.setAttribute('cy', cy); c.setAttribute('r', r);
+    c.setAttribute('fill', 'none'); c.setAttribute('stroke', '#3a3a32'); c.setAttribute('stroke-width', stroke);
+    svg.appendChild(c);
+  } else {
+    const circ = 2 * Math.PI * r;
+    let offset = 0;
+    segments.forEach(seg => {
+      if (seg.value === 0) return;
+      const frac = seg.value / total;
+      const c = document.createElementNS(NS, 'circle');
+      c.setAttribute('cx', cx); c.setAttribute('cy', cy); c.setAttribute('r', r);
+      c.setAttribute('fill', 'none');
+      c.setAttribute('stroke', seg.color);
+      c.setAttribute('stroke-width', stroke);
+      c.setAttribute('stroke-dasharray', (frac * circ) + ' ' + circ);
+      c.setAttribute('stroke-dashoffset', -offset);
+      c.setAttribute('transform', 'rotate(-90 ' + cx + ' ' + cy + ')');
+      svg.appendChild(c);
+      offset += frac * circ;
+    });
+  }
+
+  const label = document.createElementNS(NS, 'text');
+  label.setAttribute('x', cx); label.setAttribute('y', cy + 5);
+  label.setAttribute('text-anchor', 'middle');
+  label.setAttribute('fill', '#e8e4da');
+  label.setAttribute('font-size', '22');
+  label.setAttribute('font-weight', '700');
+  label.setAttribute('font-family', "'SF Mono', Consolas, monospace");
+  label.textContent = String(total);
+  svg.appendChild(label);
+
+  const legend = document.createElement('div');
+  legend.className = 'donut-legend';
+  segments.forEach(seg => {
+    const item = document.createElement('div');
+    item.className = 'legend-item';
+    const dot = document.createElement('span');
+    dot.className = 'legend-dot';
+    dot.style.background = seg.color;
+    item.appendChild(dot);
+    item.appendChild(document.createTextNode(seg.label + ' ' + seg.value));
+    legend.appendChild(item);
+  });
+
+  const wrap = document.createElement('div');
+  wrap.appendChild(svg);
+  wrap.appendChild(legend);
+  return wrap;
 }
 
 // Boot
