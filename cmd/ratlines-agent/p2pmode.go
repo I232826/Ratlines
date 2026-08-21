@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 
+	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/identity"
 	"ratlines/pkg/p2p"
@@ -38,6 +39,12 @@ type p2pConfig struct {
 	Roles []string `json:"roles"`
 	// Policy is the role definitions, shared by every node.
 	Policy roles.Policy `json:"policy"`
+	// TrustAnchors are hex-encoded Ed25519 public keys of owners trusted
+	// to sign device certificates. Local config — never gossiped.
+	TrustAnchors []string `json:"trust_anchors"`
+	// CertFile is the path to this device's certificate (JSON), signed
+	// by one of the trust anchors.
+	CertFile string `json:"cert_file,omitempty"`
 }
 
 func loadP2PConfig(path string) (p2pConfig, error) {
@@ -62,6 +69,9 @@ func loadP2PConfig(path string) (p2pConfig, error) {
 		if _, ok := cfg.Policy.Lookup(r); !ok {
 			return cfg, fmt.Errorf("p2p config: this device claims undefined role %q", r)
 		}
+	}
+	if len(cfg.TrustAnchors) == 0 {
+		return cfg, fmt.Errorf("p2p config: trust_anchors is required (list of owner signing pubkeys)")
 	}
 	return cfg, nil
 }
@@ -90,6 +100,41 @@ func startP2P(
 		logger.Info("p2p bootstrap address", "addr", a)
 	}
 
+	// Load or create this device's Ed25519 signing identity.
+	signer, err := cert.LoadOrCreateSigningIdentity(stateDir)
+	if err != nil {
+		_ = host.Close()
+		return nil, nil, fmt.Errorf("signing identity: %w", err)
+	}
+	logger.Info("signing key", "pubkey", signer.PublicKeyHex())
+
+	// Build trust anchors from the locally-configured owner keys.
+	anchors, err := cert.NewTrustAnchors(cfg.TrustAnchors)
+	if err != nil {
+		_ = host.Close()
+		return nil, nil, err
+	}
+
+	// Load the device certificate.
+	certPath := cfg.CertFile
+	if certPath == "" {
+		certPath = stateDir + "/device.cert"
+	}
+	var deviceCert cert.Certificate
+	certRaw, err := os.ReadFile(certPath)
+	if err != nil {
+		_ = host.Close()
+		return nil, nil, fmt.Errorf("read device certificate %s: %w (use -sign-cert to create one)", certPath, err)
+	}
+	if err := json.Unmarshal(certRaw, &deviceCert); err != nil {
+		_ = host.Close()
+		return nil, nil, fmt.Errorf("parse device certificate: %w", err)
+	}
+	if err := deviceCert.Verify(anchors); err != nil {
+		_ = host.Close()
+		return nil, nil, fmt.Errorf("device certificate is not valid: %w", err)
+	}
+
 	self := p2p.Record{
 		Name:      deviceName,
 		PublicKey: id.PublicKey.String(),
@@ -98,7 +143,12 @@ func startP2P(
 		Roles:     cfg.Roles,
 	}
 
-	gossip, err := p2p.NewGossip(ctx, host, self, cfg.Policy, logger)
+	gc := p2p.GossipConfig{
+		DeviceCert: deviceCert,
+		Signer:     signer,
+		Anchors:    anchors,
+	}
+	gossip, err := p2p.NewGossip(ctx, host, self, cfg.Policy, gc, logger)
 	if err != nil {
 		_ = host.Close()
 		return nil, nil, err

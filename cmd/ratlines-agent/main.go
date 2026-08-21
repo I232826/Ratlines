@@ -6,15 +6,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
+	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/identity"
 	"ratlines/pkg/mesh"
@@ -37,6 +40,14 @@ func main() {
 		cidr      = flag.Int("cidr", 24, "prefix length for this device's mesh address")
 		interval  = flag.Duration("sync-interval", 15*time.Second, "how often to re-sync network state")
 		showKey   = flag.Bool("show-key", false, "print this device's public key and exit")
+
+		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
+		signCert      = flag.Bool("sign-cert", false, "sign a device certificate (owner operation)")
+		forName       = flag.String("for-name", "", "device name to certify (with -sign-cert)")
+		forKey        = flag.String("for-key", "", "WireGuard public key to certify (with -sign-cert)")
+		forSigningKey = flag.String("for-signing-key", "", "device's signing public key to certify (with -sign-cert)")
+		forRoles      = flag.String("for-roles", "", "comma-separated roles to certify (with -sign-cert)")
+		certExpiry    = flag.Duration("cert-expiry", 0, "certificate lifetime (0 = no expiry, with -sign-cert)")
 	)
 	flag.Parse()
 
@@ -55,6 +66,16 @@ func main() {
 	if err != nil {
 		fatal(logger, err)
 	}
+
+	if *genSigningKey {
+		si, err := cert.LoadOrCreateSigningIdentity(dir)
+		if err != nil {
+			fatal(logger, err)
+		}
+		fmt.Println(si.PublicKeyHex())
+		return
+	}
+
 	id, err := identity.LoadOrCreate(dir)
 	if err != nil {
 		fatal(logger, fmt.Errorf("load identity: %w", err))
@@ -62,6 +83,11 @@ func main() {
 
 	if *showKey {
 		fmt.Println(id.PublicKey.String())
+		return
+	}
+
+	if *signCert {
+		runSignCert(logger, dir, *forName, *forKey, *forSigningKey, *forRoles, *certExpiry)
 		return
 	}
 	if *name == "" {
@@ -166,6 +192,43 @@ func resolveStateDir(override string) (string, error) {
 		return "", fmt.Errorf("create state dir: %w", err)
 	}
 	return dir, nil
+}
+
+// runSignCert signs a certificate for another device. The caller must
+// be an owner with their signing key in the state dir.
+func runSignCert(logger *slog.Logger, stateDir, name, wgKey, signingKey, rolesCSV string, expiry time.Duration) {
+	if name == "" || wgKey == "" || signingKey == "" || rolesCSV == "" {
+		fatal(logger, fmt.Errorf("-sign-cert requires -for-name, -for-key, -for-signing-key, and -for-roles"))
+	}
+
+	issuer, err := cert.LoadSigningIdentity(stateDir)
+	if err != nil {
+		fatal(logger, fmt.Errorf("load signing key (run -gen-signing-key first): %w", err))
+	}
+
+	var roles []string
+	for _, r := range strings.Split(rolesCSV, ",") {
+		r = strings.TrimSpace(r)
+		if r != "" {
+			roles = append(roles, r)
+		}
+	}
+
+	var expiresAt time.Time
+	if expiry > 0 {
+		expiresAt = time.Now().Add(expiry)
+	}
+
+	c, err := cert.SignCertificate(name, wgKey, signingKey, roles, expiresAt, issuer)
+	if err != nil {
+		fatal(logger, err)
+	}
+
+	out, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		fatal(logger, err)
+	}
+	fmt.Println(string(out))
 }
 
 func fatal(logger *slog.Logger, err error) {

@@ -34,6 +34,7 @@ not built.
 | `pkg/coord` | Network state, coordination backends, per-device filtering |
 | `pkg/roles` | Role/capability model and permission resolution |
 | `pkg/node` | Runtime tying the above together |
+| `pkg/cert` | Ed25519 signing identities and per-device certificates |
 | `pkg/p2p` | libp2p host, NAT traversal, and gossip-backed network state |
 | `pkg/store`, `pkg/revocation` | Placeholders — CRDT store and tombstone gossip |
 
@@ -77,14 +78,34 @@ see, so a compromised node cannot enumerate the rest of the mesh.
 
 ### Decentralized mode
 
-No coordinator. Generate a network key, shared by every node in the
-mesh:
+No coordinator. Three setup steps:
+
+**1. Generate shared secrets:**
 
 ```
-ratlines-agent -gen-network-key
+ratlines-agent -gen-network-key          # shared by every node
+ratlines-agent -gen-signing-key          # owner's signing key (one per owner device)
 ```
 
-Write a `p2p.json` per device:
+**2. Issue certificates for each device:**
+
+Each device generates its own WireGuard key (`-show-key`) and signing
+key (`-gen-signing-key`). An owner signs a certificate binding that
+device's name, keys, and roles:
+
+```
+ratlines-agent -sign-cert \
+  -for-name my-laptop \
+  -for-key <wireguard-pubkey> \
+  -for-signing-key <device-signing-pubkey> \
+  -for-roles desktop > device.cert
+```
+
+Multiple owners can coexist — if one owner device dies, the others
+can still issue certs. The cert is saved as `device.cert` in the
+device's state directory.
+
+**3. Write a `p2p.json` per device:**
 
 ```json
 {
@@ -94,7 +115,8 @@ Write a `p2p.json` per device:
   "dht_server": false,
   "mesh_ip": "10.44.0.2",
   "roles": ["desktop"],
-  "policy": { "roles": [] }
+  "policy": { "roles": [] },
+  "trust_anchors": ["<owner-signing-pubkey-hex>"]
 }
 ```
 
@@ -109,9 +131,10 @@ The first node starts with an empty `bootstrap` list and
 Bootstrap peers only help nodes *find* the network — once a node has
 converged, the mesh keeps running if they go away.
 
-The `policy` is deliberately local config on every node, never gossiped:
-it decides who may reach whom, so accepting it from the network would
-let peers talk a node into a weaker one.
+Both `policy` and `trust_anchors` are deliberately local config on
+every node, never gossiped: policy decides who may reach whom, and
+trust anchors decide who may issue certificates — accepting either
+from peers would let the network weaken its own security.
 
 ## Testing
 
@@ -151,13 +174,9 @@ off the root filesystem if space is tight.
   other. Pairs with no grant in either direction are cryptographically
   isolated, but within an established tunnel traffic flows both ways.
   Enforcing direction needs a packet filter on the mesh interface.
-- **Nothing yet binds a device name to a key.** In centralized mode auth
-  is a shared bearer token; in decentralized mode it is the shared
-  network key. Both answer "is this host part of the network", not
-  "which device is this" — so any member can claim any name or role. A
-  node does reject records claiming *its own* name, but that is not a
-  substitute for the per-device certificates issued at enrollment
-  (ARCHITECTURE.md §2). Not production auth.
+- **Centralized mode still uses a shared bearer token.** Per-device
+  certificates are enforced in decentralized mode; the centralized
+  coordinator has not been updated to verify them yet.
 - **Revocation propagates as a sticky flag** on gossiped records rather
   than the signed tombstones described in ARCHITECTURE.md §7, and has no
   priority path — it converges at normal gossip speed.

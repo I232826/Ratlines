@@ -10,6 +10,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/roles"
 )
@@ -50,6 +51,52 @@ func TestLoadOrCreateHostKeyIsStable(t *testing.T) {
 	}
 	if !first.Equals(second) {
 		t.Fatal("host key changed across reloads; peer ID would not be stable")
+	}
+}
+
+// testOwner is a shared owner signing key for all test gossip nodes.
+type testOwner struct {
+	signer  *cert.SigningIdentity
+	anchors cert.TrustAnchors
+}
+
+func newTestOwner(t *testing.T) testOwner {
+	t.Helper()
+	si, err := cert.NewSigningIdentity()
+	if err != nil {
+		t.Fatalf("NewSigningIdentity: %v", err)
+	}
+	ta, err := cert.NewTrustAnchors([]string{si.PublicKeyHex()})
+	if err != nil {
+		t.Fatalf("NewTrustAnchors: %v", err)
+	}
+	return testOwner{signer: si, anchors: ta}
+}
+
+// testDevice holds the cert material for one test node.
+type testDevice struct {
+	signer *cert.SigningIdentity
+	cert   cert.Certificate
+}
+
+func (o testOwner) issueDevice(t *testing.T, name, wgKey, role string) testDevice {
+	t.Helper()
+	dev, err := cert.NewSigningIdentity()
+	if err != nil {
+		t.Fatalf("NewSigningIdentity: %v", err)
+	}
+	c, err := cert.SignCertificate(name, wgKey, dev.PublicKeyHex(), []string{role}, time.Time{}, o.signer)
+	if err != nil {
+		t.Fatalf("SignCertificate: %v", err)
+	}
+	return testDevice{signer: dev, cert: c}
+}
+
+func (o testOwner) gossipConfig(td testDevice) GossipConfig {
+	return GossipConfig{
+		DeviceCert: td.cert,
+		Signer:     td.signer,
+		Anchors:    o.anchors,
 	}
 }
 
@@ -115,25 +162,27 @@ func TestGossipPropagatesBetweenNodes(t *testing.T) {
 	a := startNode(t, ctx, psk, nil)
 	b := startNode(t, ctx, psk, a.Addrs())
 
-	// Make sure the two are actually connected before gossiping.
 	waitFor(t, "hosts to connect", func() bool {
 		return len(a.Peers()) > 0 && len(b.Peers()) > 0
 	})
 
+	owner := newTestOwner(t)
+	devA := owner.issueDevice(t, "srv", "keySRV", "server")
+	devB := owner.issueDevice(t, "pc", "keyPC", "desktop")
+
 	policy := roles.DefaultPolicy()
-	ga, err := NewGossip(ctx, a, rec("srv", "keySRV", "10.44.0.1", "server"), policy, quietLogger())
+	ga, err := NewGossip(ctx, a, rec("srv", "keySRV", "10.44.0.1", "server"), policy, owner.gossipConfig(devA), quietLogger())
 	if err != nil {
 		t.Fatalf("NewGossip(a): %v", err)
 	}
 	defer ga.Close()
 
-	gb, err := NewGossip(ctx, b, rec("pc", "keyPC", "10.44.0.2", "desktop"), policy, quietLogger())
+	gb, err := NewGossip(ctx, b, rec("pc", "keyPC", "10.44.0.2", "desktop"), policy, owner.gossipConfig(devB), quietLogger())
 	if err != nil {
 		t.Fatalf("NewGossip(b): %v", err)
 	}
 	defer gb.Close()
 
-	// Each node should eventually learn about the other.
 	waitFor(t, "b to learn about srv", func() bool {
 		n, _ := gb.Fetch(ctx)
 		_, ok := devices(n)["srv"]
@@ -171,13 +220,17 @@ func TestGossipPropagatesRevocation(t *testing.T) {
 		return len(a.Peers()) > 0 && len(b.Peers()) > 0
 	})
 
+	owner := newTestOwner(t)
+	devA := owner.issueDevice(t, "srv", "keySRV", "server")
+	devB := owner.issueDevice(t, "pc", "keyPC", "desktop")
+
 	policy := roles.DefaultPolicy()
-	ga, err := NewGossip(ctx, a, rec("srv", "keySRV", "10.44.0.1", "server"), policy, quietLogger())
+	ga, err := NewGossip(ctx, a, rec("srv", "keySRV", "10.44.0.1", "server"), policy, owner.gossipConfig(devA), quietLogger())
 	if err != nil {
 		t.Fatalf("NewGossip(a): %v", err)
 	}
 	defer ga.Close()
-	gb, err := NewGossip(ctx, b, rec("pc", "keyPC", "10.44.0.2", "desktop"), policy, quietLogger())
+	gb, err := NewGossip(ctx, b, rec("pc", "keyPC", "10.44.0.2", "desktop"), policy, owner.gossipConfig(devB), quietLogger())
 	if err != nil {
 		t.Fatalf("NewGossip(b): %v", err)
 	}
@@ -216,28 +269,31 @@ func TestGossipIgnoresNameCollision(t *testing.T) {
 		return len(a.Peers()) > 0 && len(b.Peers()) > 0
 	})
 
+	owner := newTestOwner(t)
+	devA := owner.issueDevice(t, "srv", "keyREAL", "server")
+	devB := owner.issueDevice(t, "pc", "keyPC", "desktop")
+
 	policy := roles.DefaultPolicy()
-	ga, err := NewGossip(ctx, a, rec("srv", "keyREAL", "10.44.0.1", "server"), policy, quietLogger())
+	ga, err := NewGossip(ctx, a, rec("srv", "keyREAL", "10.44.0.1", "server"), policy, owner.gossipConfig(devA), quietLogger())
 	if err != nil {
 		t.Fatalf("NewGossip(a): %v", err)
 	}
 	defer ga.Close()
 
-	gb, err := NewGossip(ctx, b, rec("pc", "keyPC", "10.44.0.2", "desktop"), policy, quietLogger())
+	gb, err := NewGossip(ctx, b, rec("pc", "keyPC", "10.44.0.2", "desktop"), policy, owner.gossipConfig(devB), quietLogger())
 	if err != nil {
 		t.Fatalf("NewGossip(b): %v", err)
 	}
 	defer gb.Close()
 
-	// Confirm delivery works at all, so a later "nothing changed" result
-	// means the record was rejected rather than never received.
 	waitFor(t, "a to learn about pc", func() bool {
 		n, _ := ga.Fetch(ctx)
 		_, ok := devices(n)["pc"]
 		return ok
 	})
 
-	// Now b forges a record claiming a's device name with a different key.
+	// b tries to publish a raw (unsigned) record claiming a's name.
+	// With cert verification, this will be rejected.
 	forged, err := json.Marshal(rec("srv", "keyFAKE", "10.44.0.9", "server"))
 	if err != nil {
 		t.Fatalf("marshal forged record: %v", err)
@@ -249,26 +305,83 @@ func TestGossipIgnoresNameCollision(t *testing.T) {
 
 	n, _ := ga.Fetch(ctx)
 	if got := devices(n)["srv"].PublicKey; got != "keyREAL" {
-		t.Errorf("a's own record was overwritten by a peer claiming its name: key = %q", got)
+		t.Errorf("a's own record was overwritten: key = %q", got)
 	}
 
-	// b, which has no record of its own under that name, does accept it —
-	// nothing yet binds a device name to a host key. That binding is what
-	// enrollment certificates will provide; see the Record doc comment.
+	// b should also reject the unsigned record now.
 	nb, _ := gb.Fetch(ctx)
-	if _, ok := devices(nb)["srv"]; !ok {
-		t.Log("note: peer did not accept the forged record")
+	if d, ok := devices(nb)["srv"]; ok && d.PublicKey == "keyFAKE" {
+		t.Error("b accepted an unsigned forged record — cert verification should have rejected it")
+	}
+}
+
+// TestGossipRejectsUnsignedRecords verifies that a raw (unsigned) record
+// published to the topic is dropped by all peers.
+func TestGossipRejectsUnsignedRecords(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spins up real libp2p hosts")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	psk, _ := GeneratePSK()
+	a := startNode(t, ctx, psk, nil)
+	b := startNode(t, ctx, psk, a.Addrs())
+	waitFor(t, "hosts to connect", func() bool {
+		return len(a.Peers()) > 0 && len(b.Peers()) > 0
+	})
+
+	owner := newTestOwner(t)
+	devA := owner.issueDevice(t, "srv", "keySRV", "server")
+	devB := owner.issueDevice(t, "pc", "keyPC", "desktop")
+
+	policy := roles.DefaultPolicy()
+	ga, err := NewGossip(ctx, a, rec("srv", "keySRV", "10.44.0.1", "server"), policy, owner.gossipConfig(devA), quietLogger())
+	if err != nil {
+		t.Fatalf("NewGossip(a): %v", err)
+	}
+	defer ga.Close()
+	gb, err := NewGossip(ctx, b, rec("pc", "keyPC", "10.44.0.2", "desktop"), policy, owner.gossipConfig(devB), quietLogger())
+	if err != nil {
+		t.Fatalf("NewGossip(b): %v", err)
+	}
+	defer gb.Close()
+
+	// Wait for legitimate convergence first.
+	waitFor(t, "b sees srv", func() bool {
+		n, _ := gb.Fetch(ctx)
+		_, ok := devices(n)["srv"]
+		return ok
+	})
+
+	// Now b publishes a raw unsigned record for a new device "evil".
+	raw, _ := json.Marshal(rec("evil", "keyEVIL", "10.44.0.9", "server"))
+	if err := gb.publishRaw(ctx, raw); err != nil {
+		t.Fatalf("publishRaw: %v", err)
+	}
+	time.Sleep(3 * time.Second)
+
+	// a should not have accepted it.
+	n, _ := ga.Fetch(ctx)
+	if _, ok := devices(n)["evil"]; ok {
+		t.Error("unsigned record was accepted — cert verification is broken")
 	}
 }
 
 func TestGossipExpiresStaleRecords(t *testing.T) {
+	owner := newTestOwner(t)
+	devMe := owner.issueDevice(t, "me", "keyME", "server")
+
 	g := &Gossip{
-		self:    rec("me", "keyME", "10.44.0.1", "server"),
-		ttl:     RecordTTL,
-		policy:  roles.DefaultPolicy(),
-		logger:  quietLogger(),
-		records: map[string]Record{},
-		revoked: map[string]bool{},
+		self:       rec("me", "keyME", "10.44.0.1", "server"),
+		ttl:        RecordTTL,
+		policy:     roles.DefaultPolicy(),
+		logger:     quietLogger(),
+		deviceCert: devMe.cert,
+		signer:     devMe.signer,
+		anchors:    owner.anchors,
+		records:    map[string]Record{},
+		revoked:    map[string]bool{},
 	}
 	g.records["me"] = g.self
 

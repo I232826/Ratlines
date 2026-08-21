@@ -2,9 +2,8 @@
 # Spin up a virtual Ratlines mesh with NO coordinator.
 #
 # Nodes find each other over libp2p (private network + DHT) and learn
-# the device list by gossip. Once the first node is up, nothing central
-# is required — and this script kills the bootstrap node partway through
-# to prove the mesh keeps working without it.
+# the device list by gossip. Each device holds a certificate signed by
+# the network's owner — unsigned or forged records are rejected.
 #
 # Nodes: srv (server), pc (desktop), phone (mobile), visitor (guest).
 #
@@ -62,16 +61,36 @@ docker network create --subnet 172.31.78.0/24 "$NET" >/dev/null || exit 1
 PSK=$(docker run --rm "$IMAGE" ratlines-agent -gen-network-key) || exit 1
 echo "  network key: ${PSK:0:16}…"
 
-declare -A KEY MESHIP ROLE
+declare -A KEY MESHIP ROLE SIGKEY
 MESHIP=([srv]=10.44.0.1 [pc]=10.44.0.2 [phone]=10.44.0.3 [visitor]=10.44.0.4)
 ROLE=([srv]=server [pc]=desktop [phone]=mobile [visitor]=guest)
 
-echo "=== generating device identities ==="
+echo "=== generating owner signing key ==="
+mkdir -p "$WORK/owner"
+OWNER_SIGKEY=$(docker run --rm -v "$WORK/owner:/state" "$IMAGE" \
+  ratlines-agent -gen-signing-key -state-dir /state) || exit 1
+echo "  owner signing key: ${OWNER_SIGKEY:0:16}…"
+
+echo "=== generating device identities and certificates ==="
 for n in srv pc phone visitor; do
   mkdir -p "$WORK/$n"
+
+  # WireGuard key
   KEY[$n]=$(docker run --rm -v "$WORK/$n:/state" "$IMAGE" \
     ratlines-agent -show-key -state-dir /state) || exit 1
-  echo "  $n: ${KEY[$n]}"
+
+  # Ed25519 signing key
+  SIGKEY[$n]=$(docker run --rm -v "$WORK/$n:/state" "$IMAGE" \
+    ratlines-agent -gen-signing-key -state-dir /state) || exit 1
+
+  # Certificate signed by the owner
+  docker run --rm -v "$WORK/owner:/state" "$IMAGE" \
+    ratlines-agent -state-dir /state -sign-cert \
+      -for-name "$n" -for-key "${KEY[$n]}" \
+      -for-signing-key "${SIGKEY[$n]}" \
+      -for-roles "${ROLE[$n]}" > "$WORK/$n/device.cert" || exit 1
+
+  echo "  $n: wg=${KEY[$n]:0:12}… sig=${SIGKEY[$n]:0:12}… cert=ok"
 done
 
 # The policy is local config on every node, never gossiped.
@@ -95,7 +114,8 @@ writeconf() { # writeconf <node> <bootstrap-json-array> <dht_server>
   "dht_server": $dht,
   "mesh_ip": "${MESHIP[$n]}",
   "roles": ["${ROLE[$n]}"],
-  "policy": $POLICY
+  "policy": $POLICY,
+  "trust_anchors": ["$OWNER_SIGKEY"]
 }
 JSON
 }

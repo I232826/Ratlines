@@ -1,0 +1,203 @@
+// Package cert implements per-device certificates that bind a device
+// name to its WireGuard public key, its Ed25519 signing key, and its
+// assigned roles — signed by any device holding the owner role.
+//
+// Multiple owners can coexist: each has its own signing key, and a cert
+// signed by ANY owner is valid. Losing one owner doesn't break enrollment.
+//
+// Two layers of verification:
+//  1. Certificate: proves an owner authorized this device to use this
+//     name with this key and these roles.
+//  2. Record signature: proves the gossip record was published by the
+//     device that holds the certificate (prevents replay attacks).
+package cert
+
+import (
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// Certificate binds a device identity to its keys and roles, signed by
+// an owner. The Signature field covers everything else — changing any
+// field invalidates it.
+type Certificate struct {
+	Name       string   `json:"name"`
+	PublicKey  string   `json:"public_key"`  // WireGuard public key (base64)
+	SigningKey string   `json:"signing_key"` // device's own Ed25519 public key (hex)
+	Roles     []string `json:"roles"`
+	IssuedAt  int64    `json:"issued_at"`  // unix seconds
+	ExpiresAt int64    `json:"expires_at"` // unix seconds; 0 = no expiry
+	Issuer    string   `json:"issuer"`     // issuer's Ed25519 public key (hex)
+	Signature string   `json:"signature"`  // Ed25519 signature over the payload (hex)
+}
+
+// certPayload is the canonical form that gets signed — everything in a
+// Certificate except the Signature itself.
+type certPayload struct {
+	Name       string   `json:"name"`
+	PublicKey  string   `json:"public_key"`
+	SigningKey string   `json:"signing_key"`
+	Roles     []string `json:"roles"`
+	IssuedAt  int64    `json:"issued_at"`
+	ExpiresAt int64    `json:"expires_at"`
+	Issuer    string   `json:"issuer"`
+}
+
+func (c Certificate) payload() certPayload {
+	return certPayload{
+		Name:      c.Name,
+		PublicKey: c.PublicKey,
+		SigningKey: c.SigningKey,
+		Roles:     c.Roles,
+		IssuedAt:  c.IssuedAt,
+		ExpiresAt: c.ExpiresAt,
+		Issuer:    c.Issuer,
+	}
+}
+
+// SignCertificate creates a certificate for a device, signed by the
+// given owner's signing key. The issuer field is set automatically.
+func SignCertificate(
+	name string,
+	wgPubKey string,
+	deviceSigningKey string,
+	roles []string,
+	expiresAt time.Time,
+	issuer *SigningIdentity,
+) (Certificate, error) {
+	if name == "" || wgPubKey == "" || deviceSigningKey == "" {
+		return Certificate{}, fmt.Errorf("cert: name, public_key, and signing_key are all required")
+	}
+	if len(roles) == 0 {
+		return Certificate{}, fmt.Errorf("cert: at least one role is required")
+	}
+
+	now := time.Now().UTC()
+	c := Certificate{
+		Name:       name,
+		PublicKey:  wgPubKey,
+		SigningKey: deviceSigningKey,
+		Roles:     roles,
+		IssuedAt:  now.Unix(),
+		Issuer:    issuer.PublicKeyHex(),
+	}
+	if !expiresAt.IsZero() {
+		c.ExpiresAt = expiresAt.Unix()
+	}
+
+	payload, err := json.Marshal(c.payload())
+	if err != nil {
+		return Certificate{}, fmt.Errorf("cert: marshal payload: %w", err)
+	}
+	sig := ed25519.Sign(issuer.Private, payload)
+	c.Signature = hex.EncodeToString(sig)
+	return c, nil
+}
+
+// TrustAnchors is a set of owner signing public keys that are trusted
+// to issue certificates. A cert is valid if its Issuer is in this set.
+type TrustAnchors struct {
+	keys map[string]ed25519.PublicKey // hex → key
+}
+
+// NewTrustAnchors builds a trust set from hex-encoded public keys.
+func NewTrustAnchors(hexKeys []string) (TrustAnchors, error) {
+	ta := TrustAnchors{keys: make(map[string]ed25519.PublicKey, len(hexKeys))}
+	for _, h := range hexKeys {
+		pk, err := ParsePublicKey(h)
+		if err != nil {
+			return TrustAnchors{}, fmt.Errorf("cert: bad trust anchor %q: %w", h, err)
+		}
+		ta.keys[h] = pk
+	}
+	return ta, nil
+}
+
+// Contains reports whether the hex key is a trust anchor.
+func (ta TrustAnchors) Contains(hexKey string) bool {
+	_, ok := ta.keys[hexKey]
+	return ok
+}
+
+// Verify checks that the certificate is:
+//   - signed by one of the trust anchors
+//   - not expired (if ExpiresAt is set)
+//   - structurally valid (non-empty required fields)
+func (c Certificate) Verify(ta TrustAnchors) error {
+	if c.Name == "" || c.PublicKey == "" || c.SigningKey == "" {
+		return fmt.Errorf("cert: missing required field")
+	}
+	if len(c.Roles) == 0 {
+		return fmt.Errorf("cert: no roles")
+	}
+
+	issuerKey, ok := ta.keys[c.Issuer]
+	if !ok {
+		return fmt.Errorf("cert: issuer %s is not a trust anchor", c.Issuer)
+	}
+
+	sig, err := hex.DecodeString(c.Signature)
+	if err != nil {
+		return fmt.Errorf("cert: bad signature encoding: %w", err)
+	}
+
+	payload, err := json.Marshal(c.payload())
+	if err != nil {
+		return fmt.Errorf("cert: marshal payload: %w", err)
+	}
+	if !ed25519.Verify(issuerKey, payload, sig) {
+		return fmt.Errorf("cert: signature verification failed")
+	}
+
+	if c.ExpiresAt != 0 && time.Unix(c.ExpiresAt, 0).Before(time.Now()) {
+		return fmt.Errorf("cert: expired at %s", time.Unix(c.ExpiresAt, 0).UTC())
+	}
+
+	return nil
+}
+
+// SignedRecord is a gossip record wrapped with the device's certificate
+// and a signature proving the record was published by the cert holder.
+type SignedRecord struct {
+	Record    json.RawMessage `json:"record"`
+	Cert      Certificate     `json:"cert"`
+	Signature string          `json:"signature"` // hex, over Record bytes
+}
+
+// SignRecord signs a serialized record with the device's signing key,
+// attaching the device's certificate.
+func SignRecord(record []byte, deviceCert Certificate, signer *SigningIdentity) (SignedRecord, error) {
+	sig := ed25519.Sign(signer.Private, record)
+	return SignedRecord{
+		Record:    record,
+		Cert:      deviceCert,
+		Signature: hex.EncodeToString(sig),
+	}, nil
+}
+
+// VerifyRecord checks that:
+//  1. The certificate is valid (signed by a trust anchor, not expired).
+//  2. The record signature was made by the signing key in the certificate.
+func (sr SignedRecord) VerifyRecord(ta TrustAnchors) error {
+	if err := sr.Cert.Verify(ta); err != nil {
+		return fmt.Errorf("cert: record cert invalid: %w", err)
+	}
+
+	signerPub, err := ParsePublicKey(sr.Cert.SigningKey)
+	if err != nil {
+		return fmt.Errorf("cert: bad signing key in cert: %w", err)
+	}
+
+	sig, err := hex.DecodeString(sr.Signature)
+	if err != nil {
+		return fmt.Errorf("cert: bad record signature encoding: %w", err)
+	}
+
+	if !ed25519.Verify(signerPub, sr.Record, sig) {
+		return fmt.Errorf("cert: record signature verification failed (not published by cert holder)")
+	}
+	return nil
+}

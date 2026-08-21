@@ -29,6 +29,29 @@ held) public key to that identity. After enrollment, the device's trust
 does not depend on any server staying online — it depends on that cert,
 which peers can verify directly against each other.
 
+### Offline enrollment (built)
+
+Before OIDC is wired, enrollment works offline via the CLI:
+
+1. Each device generates an **Ed25519 signing keypair** alongside its
+   WireGuard key (`ratlines-agent -gen-signing-key`).
+2. An **owner** signs a **certificate** binding `{device name, WireGuard
+   public key, signing public key, roles}` with their own Ed25519 key
+   (`ratlines-agent -sign-cert`).
+3. **Multiple owners** can coexist — each has their own signing key, and
+   a cert signed by *any* owner is valid. Losing one owner doesn't break
+   enrollment; the surviving owners re-issue certs.
+4. Every node's config lists the **trust anchors** (owner signing public
+   keys) — this is local config, never gossiped, for the same reason
+   the role policy is never gossiped.
+
+The certificate is checked at two levels in the gossip layer:
+
+- **Certificate validity**: signed by a trust anchor, not expired.
+- **Record signature**: the gossip record itself is signed by the
+  device's Ed25519 key (bound in the cert), proving the publisher is
+  the cert holder — not someone replaying another device's cert.
+
 Android devices store their private key in hardware-backed storage
 (Android Keystore / StrongBox) so a stolen or rooted phone doesn't
 trivially yield the raw key file.
@@ -59,11 +82,11 @@ layer is not a structural fork of the project — it's a spectrum:
   its own record. Channels, messages and the shard index will need the
   real CRDT, since those have multiple concurrent writers.
 
-  Network membership is currently gated by a **shared private-network
-  key** (libp2p pnet): every node holds the same secret and libp2p
-  refuses to speak to hosts that do not. This keeps outsiders off the
-  network but cannot distinguish members from each other — it is a
-  placeholder for the per-device certificates in §2.
+  Network membership is gated at two levels: a **shared private-network
+  key** (libp2p pnet) keeps outsiders off the network entirely, and
+  **per-device certificates** (§2) bind each device's identity to its
+  keys. Gossip records are signed and verified — a node without a valid
+  certificate signed by an owner cannot inject records into the mesh.
 
 Net effect: losing any node — including an "always-on" one — degrades
 sync speed, not correctness. The network keeps functioning.

@@ -11,6 +11,7 @@ import (
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/roles"
 )
@@ -33,14 +34,12 @@ const RecordTTL = 3 * republishInterval
 // It carries only public information — WireGuard public key, mesh
 // address, endpoint, roles. Private keys never leave the device.
 //
-// Authenticity comes from pubsub message signing: libp2p signs every
-// message with the sender's host key and rejects unsigned or badly
-// signed ones, so a record cannot be forged by another network member
-// without that member's host key. What it does *not* yet prove is that
-// a given host key is entitled to claim a given device name or role —
-// that binding is what enrollment certificates (ARCHITECTURE.md §2)
-// will provide. Until then, any node holding the network key can claim
-// any name, so the PSK is the real trust boundary.
+// Authenticity is two-layered: the record is wrapped in a SignedRecord
+// carrying the device's certificate (signed by an owner) and a
+// signature over the record bytes (signed by the device's own Ed25519
+// key bound in the certificate). This proves both that an owner
+// authorized the device AND that the record was published by that
+// specific device — not replayed by someone else.
 type Record struct {
 	Name        string    `json:"name"`
 	PublicKey   string    `json:"public_key"`
@@ -77,6 +76,12 @@ type Gossip struct {
 	interval time.Duration
 	ttl      time.Duration
 
+	// Certificate auth: the device's own cert and signing key, plus the
+	// set of owner signing keys trusted to issue certificates.
+	deviceCert cert.Certificate
+	signer     *cert.SigningIdentity
+	anchors    cert.TrustAnchors
+
 	topic  *pubsub.Topic
 	sub    *pubsub.Subscription
 	hostID peer.ID
@@ -86,9 +91,21 @@ type Gossip struct {
 	revoked map[string]bool   // by wireguard public key
 }
 
+// GossipConfig holds the certificate material for a gossip participant.
+type GossipConfig struct {
+	// DeviceCert is this device's certificate, signed by an owner.
+	DeviceCert cert.Certificate
+	// Signer is this device's Ed25519 signing key (matches the
+	// signing_key field in DeviceCert).
+	Signer *cert.SigningIdentity
+	// Anchors are the owner signing keys trusted to issue certificates.
+	Anchors cert.TrustAnchors
+}
+
 // NewGossip joins the device topic and starts collecting announcements.
 // self describes this device; policy is the locally configured role set.
-func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, logger *slog.Logger) (*Gossip, error) {
+// gc carries the certificate material for signing and verifying records.
+func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, gc GossipConfig, logger *slog.Logger) (*Gossip, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -110,16 +127,19 @@ func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, l
 	}
 
 	g := &Gossip{
-		self:     self,
-		policy:   policy,
-		logger:   logger,
-		interval: republishInterval,
-		ttl:      RecordTTL,
-		topic:    topic,
-		sub:      sub,
-		hostID:   n.ID(),
-		records:  make(map[string]Record),
-		revoked:  make(map[string]bool),
+		self:       self,
+		policy:     policy,
+		logger:     logger,
+		interval:   republishInterval,
+		ttl:        RecordTTL,
+		deviceCert: gc.DeviceCert,
+		signer:     gc.Signer,
+		anchors:    gc.Anchors,
+		topic:      topic,
+		sub:        sub,
+		hostID:     n.ID(),
+		records:    make(map[string]Record),
+		revoked:    make(map[string]bool),
 	}
 	g.records[self.Name] = self
 
@@ -136,20 +156,45 @@ func (g *Gossip) readLoop(ctx context.Context) {
 		if err != nil {
 			return // context cancelled or subscription closed
 		}
-		// Skip our own announcements; we already hold that record.
 		if msg.ReceivedFrom == g.hostID {
 			continue
 		}
 
+		var sr cert.SignedRecord
+		if err := json.Unmarshal(msg.Data, &sr); err != nil {
+			g.logger.Warn("ignoring malformed signed record", "from", msg.ReceivedFrom.String(), "err", err)
+			continue
+		}
+
+		if err := sr.VerifyRecord(g.anchors); err != nil {
+			g.logger.Warn("ignoring record with invalid certificate/signature",
+				"from", msg.ReceivedFrom.String(), "err", err)
+			continue
+		}
+
 		var rec Record
-		if err := json.Unmarshal(msg.Data, &rec); err != nil {
-			g.logger.Warn("ignoring malformed device record", "from", msg.ReceivedFrom.String(), "err", err)
+		if err := json.Unmarshal(sr.Record, &rec); err != nil {
+			g.logger.Warn("ignoring malformed inner record", "from", msg.ReceivedFrom.String(), "err", err)
 			continue
 		}
 		if err := rec.Device().Validate(); err != nil {
 			g.logger.Warn("ignoring invalid device record", "from", msg.ReceivedFrom.String(), "err", err)
 			continue
 		}
+
+		// The cert binds a name and WireGuard key — reject records that
+		// don't match, even if the signatures are valid.
+		if rec.Name != sr.Cert.Name {
+			g.logger.Warn("record name does not match certificate",
+				"record", rec.Name, "cert", sr.Cert.Name)
+			continue
+		}
+		if rec.PublicKey != sr.Cert.PublicKey {
+			g.logger.Warn("record key does not match certificate",
+				"record", rec.PublicKey, "cert", sr.Cert.PublicKey)
+			continue
+		}
+
 		if rec.Name == g.self.Name {
 			g.logger.Warn("ignoring record claiming our own device name",
 				"name", rec.Name, "from", msg.ReceivedFrom.String())
@@ -197,7 +242,8 @@ func (g *Gossip) publishRaw(ctx context.Context, body []byte) error {
 	return g.topic.Publish(ctx, body)
 }
 
-// Publish sends this device's current record to the network.
+// Publish sends this device's current record to the network, wrapped
+// in a SignedRecord with the device's certificate and signature.
 func (g *Gossip) Publish(ctx context.Context) error {
 	g.mu.Lock()
 	g.self.AnnouncedAt = time.Now().UTC()
@@ -206,7 +252,17 @@ func (g *Gossip) Publish(ctx context.Context) error {
 	g.records[rec.Name] = rec
 	g.mu.Unlock()
 
-	body, err := json.Marshal(rec)
+	recBytes, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+
+	sr, err := cert.SignRecord(recBytes, g.deviceCert, g.signer)
+	if err != nil {
+		return fmt.Errorf("p2p: sign record: %w", err)
+	}
+
+	body, err := json.Marshal(sr)
 	if err != nil {
 		return err
 	}
