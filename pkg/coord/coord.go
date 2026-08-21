@@ -1,0 +1,136 @@
+// Package coord defines how a node learns the state of the network:
+// which devices exist, what roles they hold, and where to reach them.
+//
+// The Source interface is deliberately narrow so the backend can be
+// swapped without touching the rest of the node — a static file for
+// testing, a central HTTP coordinator for the self-hosted case, and
+// (later) a libp2p + CRDT gossip backend for the fully decentralized
+// case. See ARCHITECTURE.md section 3.
+package coord
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"strings"
+
+	"ratlines/pkg/roles"
+)
+
+// Device is one enrolled device as seen in the network state. Only
+// public information appears here — private keys never leave the device
+// that generated them, so they are never part of coordination state.
+type Device struct {
+	// Name is a human-readable device label, unique in the network.
+	Name string `json:"name"`
+	// PublicKey is the device's WireGuard public key, base64-encoded.
+	PublicKey string `json:"public_key"`
+	// MeshIP is the address this device holds inside the mesh.
+	MeshIP string `json:"mesh_ip"`
+	// Endpoint is the last known reachable host:port, if any. Empty
+	// when unknown — the peer may still be reachable if it initiates,
+	// or via NAT traversal once the p2p layer lands.
+	Endpoint string `json:"endpoint,omitempty"`
+	// Roles this device holds; permissions are the union of them.
+	Roles []string `json:"roles"`
+}
+
+// Validate checks the device is well-formed enough to build config from.
+func (d Device) Validate() error {
+	if d.Name == "" {
+		return fmt.Errorf("coord: device with empty name")
+	}
+	if d.PublicKey == "" {
+		return fmt.Errorf("coord: device %q has no public key", d.Name)
+	}
+	if net.ParseIP(d.MeshIP) == nil {
+		return fmt.Errorf("coord: device %q has invalid mesh IP %q", d.Name, d.MeshIP)
+	}
+	if d.Endpoint != "" {
+		if _, _, err := net.SplitHostPort(d.Endpoint); err != nil {
+			return fmt.Errorf("coord: device %q has invalid endpoint %q: %w", d.Name, d.Endpoint, err)
+		}
+	}
+	return nil
+}
+
+// Network is the full coordination state: the role policy plus every
+// device enrolled in the mesh.
+//
+// Note this is the *unfiltered* state. A node only ever receives the
+// subset its own roles permit — see ARCHITECTURE.md section 4 on
+// per-device filtered views. Filtering happens in Source
+// implementations that serve other nodes, and again defensively when
+// the node builds its peer view.
+type Network struct {
+	Policy  roles.Policy `json:"policy"`
+	Devices []Device     `json:"devices"`
+	// Revoked lists public keys that must not be trusted, regardless of
+	// whether they still appear in Devices. See ARCHITECTURE.md §7.
+	Revoked []string `json:"revoked,omitempty"`
+}
+
+// Validate checks the network state is internally consistent.
+func (n Network) Validate() error {
+	if err := n.Policy.Validate(); err != nil {
+		return err
+	}
+	seenName := make(map[string]bool, len(n.Devices))
+	seenKey := make(map[string]bool, len(n.Devices))
+	for _, d := range n.Devices {
+		if err := d.Validate(); err != nil {
+			return err
+		}
+		if seenName[d.Name] {
+			return fmt.Errorf("coord: duplicate device name %q", d.Name)
+		}
+		if seenKey[d.PublicKey] {
+			return fmt.Errorf("coord: duplicate public key on device %q", d.Name)
+		}
+		seenName[d.Name] = true
+		seenKey[d.PublicKey] = true
+		for _, r := range d.Roles {
+			if _, ok := n.Policy.Lookup(r); !ok {
+				return fmt.Errorf("coord: device %q holds undefined role %q", d.Name, r)
+			}
+		}
+	}
+	return nil
+}
+
+// IsRevoked reports whether a public key has been revoked.
+func (n Network) IsRevoked(publicKey string) bool {
+	for _, k := range n.Revoked {
+		if strings.EqualFold(k, publicKey) {
+			return true
+		}
+	}
+	return false
+}
+
+// Device returns the named device.
+func (n Network) Device(name string) (Device, bool) {
+	for _, d := range n.Devices {
+		if d.Name == name {
+			return d, true
+		}
+	}
+	return Device{}, false
+}
+
+// DeviceByKey returns the device holding a public key.
+func (n Network) DeviceByKey(publicKey string) (Device, bool) {
+	for _, d := range n.Devices {
+		if d.PublicKey == publicKey {
+			return d, true
+		}
+	}
+	return Device{}, false
+}
+
+// Source provides network state to a node. Implementations may poll,
+// stream, or read from disk; Fetch must return the current best-known
+// state and is expected to be called repeatedly.
+type Source interface {
+	Fetch(ctx context.Context) (Network, error)
+}

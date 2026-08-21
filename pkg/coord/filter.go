@@ -1,0 +1,64 @@
+package coord
+
+import "ratlines/pkg/roles"
+
+// FilterFor reduces the network state to what the named device is
+// allowed to know: itself, plus the devices it shares a tunnel with.
+// This is the blast-radius control from ARCHITECTURE.md §4 — a
+// compromised device cannot enumerate keys or endpoints for peers
+// outside its own role scope, because it was never sent them.
+//
+// Two devices share a tunnel if *either* may reach the other. The
+// closure is symmetric because WireGuard is: a tunnel only exists if
+// both ends hold the other's public key, so a one-way grant would
+// produce a tunnel that cannot carry traffic in any direction.
+//
+// This means the role model's directionality is not enforced at this
+// layer — see CanShareTunnel. What it does enforce, cryptographically,
+// is that device pairs with no grant in either direction have no tunnel
+// and never learn each other's keys.
+//
+// Revoked devices are dropped entirely. The role policy is passed
+// through unchanged: it names roles but contains no keys or endpoints,
+// and a node needs it to interpret the roles of the peers it can see.
+//
+// If the device is not present in the network state, the result
+// contains no devices at all.
+func FilterFor(n Network, deviceName string) Network {
+	out := Network{Policy: n.Policy, Revoked: n.Revoked}
+
+	self, ok := n.Device(deviceName)
+	if !ok {
+		return out
+	}
+
+	for _, d := range n.Devices {
+		if n.IsRevoked(d.PublicKey) {
+			continue
+		}
+		if d.Name == deviceName {
+			out.Devices = append(out.Devices, d)
+			continue
+		}
+		if CanShareTunnel(n.Policy, self, d) {
+			out.Devices = append(out.Devices, d)
+		}
+	}
+	return out
+}
+
+// CanShareTunnel reports whether two devices should hold a WireGuard
+// tunnel to each other: true when either device's roles grant reaching
+// the other.
+//
+// Callers wanting to know whether a *connection* is permitted (as
+// opposed to whether a tunnel exists) must additionally check direction
+// via Policy.Resolve(src.Roles).CanReachDevice(dst.Roles). Enforcing
+// that distinction on live traffic needs a packet filter on the mesh
+// interface, which is not implemented yet.
+func CanShareTunnel(p roles.Policy, a, b Device) bool {
+	if p.Resolve(a.Roles).CanReachDevice(b.Roles) {
+		return true
+	}
+	return p.Resolve(b.Roles).CanReachDevice(a.Roles)
+}

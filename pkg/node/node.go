@@ -1,0 +1,162 @@
+package node
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"ratlines/pkg/coord"
+	"ratlines/pkg/identity"
+	"ratlines/pkg/mesh"
+)
+
+// Config is the local configuration of this node.
+type Config struct {
+	// DeviceName identifies this device in the network state.
+	DeviceName string
+	// InterfaceName is the WireGuard interface to manage.
+	InterfaceName string
+	// ListenPort is the UDP port WireGuard listens on.
+	ListenPort int
+	// MeshCIDR is the prefix length used when assigning this device's
+	// mesh address to the interface, e.g. 24 for 10.44.0.2/24.
+	MeshCIDR int
+	// AdvertiseEndpoint is the host:port other nodes should use to
+	// reach this one. Set explicitly for nodes with a stable address;
+	// once the p2p layer lands, NAT-bound nodes will discover this
+	// instead of relying on configuration.
+	AdvertiseEndpoint string
+	// SyncInterval is how often to re-fetch network state.
+	SyncInterval time.Duration
+}
+
+// Announcer is an optional Source capability: a coordination backend
+// that can accept this node's current endpoint.
+type Announcer interface {
+	Announce(ctx context.Context, a coord.Announcement) error
+}
+
+// Node is the running agent.
+type Node struct {
+	cfg    Config
+	id     *identity.Identity
+	src    coord.Source
+	link   *mesh.Link
+	wg     mesh.Configurator
+	logger *slog.Logger
+}
+
+// New constructs a Node. The caller owns closing it via Close.
+func New(cfg Config, id *identity.Identity, src coord.Source, link *mesh.Link, wg mesh.Configurator, logger *slog.Logger) *Node {
+	if cfg.SyncInterval <= 0 {
+		cfg.SyncInterval = 15 * time.Second
+	}
+	if cfg.MeshCIDR == 0 {
+		cfg.MeshCIDR = 24
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Node{cfg: cfg, id: id, src: src, link: link, wg: wg, logger: logger}
+}
+
+// Run brings the interface up, performs an initial sync, then re-syncs
+// on an interval until ctx is cancelled.
+func (n *Node) Run(ctx context.Context) error {
+	if err := n.bringUp(ctx); err != nil {
+		return err
+	}
+
+	if err := n.Sync(ctx); err != nil {
+		// A failed first sync is not fatal — the coordinator may not be
+		// up yet, and the retry loop will keep trying.
+		n.logger.Warn("initial sync failed", "err", err)
+	}
+
+	ticker := time.NewTicker(n.cfg.SyncInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if err := n.Sync(ctx); err != nil {
+				n.logger.Warn("sync failed", "err", err)
+			}
+		}
+	}
+}
+
+// bringUp creates the interface and assigns this device's mesh address.
+func (n *Node) bringUp(ctx context.Context) error {
+	state, err := n.src.Fetch(ctx)
+	if err != nil {
+		return fmt.Errorf("node: cannot determine mesh address without network state: %w", err)
+	}
+	me, ok := state.Device(n.cfg.DeviceName)
+	if !ok {
+		return fmt.Errorf("node: this device (%q) is not enrolled in the network", n.cfg.DeviceName)
+	}
+
+	addr := fmt.Sprintf("%s/%d", me.MeshIP, n.cfg.MeshCIDR)
+	if err := n.link.Ensure(addr); err != nil {
+		return err
+	}
+	n.logger.Info("interface up", "iface", n.link.Name(), "addr", addr)
+	return nil
+}
+
+// Sync fetches current network state and reprograms WireGuard to match.
+func (n *Node) Sync(ctx context.Context) error {
+	if a, ok := n.src.(Announcer); ok {
+		err := a.Announce(ctx, coord.Announcement{
+			Name:      n.cfg.DeviceName,
+			PublicKey: n.id.PublicKey.String(),
+			Endpoint:  n.endpoint(),
+		})
+		if err != nil {
+			n.logger.Warn("announce failed", "err", err)
+		}
+	}
+
+	state, err := n.src.Fetch(ctx)
+	if err != nil {
+		return err
+	}
+
+	peers, err := BuildPeers(state, n.cfg.DeviceName)
+	if err != nil {
+		return err
+	}
+
+	err = n.wg.Apply(mesh.DeviceConfig{
+		InterfaceName: n.cfg.InterfaceName,
+		PrivateKey:    n.id.PrivateKey,
+		ListenPort:    n.cfg.ListenPort,
+		Peers:         peers,
+	})
+	if err != nil {
+		return err
+	}
+
+	n.logger.Info("synced", "peers", len(peers))
+	return nil
+}
+
+// endpoint is the address other nodes should use to reach this one.
+// Until the p2p layer lands there is no NAT discovery, so this reports
+// only the listen port and lets the coordinator observe the source
+// address, or relies on an operator-provided value.
+func (n *Node) endpoint() string {
+	if n.cfg.AdvertiseEndpoint != "" {
+		return n.cfg.AdvertiseEndpoint
+	}
+	return ""
+}
+
+// Close releases resources. It does not delete the interface, so a
+// restarting agent does not tear down established tunnels.
+func (n *Node) Close() error {
+	return n.wg.Close()
+}
