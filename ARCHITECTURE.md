@@ -1,0 +1,184 @@
+# Ratlines — Architecture
+
+Ratlines is not just a VPN. The core is a **replicated, gossip-based data
+layer that keeps working when any individual node dies**, with an
+encrypted WireGuard mesh as the transport underneath it. Networking,
+messaging, and storage are features built on that one core primitive, not
+separate systems that each reinvent sync and persistence.
+
+Target nodes: servers, PCs, and phones (Android is the primary mobile
+target — iOS is best-effort/later, since it can't run an arbitrary
+background daemon the way Android and desktop OSes can).
+
+## 1. Data plane: full-mesh WireGuard
+
+Peers connect directly to each other over WireGuard wherever possible
+(not routed through a central hub). Each device generates its own
+WireGuard keypair locally — **the private key never leaves the device**,
+never touches the network, never touches any server.
+
+## 2. Identity & enrollment
+
+A new device joins via OIDC/SSO login (GitHub, Microsoft, Google as
+identity providers). This is the one step that strictly requires a
+reachable server, because OAuth needs somewhere to receive the callback.
+
+On successful login, the enrollment server issues the device a
+short-lived signed certificate binding its (locally-generated, locally-
+held) public key to that identity. After enrollment, the device's trust
+does not depend on any server staying online — it depends on that cert,
+which peers can verify directly against each other.
+
+Android devices store their private key in hardware-backed storage
+(Android Keystore / StrongBox) so a stolen or rooted phone doesn't
+trivially yield the raw key file.
+
+## 3. Coordination: hybrid centralized / decentralized
+
+Two peers need to learn each other's public key, allowed-IPs, and current
+endpoint before they can form a WireGuard tunnel. This "coordination"
+layer is not a structural fork of the project — it's a spectrum:
+
+- **Always-on nodes** (a self-hosted server, or any sufficiently stable
+  node) hold a full replica of network state and act as fast bootstrap /
+  rendezvous points. Running one is a convenience, not a requirement.
+- **Peer discovery** uses a **libp2p** DHT + pubsub layer, which also
+  provides the NAT traversal primitives this kind of project needs most:
+  AutoNAT (detect NAT type), DCUtR (direct hole-punching), and circuit
+  relay v2 (fallback relay for symmetric NATs that can't be punched).
+- **Replicated state** (device registry, roles/ACLs, channels/messages,
+  storage shard index) lives in a **Merkle-CRDT store** (`go-ds-crdt`,
+  as used by IPFS Cluster) gossiped over libp2p pubsub. Any node can hold
+  a full or partial replica; there is no single source of truth that has
+  to stay up.
+
+Net effect: losing any node — including an "always-on" one — degrades
+sync speed, not correctness. The network keeps functioning.
+
+## 4. Roles & capabilities
+
+Access control is Discord-style: named **roles** are bundles of rules,
+assignable to devices/users, and permissions from multiple held roles are
+additive. Roles gate three things:
+
+1. **Network reachability** — which other devices/services this role can
+   see and connect to (e.g. `tag:mobile` → `tag:server:22,443`).
+2. **Capabilities** — non-network permissions, e.g. `storage_node: true`
+   (eligible to hold erasure-coded file shards) or admin actions like
+   issuing revocations.
+3. **Channel access** — which messaging channels this role can see/post
+   in.
+
+Built-in roles (`owner`, `trusted`, `guest`, `mobile`, `server`) provide
+sane defaults; admins can define custom roles the same way Discord
+custom roles work. `mobile` defaults to `storage_node: false` — phones
+are unreliable storage targets (limited space, battery, intermittent
+connectivity) so they're excluded from shard-hosting by default.
+
+**Per-device filtered views**: a device only ever receives/replicates the
+CRDT data and peer config that its roles allow it to see. This is the
+main blast-radius control — a compromised device can't enumerate keys,
+endpoints, or message history for anything outside its own role scope,
+because it was never given that data in the first place.
+
+## 5. Messaging (v1: text only, no calls)
+
+Simple Discord-style text channels. Messages are entries in the CRDT
+store, gossiped over libp2p pubsub — no central chat server. A device
+that was offline merges in whatever messages any peer it reconnects to
+still holds. Message content is encrypted with a per-channel symmetric
+key distributed only to current members (via their enrollment certs), so
+a raw disk dump off a compromised node isn't readable without also
+holding a valid, current membership grant. Revoking a member can rotate
+the channel key going forward.
+
+Voice/video calls are out of scope for v1.
+
+## 6. Storage (future, optional layer)
+
+Files are split via erasure coding (Reed-Solomon: k data shards + m
+parity shards) across `storage_node`-eligible devices, so the file
+survives losing up to m nodes. Rather than building an erasure-coding
+engine from scratch, integrate with an existing system (MinIO in
+distributed/erasure-coded mode, or Tahoe-LAFS) running over the mesh.
+Files are encrypted at the file level before sharding, so individual
+shards are meaningless both because you need k-of-n and because they're
+ciphertext even then. The shard index (which node holds which shard) can
+live in the same CRDT store as everything else.
+
+Not required for v1 — but the `storage_node` capability flag is reserved
+in the role model now so it doesn't need to be retrofitted later.
+
+## 7. Threat model: node compromise containment
+
+Design goal: **compromising one node must not compromise the network.**
+
+What a compromised node exposes:
+- Its own private key and identity (until revoked).
+- Whatever subset of CRDT-replicated data its roles gave it — nothing
+  more, per the per-device filtered views in §4.
+- Any file shards it physically holds, if it's a storage node — mitigated
+  by file-level encryption before sharding (§6).
+
+What it does *not* expose:
+- Other devices' private keys — WireGuard computes a distinct shared
+  secret per pair (ECDH of A's private key + B's public key), so A's key
+  alone doesn't decrypt B↔C traffic that never touched A.
+- Past traffic — WireGuard's Noise handshake gives forward secrecy;
+  possessing the long-term key doesn't retroactively decrypt old
+  sessions.
+- Data or channels outside its own role scope.
+
+### Revocation
+
+A compromised/stolen device needs to stop being trusted quickly, even in
+fully decentralized mode. Revocation is a **signed tombstone record**,
+published by any device holding sufficient role/admin capability, and
+pushed with priority to the always-on nodes first (ahead of normal lazy
+CRDT gossip convergence — this needs to reach the network in seconds).
+Always-on nodes act as a revocation fast-path, similar in spirit to
+CRL/OCSP checking: **any node completing a handshake must check the
+current revocation set against a reachable always-on node** before
+trusting a peer's identity or gossiped data.
+
+### Panic mode (dead-man's switch)
+
+Each device periodically sends a signed liveness heartbeat to an
+always-on node. If a device misses check-ins past a grace period (grace
+period is configurable per role — short for `server`, longer for
+`mobile`, since phones legitimately lose signal), it's treated as
+possibly compromised. **Both response modes are supported as a
+configurable per-role toggle:**
+
+- **Auto-quarantine**: trust/reachability is stripped automatically, but
+  requires an `owner`/`trusted` device to confirm actual revocation or
+  restore it. Safer default — avoids a phone on airplane mode for a week
+  getting permanently kicked.
+- **Auto-hard-revoke**: timeout alone triggers full revocation
+  immediately, no human confirmation. More aggressive; the device must
+  fully re-enroll to rejoin.
+
+A **manual panic trigger** is also available directly on a device
+(duress action / "revoke me now"), independent of the automatic timeout
+path, for the actual theft/coercion scenario.
+
+## 8. Stack
+
+- **Go**, end to end — control/enrollment server, Linux/Windows/macOS
+  agents, and the Android tunnel core (compiled via `gomobile` into an
+  AAR wrapped by a thin Kotlin UI — the same pattern Tailscale's Android
+  client uses).
+- **libp2p** for peer discovery, pubsub, and NAT traversal.
+- **go-ds-crdt** for the replicated state layer.
+- **wireguard-go** / `wgctrl-go` for the data plane.
+- Enrollment server storage: **SQLite by default** (zero-ops for a
+  personal/small deployment), pluggable to Postgres or MariaDB for
+  larger/HA deployments.
+
+## Open items (deferred, not v1)
+
+- Voice/video calls.
+- Concrete storage-layer integration (MinIO vs. Tahoe-LAFS decision).
+- Detailed mobile app UX.
+- Key rotation policy specifics.
+- Identity backup/export/recovery flow.
