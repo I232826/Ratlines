@@ -52,6 +52,19 @@ layer is not a structural fork of the project — it's a spectrum:
   a full or partial replica; there is no single source of truth that has
   to stay up.
 
+  *Built so far*: the device registry is gossiped as periodically
+  republished, TTL-expiring records over libp2p pubsub (`pkg/p2p`) —
+  last-writer-wins per device name rather than a Merkle-CRDT. That is
+  enough for the device list, where each device is the only writer of
+  its own record. Channels, messages and the shard index will need the
+  real CRDT, since those have multiple concurrent writers.
+
+  Network membership is currently gated by a **shared private-network
+  key** (libp2p pnet): every node holds the same secret and libp2p
+  refuses to speak to hosts that do not. This keeps outsiders off the
+  network but cannot distinguish members from each other — it is a
+  placeholder for the per-device certificates in §2.
+
 Net effect: losing any node — including an "always-on" one — degrades
 sync speed, not correctness. The network keeps functioning.
 

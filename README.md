@@ -9,11 +9,18 @@ role/permission model, messaging, storage, and the threat model.
 
 ## Status
 
-Early. A Linux node can join a mesh, receive a role-scoped view of its
-peers, and pass traffic — verified end-to-end against real kernel
-WireGuard (see `testnet/`). The decentralized coordination layer
-(libp2p + CRDT), OIDC enrollment, messaging, and storage are designed
-but not built.
+Early, but working. A Linux node can join a mesh, receive a role-scoped
+view of its peers, and pass traffic — in either coordination mode:
+
+- **Centralized**: a self-hosted coordinator serves each node its
+  filtered view of the network.
+- **Decentralized**: nodes find each other over libp2p and learn the
+  device list by gossip, with no server at all. Verified to keep working
+  after the bootstrap node is killed.
+
+Both are verified end-to-end against real kernel WireGuard (see
+`testnet/`). OIDC enrollment, messaging, and storage are designed but
+not built.
 
 ## Layout
 
@@ -27,7 +34,8 @@ but not built.
 | `pkg/coord` | Network state, coordination backends, per-device filtering |
 | `pkg/roles` | Role/capability model and permission resolution |
 | `pkg/node` | Runtime tying the above together |
-| `pkg/p2p`, `pkg/store`, `pkg/revocation` | Placeholders for the decentralized layer |
+| `pkg/p2p` | libp2p host, NAT traversal, and gossip-backed network state |
+| `pkg/store`, `pkg/revocation` | Placeholders — CRDT store and tombstone gossip |
 
 ## Running a node
 
@@ -67,6 +75,44 @@ ratlines-coord -addr :8080 -state ./network.json -token SECRET
 The coordinator sends each node only the peers its roles permit it to
 see, so a compromised node cannot enumerate the rest of the mesh.
 
+### Decentralized mode
+
+No coordinator. Generate a network key, shared by every node in the
+mesh:
+
+```
+ratlines-agent -gen-network-key
+```
+
+Write a `p2p.json` per device:
+
+```json
+{
+  "network_key": "<the generated hex key>",
+  "bootstrap": ["/ip4/203.0.113.1/tcp/4001/p2p/12D3Koo..."],
+  "listen": ["/ip4/0.0.0.0/tcp/4001"],
+  "dht_server": false,
+  "mesh_ip": "10.44.0.2",
+  "roles": ["desktop"],
+  "policy": { "roles": [] }
+}
+```
+
+Then:
+
+```
+ratlines-agent -name my-laptop -p2p-config ./p2p.json
+```
+
+The first node starts with an empty `bootstrap` list and
+`"dht_server": true`; it logs its own address for the others to use.
+Bootstrap peers only help nodes *find* the network — once a node has
+converged, the mesh keeps running if they go away.
+
+The `policy` is deliberately local config on every node, never gossiped:
+it decides who may reach whom, so accepting it from the network would
+let peers talk a node into a weaker one.
+
 ## Testing
 
 Unit tests need no privileges:
@@ -85,7 +131,15 @@ reach, and that revoking a device drops it from its peers' tunnels.
 ./testnet/run.sh
 ```
 
-It requires Docker usable by the current user, the `wireguard` kernel
+`testnet/run-p2p.sh` does the same with no coordinator: nodes discover
+each other over libp2p and gossip, and the bootstrap node is killed
+partway through to confirm the mesh survives losing it.
+
+```
+./testnet/run-p2p.sh
+```
+
+Both require Docker usable by the current user, the `wireguard` kernel
 module, and `/dev/net/tun`. Set `RATLINES_WORK` to place scratch files
 off the root filesystem if space is tight.
 
@@ -97,8 +151,16 @@ off the root filesystem if space is tight.
   other. Pairs with no grant in either direction are cryptographically
   isolated, but within an established tunnel traffic flows both ways.
   Enforcing direction needs a packet filter on the mesh interface.
-- **Coordinator auth is a shared bearer token**, which cannot tell one
-  device from another. It stands in for the per-device certificates
-  issued at enrollment. Not production auth.
-- **Revocation is coordinator-mediated**, not the signed-tombstone
-  gossip described in ARCHITECTURE.md §7.
+- **Nothing yet binds a device name to a key.** In centralized mode auth
+  is a shared bearer token; in decentralized mode it is the shared
+  network key. Both answer "is this host part of the network", not
+  "which device is this" — so any member can claim any name or role. A
+  node does reject records claiming *its own* name, but that is not a
+  substitute for the per-device certificates issued at enrollment
+  (ARCHITECTURE.md §2). Not production auth.
+- **Revocation propagates as a sticky flag** on gossiped records rather
+  than the signed tombstones described in ARCHITECTURE.md §7, and has no
+  priority path — it converges at normal gossip speed.
+- **NAT traversal is enabled but untested against real NATs.** AutoNAT,
+  DCUtR hole punching and circuit relay are configured; the test harness
+  runs on a flat Docker bridge, which does not exercise them.

@@ -19,6 +19,7 @@ import (
 	"ratlines/pkg/identity"
 	"ratlines/pkg/mesh"
 	"ratlines/pkg/node"
+	"ratlines/pkg/p2p"
 )
 
 func main() {
@@ -30,6 +31,8 @@ func main() {
 		statePath = flag.String("state-file", "", "path to a static network state JSON file")
 		server    = flag.String("coordinator", "", "base URL of a central coordinator, e.g. http://coord:8080")
 		token     = flag.String("token", "", "bearer token for the coordinator")
+		p2pConf   = flag.String("p2p-config", "", "path to a p2p config file, for decentralized mode")
+		genKey    = flag.Bool("gen-network-key", false, "print a fresh p2p network key and exit")
 		advertise = flag.String("advertise", "", "host:port other nodes should use to reach this one")
 		cidr      = flag.Int("cidr", 24, "prefix length for this device's mesh address")
 		interval  = flag.Duration("sync-interval", 15*time.Second, "how often to re-sync network state")
@@ -38,6 +41,15 @@ func main() {
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	if *genKey {
+		key, err := p2p.GeneratePSK()
+		if err != nil {
+			fatal(logger, err)
+		}
+		fmt.Println(key)
+		return
+	}
 
 	dir, err := resolveStateDir(*stateDir)
 	if err != nil {
@@ -56,9 +68,24 @@ func main() {
 		fatal(logger, fmt.Errorf("-name is required"))
 	}
 
-	src, err := buildSource(*statePath, *server, *name, *token)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	src, closeSrc, err := buildSource(ctx, sourceOpts{
+		statePath:   *statePath,
+		coordinator: *server,
+		p2pConfig:   *p2pConf,
+		name:        *name,
+		token:       *token,
+		stateDir:    dir,
+		advertise:   *advertise,
+		id:          id,
+	}, logger)
 	if err != nil {
 		fatal(logger, err)
+	}
+	if closeSrc != nil {
+		defer closeSrc()
 	}
 
 	wg, err := mesh.NewConfigurator()
@@ -78,26 +105,50 @@ func main() {
 
 	logger.Info("starting", "device", *name, "pubkey", id.PublicKey.String(), "iface", *iface)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	if err := n.Run(ctx); err != nil && ctx.Err() == nil {
 		fatal(logger, err)
 	}
 	logger.Info("shutting down")
 }
 
-// buildSource selects the coordination backend from the flags given.
-func buildSource(statePath, coordinator, name, token string) (coord.Source, error) {
+// sourceOpts carries the flags that select a coordination backend.
+type sourceOpts struct {
+	statePath   string
+	coordinator string
+	p2pConfig   string
+	name        string
+	token       string
+	stateDir    string
+	advertise   string
+	id          *identity.Identity
+}
+
+// buildSource selects the coordination backend. The returned close
+// function is nil for backends that hold no resources.
+func buildSource(ctx context.Context, o sourceOpts, logger *slog.Logger) (coord.Source, func() error, error) {
+	chosen := 0
+	for _, s := range []string{o.statePath, o.coordinator, o.p2pConfig} {
+		if s != "" {
+			chosen++
+		}
+	}
+	if chosen > 1 {
+		return nil, nil, fmt.Errorf("-state-file, -coordinator and -p2p-config are mutually exclusive")
+	}
+
 	switch {
-	case statePath != "" && coordinator != "":
-		return nil, fmt.Errorf("-state-file and -coordinator are mutually exclusive")
-	case statePath != "":
-		return coord.NewStaticSource(statePath), nil
-	case coordinator != "":
-		return coord.NewHTTPSource(coordinator, name, token), nil
+	case o.statePath != "":
+		return coord.NewStaticSource(o.statePath), nil, nil
+	case o.coordinator != "":
+		return coord.NewHTTPSource(o.coordinator, o.name, o.token), nil, nil
+	case o.p2pConfig != "":
+		cfg, err := loadP2PConfig(o.p2pConfig)
+		if err != nil {
+			return nil, nil, err
+		}
+		return startP2P(ctx, cfg, o.name, o.stateDir, o.advertise, o.id, logger)
 	default:
-		return nil, fmt.Errorf("one of -state-file or -coordinator is required")
+		return nil, nil, fmt.Errorf("one of -state-file, -coordinator or -p2p-config is required")
 	}
 }
 
