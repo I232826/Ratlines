@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -29,6 +30,9 @@ func main() {
 		addr      = flag.String("addr", ":8080", "address to listen on")
 		statePath = flag.String("state", "", "path to the network state JSON file (required)")
 		token     = flag.String("token", "", "bearer token nodes must present")
+		tlsCert   = flag.String("tls-cert", "", "path to TLS certificate file")
+		tlsKey    = flag.String("tls-key", "", "path to TLS private key file")
+		corsAllow = flag.String("cors-origin", "", "allowed CORS origin (empty = same-origin only)")
 	)
 	flag.Parse()
 
@@ -39,6 +43,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	if (*tlsCert == "") != (*tlsKey == "") {
+		logger.Error("fatal", "err", "-tls-cert and -tls-key must both be set")
+		os.Exit(1)
+	}
+
 	network, err := loadNetwork(*statePath)
 	if err != nil {
 		logger.Error("fatal", "err", err)
@@ -46,13 +55,26 @@ func main() {
 	}
 
 	srv := coord.NewServer(network, *token, *statePath)
+
+	limiter := coord.NewRateLimiter(10, 30)
+
 	mux := http.NewServeMux()
 	mux.Handle("/", srv.Handler())
 	mux.Handle("/ui/", http.StripPrefix("/ui", webui.Handler()))
+
+	var handler http.Handler = mux
+	handler = coord.CORSMiddleware(*corsAllow, handler)
+	handler = limiter.Wrap(handler)
+	handler = coord.AuditLogger(logger, handler)
+
 	httpSrv := &http.Server{
 		Addr:              *addr,
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	if *tlsCert != "" {
+		httpSrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -60,13 +82,30 @@ func main() {
 
 	go func() {
 		<-ctx.Done()
+		srv.SaveLastSeen()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(shutdownCtx)
 	}()
 
-	logger.Info("coordinator listening", "addr", *addr, "devices", len(network.Devices), "auth", *token != "")
-	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	useTLS := *tlsCert != ""
+	proto := "http"
+	if useTLS {
+		proto = "https"
+	}
+	logger.Info("coordinator listening",
+		"addr", *addr,
+		"proto", proto,
+		"devices", len(network.Devices),
+		"auth", *token != "",
+	)
+
+	if useTLS {
+		err = httpSrv.ListenAndServeTLS(*tlsCert, *tlsKey)
+	} else {
+		err = httpSrv.ListenAndServe()
+	}
+	if err != nil && err != http.ErrServerClosed {
 		logger.Error("fatal", "err", err)
 		os.Exit(1)
 	}

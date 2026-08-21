@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"sync"
 	"time"
 
@@ -14,11 +15,13 @@ import (
 )
 
 // Announcement is a node telling the coordinator where it can currently
-// be reached.
+// be reached. An optional Cert field carries the device certificate for
+// storage — the coordinator verifies it and keeps the metadata.
 type Announcement struct {
-	Name      string `json:"name"`
-	PublicKey string `json:"public_key"`
-	Endpoint  string `json:"endpoint,omitempty"`
+	Name      string            `json:"name"`
+	PublicKey string            `json:"public_key"`
+	Endpoint  string            `json:"endpoint,omitempty"`
+	Cert      *cert.Certificate `json:"cert,omitempty"`
 }
 
 // HTTPSource fetches network state from a central coordinator over
@@ -117,6 +120,10 @@ type Server struct {
 	anchors   *cert.TrustAnchors
 	statePath string
 	lastSeen  map[string]time.Time
+	certs     map[string]*cert.Certificate
+
+	sseClients   map[chan Event]struct{}
+	sseMu        sync.Mutex
 }
 
 // NewServer returns a coordinator serving the given initial state.
@@ -124,7 +131,100 @@ type Server struct {
 // disable cert auth. At least one should be set. statePath is the
 // path to the network state JSON file (used by the admin save endpoint).
 func NewServer(n Network, token, statePath string) *Server {
-	return &Server{net: n, token: token, statePath: statePath, lastSeen: make(map[string]time.Time)}
+	s := &Server{
+		net:        n,
+		token:      token,
+		statePath:  statePath,
+		lastSeen:   make(map[string]time.Time),
+		certs:      make(map[string]*cert.Certificate),
+		sseClients: make(map[chan Event]struct{}),
+	}
+	if statePath != "" {
+		s.loadLastSeen()
+	}
+	return s
+}
+
+// Event is a server-sent event pushed to SSE clients.
+type Event struct {
+	Type string `json:"type"`
+	Data any    `json:"data,omitempty"`
+}
+
+func (s *Server) broadcast(e Event) {
+	s.sseMu.Lock()
+	defer s.sseMu.Unlock()
+	for ch := range s.sseClients {
+		select {
+		case ch <- e:
+		default:
+		}
+	}
+}
+
+func (s *Server) addSSEClient(ch chan Event) {
+	s.sseMu.Lock()
+	s.sseClients[ch] = struct{}{}
+	s.sseMu.Unlock()
+}
+
+func (s *Server) removeSSEClient(ch chan Event) {
+	s.sseMu.Lock()
+	delete(s.sseClients, ch)
+	s.sseMu.Unlock()
+}
+
+// SaveLastSeen persists the lastSeen map to disk. Call on shutdown.
+func (s *Server) SaveLastSeen() {
+	s.saveLastSeen()
+}
+
+func (s *Server) lastSeenPath() string {
+	if s.statePath == "" {
+		return ""
+	}
+	return s.statePath + ".lastseen"
+}
+
+func (s *Server) loadLastSeen() {
+	p := s.lastSeenPath()
+	if p == "" {
+		return
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	var m map[string]time.Time
+	if json.Unmarshal(raw, &m) == nil {
+		s.lastSeen = m
+	}
+}
+
+func (s *Server) saveLastSeen() {
+	p := s.lastSeenPath()
+	if p == "" {
+		return
+	}
+	s.mu.RLock()
+	data, err := json.Marshal(s.lastSeen)
+	s.mu.RUnlock()
+	if err != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return
+	}
+	os.Rename(tmp, p)
+}
+
+// Cert returns the stored certificate for a device, if any.
+func (s *Server) Cert(name string) (*cert.Certificate, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c, ok := s.certs[name]
+	return c, ok
 }
 
 // SetTrustAnchors enables certificate-based authentication on the
@@ -226,6 +326,12 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 		}
 		s.net.Devices[i].Endpoint = a.Endpoint
 		s.lastSeen[a.Name] = time.Now()
+		if a.Cert != nil && s.anchors != nil {
+			if err := a.Cert.Verify(*s.anchors); err == nil && a.Cert.Name == a.Name {
+				s.certs[a.Name] = a.Cert
+			}
+		}
+		s.broadcast(Event{Type: "announce", Data: map[string]string{"name": a.Name, "endpoint": a.Endpoint}})
 		w.WriteHeader(http.StatusOK)
 		return
 	}

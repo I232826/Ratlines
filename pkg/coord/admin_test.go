@@ -1,12 +1,15 @@
 package coord
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+	"time"
 )
 
 func adminGet(ts *httptest.Server, path, token string) (*http.Response, error) {
@@ -222,5 +225,112 @@ func TestAdminUpdateDevice(t *testing.T) {
 	d, _ := srv.Network().Device("srv")
 	if len(d.Roles) != 2 || d.Roles[0] != "server" || d.Roles[1] != "desktop" {
 		t.Errorf("unexpected roles after update: %v", d.Roles)
+	}
+}
+
+func TestLastSeenPersistence(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/network.json"
+	raw, _ := json.Marshal(testNetwork())
+	os.WriteFile(path, raw, 0o644)
+
+	srv := NewServer(testNetwork(), "tok", path)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Announce to set lastSeen.
+	ann := Announcement{Name: "srv", PublicKey: "keySRV", Endpoint: "1.2.3.4:51820"}
+	adminPost(ts, "/v1/announce", "tok", ann)
+
+	// Save state (also saves lastSeen).
+	resp, _ := adminPost(ts, "/v1/admin/state/save", "tok", nil)
+	resp.Body.Close()
+
+	// Check lastSeen file exists.
+	lsPath := path + ".lastseen"
+	data, err := os.ReadFile(lsPath)
+	if err != nil {
+		t.Fatalf("lastSeen file not created: %v", err)
+	}
+	var ls map[string]time.Time
+	json.Unmarshal(data, &ls)
+	if _, ok := ls["srv"]; !ok {
+		t.Error("srv should have lastSeen entry")
+	}
+
+	// Create new server from same path — should load lastSeen.
+	srv2 := NewServer(testNetwork(), "tok", path)
+	if _, ok := srv2.LastSeen("srv"); !ok {
+		t.Error("srv2 should have loaded lastSeen for srv")
+	}
+}
+
+func TestSSEEvents(t *testing.T) {
+	srv := NewServer(testNetwork(), "tok", "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Connect SSE client.
+	req, _ := http.NewRequest("GET", ts.URL+"/v1/admin/events?token=tok", nil)
+	req.Header.Set("Accept", "text/event-stream")
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("SSE: expected 200, got %d", resp.StatusCode)
+	}
+
+	// Trigger an announce in a goroutine.
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		ann := Announcement{Name: "srv", PublicKey: "keySRV", Endpoint: "9.9.9.9:51820"}
+		adminPost(ts, "/v1/announce", "tok", ann)
+	}()
+
+	// Read SSE event.
+	scanner := bufio.NewScanner(resp.Body)
+	deadline := time.After(3 * time.Second)
+	gotEvent := false
+	for {
+		select {
+		case <-deadline:
+			if !gotEvent {
+				t.Error("timed out waiting for SSE event")
+			}
+			return
+		default:
+		}
+
+		if !scanner.Scan() {
+			break
+		}
+		line := scanner.Text()
+		if strings.HasPrefix(line, "event: announce") {
+			gotEvent = true
+			return
+		}
+	}
+	if !gotEvent {
+		t.Error("never received announce event")
+	}
+}
+
+func TestDeviceCertInfo(t *testing.T) {
+	srv := NewServer(testNetwork(), "tok", "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Devices should have no cert info initially.
+	resp, _ := adminGet(ts, "/v1/admin/devices", "tok")
+	var devs []adminDevice
+	json.NewDecoder(resp.Body).Decode(&devs)
+	resp.Body.Close()
+	for _, d := range devs {
+		if d.CertInfo != nil {
+			t.Errorf("device %q should have no cert_info initially", d.Name)
+		}
 	}
 }

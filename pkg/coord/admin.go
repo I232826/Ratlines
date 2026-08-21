@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"ratlines/pkg/cert"
 	"ratlines/pkg/roles"
 )
 
@@ -22,6 +23,7 @@ func (s *Server) adminHandler() http.Handler {
 	mux.HandleFunc("/v1/admin/revoke", s.handleAdminRevoke)
 	mux.HandleFunc("/v1/admin/topology", s.handleAdminTopology)
 	mux.HandleFunc("/v1/admin/state/save", s.handleAdminStateSave)
+	mux.HandleFunc("/v1/admin/events", s.handleAdminEvents)
 	return mux
 }
 
@@ -54,10 +56,33 @@ func (s *Server) adminAuthorized(r *http.Request) bool {
 	return false
 }
 
+type adminCertInfo struct {
+	Issuer    string `json:"issuer"`
+	IssuedAt  int64  `json:"issued_at"`
+	ExpiresAt int64  `json:"expires_at"`
+	Expired   bool   `json:"expired"`
+}
+
 type adminDevice struct {
 	Device
-	LastSeen *time.Time `json:"last_seen,omitempty"`
-	Status   string     `json:"status"`
+	LastSeen *time.Time     `json:"last_seen,omitempty"`
+	Status   string         `json:"status"`
+	CertInfo *adminCertInfo `json:"cert_info,omitempty"`
+}
+
+func certInfoFromCert(c *cert.Certificate) *adminCertInfo {
+	if c == nil {
+		return nil
+	}
+	info := &adminCertInfo{
+		Issuer:    c.Issuer,
+		IssuedAt:  c.IssuedAt,
+		ExpiresAt: c.ExpiresAt,
+	}
+	if c.ExpiresAt > 0 {
+		info.Expired = time.Now().Unix() > c.ExpiresAt
+	}
+	return info
 }
 
 func (s *Server) deviceStatus(name string) (string, *time.Time) {
@@ -102,7 +127,7 @@ func (s *Server) handleAdminDevices(w http.ResponseWriter, r *http.Request) {
 		devs := make([]adminDevice, len(s.net.Devices))
 		for i, d := range s.net.Devices {
 			status, lastSeen := s.deviceStatus(d.Name)
-			devs[i] = adminDevice{Device: d, LastSeen: lastSeen, Status: status}
+			devs[i] = adminDevice{Device: d, LastSeen: lastSeen, Status: status, CertInfo: certInfoFromCert(s.certs[d.Name])}
 		}
 		s.mu.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -140,6 +165,7 @@ func (s *Server) handleAdminDevices(w http.ResponseWriter, r *http.Request) {
 		}
 		s.net.Devices = append(s.net.Devices, d)
 		s.mu.Unlock()
+		s.broadcast(Event{Type: "device_add", Data: map[string]string{"name": d.Name}})
 		w.WriteHeader(http.StatusCreated)
 
 	default:
@@ -169,9 +195,10 @@ func (s *Server) handleAdminDevice(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		status, lastSeen := s.deviceStatus(name)
+		ci := certInfoFromCert(s.certs[name])
 		s.mu.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(adminDevice{Device: d, LastSeen: lastSeen, Status: status})
+		json.NewEncoder(w).Encode(adminDevice{Device: d, LastSeen: lastSeen, Status: status, CertInfo: ci})
 
 	case http.MethodPut:
 		var update Device
@@ -227,6 +254,7 @@ func (s *Server) handleAdminDevice(w http.ResponseWriter, r *http.Request) {
 		}
 		s.net.Devices = append(s.net.Devices[:idx], s.net.Devices[idx+1:]...)
 		s.mu.Unlock()
+		s.broadcast(Event{Type: "device_remove", Data: map[string]string{"name": name}})
 		w.WriteHeader(http.StatusOK)
 
 	default:
@@ -281,6 +309,7 @@ func (s *Server) handleAdminRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.Revoke(req.PublicKey)
+	s.broadcast(Event{Type: "revoke", Data: map[string]string{"public_key": req.PublicKey, "reason": req.Reason}})
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -408,5 +437,46 @@ func (s *Server) handleAdminStateSave(w http.ResponseWriter, r *http.Request) {
 		dir.Close()
 	}
 
+	s.saveLastSeen()
 	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
+	// EventSource can't set headers, so also accept token as query param.
+	if tok := r.URL.Query().Get("token"); tok != "" && r.Header.Get("Authorization") == "" {
+		r.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if !s.adminAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w, ": connected\n\n")
+	flusher.Flush()
+
+	ch := make(chan Event, 16)
+	s.addSSEClient(ch)
+	defer s.removeSSEClient(ch)
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev := <-ch:
+			data, _ := json.Marshal(ev.Data)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data)
+			flusher.Flush()
+		}
+	}
 }

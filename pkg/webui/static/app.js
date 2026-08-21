@@ -4,6 +4,7 @@ const App = {
   token: sessionStorage.getItem('ratlines_token') || '',
   data: {},
   pollTimer: null,
+  eventSource: null,
 
   async api(path, opts = {}) {
     const headers = { 'Content-Type': 'application/json' };
@@ -29,9 +30,28 @@ const App = {
   logout() {
     this.token = '';
     sessionStorage.removeItem('ratlines_token');
-    if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
+    this.stopLive();
     location.hash = '#/login';
     this.render();
+  },
+
+  stopLive() {
+    if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
+    if (this.eventSource) { this.eventSource.close(); this.eventSource = null; }
+  },
+
+  connectSSE(onEvent) {
+    if (this.eventSource) this.eventSource.close();
+    const url = '/v1/admin/events?token=' + encodeURIComponent(this.token);
+    const es = new EventSource(url);
+    ['announce', 'revoke', 'device_add', 'device_remove'].forEach(type => {
+      es.addEventListener(type, e => onEvent(type, JSON.parse(e.data)));
+    });
+    es.onerror = () => {
+      es.close();
+      this.eventSource = null;
+    };
+    this.eventSource = es;
   },
 
   el(tag, attrs, ...children) {
@@ -69,7 +89,7 @@ const App = {
   },
 
   renderLogin() {
-    if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
+    this.stopLive();
     const { el, mount } = this;
     const errEl = el('div', { className: 'login-error' });
     const input = el('input', { type: 'password', placeholder: 'Bearer token' });
@@ -139,12 +159,16 @@ const App = {
       content.innerHTML = '<p style="color:var(--red)">Error: ' + err.message + '</p>';
     }
 
-    if (this.pollTimer) clearInterval(this.pollTimer);
-    this.pollTimer = setInterval(() => {
-      if ((location.hash || '#/') === '#/' || location.hash === '#/nodes') {
+    this.stopLive();
+    const livePage = (location.hash || '#/') === '#/' || location.hash === '#/nodes';
+    if (livePage) {
+      this.connectSSE(() => {
         renderFn.call(this, content).catch(() => {});
-      }
-    }, 15000);
+      });
+      this.pollTimer = setInterval(() => {
+        renderFn.call(this, content).catch(() => {});
+      }, 30000);
+    }
   },
 
   confirm(title, msg) {
