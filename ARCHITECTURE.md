@@ -168,14 +168,17 @@ What it does *not* expose:
 ### Revocation
 
 A compromised/stolen device needs to stop being trusted quickly, even in
-fully decentralized mode. Revocation is a **signed tombstone record**,
-published by any device holding sufficient role/admin capability, and
-pushed with priority to the always-on nodes first (ahead of normal lazy
-CRDT gossip convergence — this needs to reach the network in seconds).
-Always-on nodes act as a revocation fast-path, similar in spirit to
-CRL/OCSP checking: **any node completing a handshake must check the
-current revocation set against a reachable always-on node** before
-trusting a peer's identity or gossiped data.
+fully decentralized mode. Revocation is a **signed tombstone record**
+(`pkg/revocation`), published by any device whose certificate grants
+`CapRevoke` or `CapAdmin`, and verified by all receiving nodes against
+the trust anchors. Tombstones are sticky: every node that verifies one
+republishes it on subsequent announcements, so the revocation spreads
+even if the revoking node goes offline.
+
+*Not yet built*: the priority fast-path through always-on nodes.
+Currently tombstones propagate at normal gossip speed. The design calls
+for always-on nodes to act as a revocation fast-path, similar to
+CRL/OCSP checking.
 
 ### Panic mode (dead-man's switch)
 

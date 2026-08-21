@@ -6,6 +6,9 @@ into one mesh — designed to keep working even if individual nodes die.
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design: mesh
 networking, identity/enrollment, the coordination layer, the
 role/permission model, messaging, storage, and the threat model.
+See [ROLES.md](ROLES.md) for the role configurator reference: every
+switch a custom role can set, and the full settings of all prebuilt
+roles.
 
 ## Status
 
@@ -168,18 +171,9 @@ off the root filesystem if space is tight.
 
 ## Known gaps
 
-- **Role directionality is not enforced on live traffic.** A WireGuard
-  tunnel needs both ends to hold the other's key, so peers are resolved
-  by symmetric closure: a tunnel exists if *either* side may reach the
-  other. Pairs with no grant in either direction are cryptographically
-  isolated, but within an established tunnel traffic flows both ways.
-  Enforcing direction needs a packet filter on the mesh interface.
-- **Centralized mode still uses a shared bearer token.** Per-device
-  certificates are enforced in decentralized mode; the centralized
-  coordinator has not been updated to verify them yet.
-- **Revocation propagates as a sticky flag** on gossiped records rather
-  than the signed tombstones described in ARCHITECTURE.md §7, and has no
-  priority path — it converges at normal gossip speed.
 - **NAT traversal is enabled but untested against real NATs.** AutoNAT,
   DCUtR hole punching and circuit relay are configured; the test harness
   runs on a flat Docker bridge, which does not exercise them.
+- **Revocation has no priority path** — tombstones are signed and
+  verified, but propagation is at normal gossip speed rather than
+  fast-pathed through always-on nodes.
