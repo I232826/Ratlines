@@ -1,0 +1,215 @@
+# Ratlines — Role Configurator Reference
+
+Roles are the access-control model: named bundles of reachability rules,
+capability flags, and channel permissions. A device's effective
+permissions are the **union** of all roles it holds (additive, like
+Discord). Custom roles use the same switches as built-in ones.
+
+## Role switches
+
+Every role — built-in or custom — is a combination of these switches:
+
+### Reachability rules
+
+| Switch | Type | Description |
+|--------|------|-------------|
+| `rules[].to` | `[]string` | List of role names this role can reach. A device holding this role can open connections to any device holding one of the listed roles. Use `"*"` to reach everything. |
+
+Reachability is **directional in policy, symmetric in tunnels**: if role
+A can reach role B, a WireGuard tunnel exists between them (both ends
+need the other's key). The packet filter enforces the original direction
+— B can't initiate traffic to A unless B's roles also grant reaching A.
+
+### Capabilities
+
+| Switch | Type | Default | Description |
+|--------|------|---------|-------------|
+| `storage_node` | bool | `false` | This device can hold erasure-coded file shards. Requires sufficient disk, battery, and uptime — disabled for `mobile` by default. |
+| `revoke` | bool | `false` | This device can sign revocation tombstones to kick compromised peers off the network. |
+| `admin` | bool | `false` | This device can manage roles, assign devices, and perform all administrative operations. Implies `revoke`. |
+
+Capabilities are expressed as a list of strings on the role definition.
+A device has a capability if **any** of its roles grants it.
+
+### Channel permissions
+
+| Switch | Type | Description |
+|--------|------|-------------|
+| `channels` | `[]string` | Names of messaging channels this role can read and post in. Use `"*"` for all channels. Omit or leave empty to deny all channels. |
+
+A device can access a channel if **any** of its roles lists it (or `"*"`).
+
+### Certificate settings (per-device, not per-role)
+
+These are configured at enrollment time, not on the role:
+
+| Setting | Description |
+|---------|-------------|
+| `cert_expiry` | How long the certificate is valid. `0` = no expiry. Owner re-signs to renew. |
+
+### Dead-man's switch (planned, per-role)
+
+| Switch | Type | Default | Description |
+|--------|------|---------|-------------|
+| `heartbeat_interval` | duration | role-dependent | How often this device must check in with an always-on node. |
+| `heartbeat_grace` | duration | role-dependent | How long past the last check-in before action is taken. Shorter for `server` (minutes), longer for `mobile` (hours/days). |
+| `timeout_action` | `"quarantine"` or `"hard_revoke"` | `"quarantine"` | What happens when the grace period expires. **Quarantine** strips trust and reachability but allows an owner to restore the device. **Hard revoke** is permanent — the device must fully re-enroll. |
+
+---
+
+## Prebuilt roles
+
+### `owner`
+
+Full control. Every switch maxed out.
+
+```json
+{
+  "name": "owner",
+  "rules": [{"to": ["*"]}],
+  "capabilities": ["storage_node", "revoke", "admin"],
+  "channels": ["*"]
+}
+```
+
+| Switch | Value |
+|--------|-------|
+| Reachability | `*` (all roles) |
+| `storage_node` | yes |
+| `revoke` | yes |
+| `admin` | yes |
+| Channels | `*` (all) |
+| Heartbeat grace (planned) | long — owners are trusted devices |
+| Timeout action (planned) | quarantine |
+
+---
+
+### `server`
+
+Always-on infrastructure. Can reach the main mesh but not guests.
+Holds storage shards.
+
+```json
+{
+  "name": "server",
+  "rules": [{"to": ["server", "desktop", "mobile"]}],
+  "capabilities": ["storage_node"],
+  "channels": ["*"]
+}
+```
+
+| Switch | Value |
+|--------|-------|
+| Reachability | `server`, `desktop`, `mobile` |
+| `storage_node` | yes |
+| `revoke` | no |
+| `admin` | no |
+| Channels | `*` (all) |
+| Heartbeat grace (planned) | short (minutes) — downtime is suspicious |
+| Timeout action (planned) | quarantine |
+
+---
+
+### `desktop`
+
+A trusted personal device. Same reach as server, holds storage.
+
+```json
+{
+  "name": "desktop",
+  "rules": [{"to": ["server", "desktop", "mobile"]}],
+  "capabilities": ["storage_node"],
+  "channels": ["*"]
+}
+```
+
+| Switch | Value |
+|--------|-------|
+| Reachability | `server`, `desktop`, `mobile` |
+| `storage_node` | yes |
+| `revoke` | no |
+| `admin` | no |
+| Channels | `*` (all) |
+| Heartbeat grace (planned) | medium (hours) |
+| Timeout action (planned) | quarantine |
+
+---
+
+### `mobile`
+
+Phones and tablets. Full mesh access but **never holds storage** — phones
+have limited disk, battery, and flaky connectivity.
+
+```json
+{
+  "name": "mobile",
+  "rules": [{"to": ["server", "desktop", "mobile"]}],
+  "channels": ["*"]
+}
+```
+
+| Switch | Value |
+|--------|-------|
+| Reachability | `server`, `desktop`, `mobile` |
+| `storage_node` | **no** |
+| `revoke` | no |
+| `admin` | no |
+| Channels | `*` (all) |
+| Heartbeat grace (planned) | long (days) — phones lose signal legitimately |
+| Timeout action (planned) | quarantine |
+
+---
+
+### `guest`
+
+Isolated access. Can only reach servers — no lateral movement to desktops,
+phones, or other guests. No storage, no channels, no admin.
+
+```json
+{
+  "name": "guest",
+  "rules": [{"to": ["server"]}]
+}
+```
+
+| Switch | Value |
+|--------|-------|
+| Reachability | `server` only |
+| `storage_node` | no |
+| `revoke` | no |
+| `admin` | no |
+| Channels | none |
+| Heartbeat grace (planned) | short |
+| Timeout action (planned) | hard_revoke |
+
+---
+
+## Creating a custom role
+
+A custom role uses the same switches. Example — a "contractor" role that
+can reach servers and desktops, see the `#general` channel, but has no
+storage or admin:
+
+```json
+{
+  "name": "contractor",
+  "rules": [{"to": ["server", "desktop"]}],
+  "channels": ["general"]
+}
+```
+
+Roles are defined in the **policy** section of the network config. They
+are local config on every node, never gossiped — the policy decides who
+may reach whom, and accepting it from the network would let a peer
+weaken security.
+
+A device can hold multiple roles. Permissions are additive: a device
+with both `guest` and `contractor` gets the union of both — it can reach
+`server` (from guest) and `desktop` (from contractor).
+
+## Role assignment
+
+Roles are bound to a device in its **certificate** at enrollment time.
+An owner signs a cert specifying which roles the device holds. To change
+roles, the owner signs a new cert. The device cannot self-assign roles
+— that would be decided by the network, not by the device.

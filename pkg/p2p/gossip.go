@@ -13,6 +13,7 @@ import (
 
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
+	"ratlines/pkg/revocation"
 	"ratlines/pkg/roles"
 )
 
@@ -41,13 +42,13 @@ const RecordTTL = 3 * republishInterval
 // authorized the device AND that the record was published by that
 // specific device — not replayed by someone else.
 type Record struct {
-	Name        string    `json:"name"`
-	PublicKey   string    `json:"public_key"`
-	MeshIP      string    `json:"mesh_ip"`
-	Endpoint    string    `json:"endpoint,omitempty"`
-	Roles       []string  `json:"roles"`
-	Revoked     []string  `json:"revoked,omitempty"`
-	AnnouncedAt time.Time `json:"announced_at"`
+	Name        string                  `json:"name"`
+	PublicKey   string                  `json:"public_key"`
+	MeshIP      string                  `json:"mesh_ip"`
+	Endpoint    string                  `json:"endpoint,omitempty"`
+	Roles       []string                `json:"roles"`
+	Tombstones  []revocation.Tombstone  `json:"tombstones,omitempty"`
+	AnnouncedAt time.Time               `json:"announced_at"`
 }
 
 // Device converts a record into coordination state.
@@ -86,9 +87,10 @@ type Gossip struct {
 	sub    *pubsub.Subscription
 	hostID peer.ID
 
-	mu      sync.RWMutex
-	records map[string]Record // by device name
-	revoked map[string]bool   // by wireguard public key
+	mu       sync.RWMutex
+	records  map[string]Record // by device name
+	revoked  *revocation.Store
+	revokers []string // signing keys of peers whose certs grant CapRevoke
 }
 
 // GossipConfig holds the certificate material for a gossip participant.
@@ -139,7 +141,13 @@ func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, g
 		sub:        sub,
 		hostID:     n.ID(),
 		records:    make(map[string]Record),
-		revoked:    make(map[string]bool),
+		revoked:    revocation.NewStore(),
+	}
+	// If this device's roles grant CapRevoke or CapAdmin, register its
+	// signing key as an authorized revoker.
+	selfGrants := policy.Resolve(gc.DeviceCert.Roles)
+	if selfGrants.Has(roles.CapRevoke) || selfGrants.Has(roles.CapAdmin) {
+		g.revokers = append(g.revokers, gc.Signer.PublicKeyHex())
 	}
 	g.records[self.Name] = self
 
@@ -203,8 +211,20 @@ func (g *Gossip) readLoop(ctx context.Context) {
 
 		g.mu.Lock()
 		g.records[rec.Name] = rec
-		for _, k := range rec.Revoked {
-			g.revoked[k] = true
+
+		// If this peer's cert grants revoke capability, trust its signing
+		// key for tombstone verification.
+		peerGrants := g.policy.Resolve(sr.Cert.Roles)
+		if peerGrants.Has(roles.CapRevoke) || peerGrants.Has(roles.CapAdmin) {
+			g.addRevoker(sr.Cert.SigningKey)
+		}
+
+		for _, ts := range rec.Tombstones {
+			if err := ts.Verify(g.anchors, g.revokers); err != nil {
+				g.logger.Warn("ignoring unverified tombstone", "key", ts.RevokedKey, "err", err)
+				continue
+			}
+			g.revoked.Add(ts)
 		}
 		g.mu.Unlock()
 	}
@@ -247,7 +267,7 @@ func (g *Gossip) publishRaw(ctx context.Context, body []byte) error {
 func (g *Gossip) Publish(ctx context.Context) error {
 	g.mu.Lock()
 	g.self.AnnouncedAt = time.Now().UTC()
-	g.self.Revoked = g.revokedKeys()
+	g.self.Tombstones = g.revoked.All()
 	rec := g.self
 	g.records[rec.Name] = rec
 	g.mu.Unlock()
@@ -286,26 +306,19 @@ func (g *Gossip) Announce(ctx context.Context, a coord.Announcement) error {
 	return g.Publish(ctx)
 }
 
-// Revoke marks a WireGuard public key untrusted and spreads that to the
-// rest of the network on the next announcement. Revocations are sticky:
-// once a node has heard one it keeps republishing it, so the tombstone
-// survives the revoking node going offline.
-func (g *Gossip) Revoke(publicKey string) {
+// Revoke creates a signed tombstone marking a WireGuard public key
+// untrusted, and spreads it on the next announcement. Revocations are
+// sticky: once a node has verified one it keeps republishing it, so
+// the tombstone survives the revoking node going offline.
+func (g *Gossip) Revoke(publicKey, reason string) error {
+	ts, err := revocation.SignTombstone(publicKey, reason, g.signer)
+	if err != nil {
+		return err
+	}
 	g.mu.Lock()
-	g.revoked[publicKey] = true
+	g.revoked.Add(ts)
 	g.mu.Unlock()
-}
-
-// revokedKeys returns the revocation set. Caller must hold the lock.
-func (g *Gossip) revokedKeys() []string {
-	if len(g.revoked) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(g.revoked))
-	for k := range g.revoked {
-		out = append(out, k)
-	}
-	return out
+	return nil
 }
 
 // Fetch assembles the current view of the network from the records
@@ -314,7 +327,7 @@ func (g *Gossip) Fetch(_ context.Context) (coord.Network, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
-	n := coord.Network{Policy: g.policy, Revoked: g.revokedKeys()}
+	n := coord.Network{Policy: g.policy, Revoked: g.revoked.Keys()}
 	cutoff := time.Now().Add(-g.ttl)
 	for _, rec := range g.records {
 		// Our own record never expires: we know we are here.
@@ -324,6 +337,17 @@ func (g *Gossip) Fetch(_ context.Context) (coord.Network, error) {
 		n.Devices = append(n.Devices, rec.Device())
 	}
 	return n, nil
+}
+
+// addRevoker registers a signing key as authorized to sign tombstones.
+// Caller must hold the lock.
+func (g *Gossip) addRevoker(signingKey string) {
+	for _, k := range g.revokers {
+		if k == signingKey {
+			return
+		}
+	}
+	g.revokers = append(g.revokers, signingKey)
 }
 
 // Close leaves the topic.

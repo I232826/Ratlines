@@ -159,6 +159,30 @@ func (c Certificate) Verify(ta TrustAnchors) error {
 	return nil
 }
 
+// ExpiresWithin reports whether the certificate expires within the given
+// duration. Returns false if ExpiresAt is zero (no expiry set).
+func (c Certificate) ExpiresWithin(d time.Duration) bool {
+	if c.ExpiresAt == 0 {
+		return false
+	}
+	return time.Unix(c.ExpiresAt, 0).Before(time.Now().Add(d))
+}
+
+// Expired reports whether the certificate has already expired.
+func (c Certificate) Expired() bool {
+	if c.ExpiresAt == 0 {
+		return false
+	}
+	return time.Unix(c.ExpiresAt, 0).Before(time.Now())
+}
+
+// RenewCertificate re-signs an existing certificate with a new expiry,
+// preserving the original name, keys, and roles. The issuer may be a
+// different owner than the original.
+func RenewCertificate(old Certificate, newExpiry time.Time, issuer *SigningIdentity) (Certificate, error) {
+	return SignCertificate(old.Name, old.PublicKey, old.SigningKey, old.Roles, newExpiry, issuer)
+}
+
 // SignedRecord is a gossip record wrapped with the device's certificate
 // and a signature proving the record was published by the cert holder.
 type SignedRecord struct {

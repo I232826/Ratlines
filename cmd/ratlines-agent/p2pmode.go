@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"time"
 
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
@@ -133,6 +134,14 @@ func startP2P(
 	if err := deviceCert.Verify(anchors); err != nil {
 		_ = host.Close()
 		return nil, nil, fmt.Errorf("device certificate is not valid: %w", err)
+	}
+	if deviceCert.Expired() {
+		_ = host.Close()
+		return nil, nil, fmt.Errorf("device certificate has expired — run -sign-cert or -renew-cert to get a new one")
+	}
+	if deviceCert.ExpiresWithin(7 * 24 * time.Hour) {
+		logger.Warn("device certificate expires soon — consider renewing",
+			"expires_at", time.Unix(deviceCert.ExpiresAt, 0).UTC())
 	}
 
 	self := p2p.Record{

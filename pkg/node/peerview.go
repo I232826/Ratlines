@@ -78,6 +78,31 @@ func BuildPeers(n coord.Network, self string) ([]mesh.Peer, error) {
 	return peers, nil
 }
 
+// AllowedSources returns the mesh IPs of peers whose roles grant them
+// permission to reach this device. These are the peers that should be
+// allowed to send traffic to us — the rest have tunnels only because
+// we can reach them, not the other way around.
+func AllowedSources(n coord.Network, self string) []net.IP {
+	me, ok := n.Device(self)
+	if !ok {
+		return nil
+	}
+
+	var allowed []net.IP
+	for _, d := range n.Devices {
+		if d.Name == self || n.IsRevoked(d.PublicKey) {
+			continue
+		}
+		if n.Policy.Resolve(d.Roles).CanReachDevice(me.Roles) {
+			ip := net.ParseIP(d.MeshIP)
+			if ip != nil {
+				allowed = append(allowed, ip)
+			}
+		}
+	}
+	return allowed
+}
+
 // hostRoute returns the single-address network containing ip.
 func hostRoute(ip net.IP) net.IPNet {
 	if v4 := ip.To4(); v4 != nil {

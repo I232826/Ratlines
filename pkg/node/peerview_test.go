@@ -1,6 +1,7 @@
 package node
 
 import (
+	"net"
 	"testing"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -140,5 +141,48 @@ func TestBuildPeersRejectsBadKey(t *testing.T) {
 	n.Devices[0].PublicKey = "not-a-valid-key"
 	if _, err := BuildPeers(n, "pc"); err == nil {
 		t.Fatal("expected error for unparseable peer public key")
+	}
+}
+
+func TestAllowedSourcesEnforcesDirection(t *testing.T) {
+	n, _ := net4(t)
+
+	ips := func(sources []string) map[string]bool {
+		out := make(map[string]bool, len(sources))
+		for _, s := range sources {
+			out[s] = true
+		}
+		return out
+	}
+
+	toString := func(sources []net.IP) []string {
+		out := make([]string, len(sources))
+		for i, ip := range sources {
+			out[i] = ip.String()
+		}
+		return out
+	}
+
+	// Server: desktop, mobile, guest can all reach it (guest→server is
+	// in the grant). So server should allow traffic from all three.
+	srvSources := ips(toString(AllowedSources(n, "srv")))
+	if !srvSources["10.44.0.2"] {
+		t.Error("server should accept from desktop")
+	}
+	if !srvSources["10.44.0.3"] {
+		t.Error("server should accept from mobile")
+	}
+	if !srvSources["10.44.0.4"] {
+		t.Error("server should accept from guest")
+	}
+
+	// Guest: only server can reach guest (server→guest is NOT in the
+	// default policy), and guest has no other peers reaching it. But
+	// actually, server's rules say it can reach server/desktop/mobile,
+	// NOT guest. So nobody can reach guest — AllowedSources should be
+	// empty.
+	guestSources := AllowedSources(n, "visitor")
+	if len(guestSources) != 0 {
+		t.Errorf("nobody has a role granting reaching guest, got %v", guestSources)
 	}
 }

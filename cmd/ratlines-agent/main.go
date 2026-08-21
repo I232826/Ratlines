@@ -48,6 +48,7 @@ func main() {
 		forSigningKey = flag.String("for-signing-key", "", "device's signing public key to certify (with -sign-cert)")
 		forRoles      = flag.String("for-roles", "", "comma-separated roles to certify (with -sign-cert)")
 		certExpiry    = flag.Duration("cert-expiry", 0, "certificate lifetime (0 = no expiry, with -sign-cert)")
+		renewCert     = flag.String("renew-cert", "", "path to an existing device cert to renew (owner operation)")
 	)
 	flag.Parse()
 
@@ -88,6 +89,10 @@ func main() {
 
 	if *signCert {
 		runSignCert(logger, dir, *forName, *forKey, *forSigningKey, *forRoles, *certExpiry)
+		return
+	}
+	if *renewCert != "" {
+		runRenewCert(logger, dir, *renewCert, *certExpiry)
 		return
 	}
 	if *name == "" {
@@ -225,6 +230,39 @@ func runSignCert(logger *slog.Logger, stateDir, name, wgKey, signingKey, rolesCS
 	}
 
 	out, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		fatal(logger, err)
+	}
+	fmt.Println(string(out))
+}
+
+// runRenewCert re-signs an existing certificate with a new expiry.
+func runRenewCert(logger *slog.Logger, stateDir, certPath string, expiry time.Duration) {
+	issuer, err := cert.LoadSigningIdentity(stateDir)
+	if err != nil {
+		fatal(logger, fmt.Errorf("load signing key: %w", err))
+	}
+
+	raw, err := os.ReadFile(certPath)
+	if err != nil {
+		fatal(logger, fmt.Errorf("read certificate: %w", err))
+	}
+	var old cert.Certificate
+	if err := json.Unmarshal(raw, &old); err != nil {
+		fatal(logger, fmt.Errorf("parse certificate: %w", err))
+	}
+
+	var expiresAt time.Time
+	if expiry > 0 {
+		expiresAt = time.Now().Add(expiry)
+	}
+
+	renewed, err := cert.RenewCertificate(old, expiresAt, issuer)
+	if err != nil {
+		fatal(logger, err)
+	}
+
+	out, err := json.MarshalIndent(renewed, "", "  ")
 	if err != nil {
 		fatal(logger, err)
 	}

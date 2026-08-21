@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
+	"ratlines/pkg/cert"
 	"ratlines/pkg/roles"
 )
 
@@ -189,6 +191,71 @@ func TestServerAnnounceRejectsKeyMismatch(t *testing.T) {
 	d, _ := srv.Network().Device("phone")
 	if d.Endpoint != "" {
 		t.Error("endpoint should not have been updated on rejected announce")
+	}
+}
+
+func TestServerCertAuth(t *testing.T) {
+	owner, err := cert.NewSigningIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := cert.NewSigningIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ta, err := cert.NewTrustAnchors([]string{owner.PublicKeyHex()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deviceCert, err := cert.SignCertificate("visitor", "keyGUEST", dev.PublicKeyHex(), []string{"guest"}, time.Time{}, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certJSON, _ := json.Marshal(deviceCert)
+
+	srv := NewServer(testNetwork(), "")
+	srv.SetTrustAnchors(ta)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// No cert → rejected
+	resp, err := http.Get(ts.URL + "/v1/network?device=visitor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("expected 401 without cert, got %s", resp.Status)
+	}
+
+	// Valid cert for "visitor" → gets visitor's filtered view
+	req, _ := http.NewRequest("GET", ts.URL+"/v1/network?device=visitor", nil)
+	req.Header.Set("X-Device-Cert", string(certJSON))
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with valid cert, got %s", resp.Status)
+	}
+
+	var n Network
+	json.NewDecoder(resp.Body).Decode(&n)
+	got := deviceNames(n)
+	if got["pc"] {
+		t.Error("visitor cert should not leak desktop's data")
+	}
+
+	// Valid cert for "visitor" but requesting "pc"'s view → rejected
+	req2, _ := http.NewRequest("GET", ts.URL+"/v1/network?device=pc", nil)
+	req2.Header.Set("X-Device-Cert", string(certJSON))
+	resp2, _ := http.DefaultClient.Do(req2)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusUnauthorized {
+		t.Errorf("cert for visitor requesting pc's view should be 401, got %s", resp2.Status)
 	}
 }
 

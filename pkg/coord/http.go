@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"sync"
 	"time"
+
+	"ratlines/pkg/cert"
 )
 
 // Announcement is a node telling the coordinator where it can currently
@@ -100,20 +102,33 @@ func (h *HTTPSource) auth(req *http.Request) {
 // state and serves each node only the slice of it that node's roles
 // permit.
 //
-// Authentication is currently a single shared bearer token. This is a
-// placeholder for the per-device certificates issued at OIDC enrollment
-// (ARCHITECTURE.md §2) — a shared token cannot distinguish one device
-// from another, so a node could currently request another device's view
-// by passing a different name. Do not treat this as production auth.
+// Authentication supports two modes:
+//   - Bearer token: a shared secret (simple but doesn't distinguish devices).
+//   - Certificate: the client sends a device certificate in the
+//     X-Device-Cert header; the server verifies it against trust anchors
+//     and ensures the requested device name matches the cert. This
+//     binds each request to a specific device identity.
+//
+// Both can be active simultaneously; a request passes if either succeeds.
 type Server struct {
-	mu    sync.RWMutex
-	net   Network
-	token string
+	mu      sync.RWMutex
+	net     Network
+	token   string
+	anchors *cert.TrustAnchors
 }
 
 // NewServer returns a coordinator serving the given initial state.
+// Pass an empty token to disable bearer auth. Pass nil anchors to
+// disable cert auth. At least one should be set.
 func NewServer(n Network, token string) *Server {
 	return &Server{net: n, token: token}
+}
+
+// SetTrustAnchors enables certificate-based authentication on the
+// coordinator. Devices must present a valid cert in the X-Device-Cert
+// header.
+func (s *Server) SetTrustAnchors(ta cert.TrustAnchors) {
+	s.anchors = &ta
 }
 
 // Network returns the current unfiltered state.
@@ -152,13 +167,13 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	device := r.URL.Query().Get("device")
 	if device == "" {
 		http.Error(w, "missing device parameter", http.StatusBadRequest)
+		return
+	}
+	if !s.authorized(r, device) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
@@ -171,10 +186,6 @@ func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -186,13 +197,17 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.authorized(r, a.Name) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, d := range s.net.Devices {
 		if d.Name != a.Name {
 			continue
 		}
-		// A device may only announce for the key it already holds.
 		if a.PublicKey != "" && d.PublicKey != a.PublicKey {
 			http.Error(w, "public key mismatch", http.StatusForbidden)
 			return
@@ -204,9 +219,28 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "unknown device", http.StatusNotFound)
 }
 
-func (s *Server) authorized(r *http.Request) bool {
-	if s.token == "" {
+// authorized checks if the request passes auth. deviceName is the
+// device the request claims to act on behalf of. A request passes if:
+//   - bearer token matches, OR
+//   - a valid device certificate is presented whose name matches
+//
+// If neither auth method is configured, all requests pass (dev mode).
+func (s *Server) authorized(r *http.Request, deviceName string) bool {
+	if s.token == "" && s.anchors == nil {
 		return true
 	}
-	return r.Header.Get("Authorization") == "Bearer "+s.token
+	if s.token != "" && r.Header.Get("Authorization") == "Bearer "+s.token {
+		return true
+	}
+	if s.anchors != nil {
+		if certHex := r.Header.Get("X-Device-Cert"); certHex != "" {
+			var c cert.Certificate
+			if err := json.Unmarshal([]byte(certHex), &c); err == nil {
+				if err := c.Verify(*s.anchors); err == nil {
+					return c.Name == deviceName
+				}
+			}
+		}
+	}
+	return false
 }

@@ -286,6 +286,59 @@ func TestSigningIdentityPermissions(t *testing.T) {
 	}
 }
 
+func TestExpiresWithin(t *testing.T) {
+	owner := ownerKey(t)
+	dev := deviceKey(t)
+
+	// Cert expiring in 3 days
+	soon := time.Now().Add(3 * 24 * time.Hour)
+	c, err := SignCertificate("pc", "wgKey", dev.PublicKeyHex(), []string{"desktop"}, soon, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.ExpiresWithin(7 * 24 * time.Hour) {
+		t.Error("cert expiring in 3 days should be within 7-day window")
+	}
+	if c.ExpiresWithin(1 * 24 * time.Hour) {
+		t.Error("cert expiring in 3 days should NOT be within 1-day window")
+	}
+	if c.Expired() {
+		t.Error("cert expiring in 3 days should not be expired yet")
+	}
+
+	// No expiry
+	noExp := issueCert(t, owner, "srv", "wgKey2", dev, []string{"server"})
+	if noExp.ExpiresWithin(9999 * time.Hour) {
+		t.Error("no-expiry cert should never report expiring within any window")
+	}
+}
+
+func TestRenewCertificate(t *testing.T) {
+	owner1 := ownerKey(t)
+	owner2 := ownerKey(t)
+	dev := deviceKey(t)
+
+	old, _ := SignCertificate("pc", "wgKey", dev.PublicKeyHex(), []string{"desktop"},
+		time.Now().Add(1*time.Hour), owner1)
+
+	newExpiry := time.Now().Add(365 * 24 * time.Hour)
+	renewed, err := RenewCertificate(old, newExpiry, owner2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renewed.Name != old.Name || renewed.PublicKey != old.PublicKey {
+		t.Error("renewed cert should preserve name and key")
+	}
+	if renewed.Issuer != owner2.PublicKeyHex() {
+		t.Error("renewed cert should be signed by the new owner")
+	}
+
+	ta, _ := NewTrustAnchors([]string{owner2.PublicKeyHex()})
+	if err := renewed.Verify(ta); err != nil {
+		t.Fatalf("renewed cert should verify: %v", err)
+	}
+}
+
 func TestSignCertificateRequiresFields(t *testing.T) {
 	owner := ownerKey(t)
 	dev := deviceKey(t)

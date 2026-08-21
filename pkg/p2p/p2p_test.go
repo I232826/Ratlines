@@ -12,6 +12,7 @@ import (
 
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
+	"ratlines/pkg/revocation"
 	"ratlines/pkg/roles"
 )
 
@@ -221,11 +222,12 @@ func TestGossipPropagatesRevocation(t *testing.T) {
 	})
 
 	owner := newTestOwner(t)
-	devA := owner.issueDevice(t, "srv", "keySRV", "server")
+	// Use "owner" role for srv so it has CapRevoke and can sign tombstones.
+	devA := owner.issueDevice(t, "srv", "keySRV", "owner")
 	devB := owner.issueDevice(t, "pc", "keyPC", "desktop")
 
 	policy := roles.DefaultPolicy()
-	ga, err := NewGossip(ctx, a, rec("srv", "keySRV", "10.44.0.1", "server"), policy, owner.gossipConfig(devA), quietLogger())
+	ga, err := NewGossip(ctx, a, rec("srv", "keySRV", "10.44.0.1", "owner"), policy, owner.gossipConfig(devA), quietLogger())
 	if err != nil {
 		t.Fatalf("NewGossip(a): %v", err)
 	}
@@ -242,9 +244,11 @@ func TestGossipPropagatesRevocation(t *testing.T) {
 		return ok
 	})
 
-	ga.Revoke("keyPHONE")
+	if err := ga.Revoke("keyPHONE", "test revocation"); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
 	if err := ga.Publish(ctx); err != nil {
-		t.Fatalf("Announce: %v", err)
+		t.Fatalf("Publish: %v", err)
 	}
 
 	waitFor(t, "revocation to reach b", func() bool {
@@ -381,7 +385,7 @@ func TestGossipExpiresStaleRecords(t *testing.T) {
 		signer:     devMe.signer,
 		anchors:    owner.anchors,
 		records:    map[string]Record{},
-		revoked:    map[string]bool{},
+		revoked:    revocation.NewStore(),
 	}
 	g.records["me"] = g.self
 

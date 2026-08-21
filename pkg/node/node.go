@@ -43,6 +43,7 @@ type Node struct {
 	id     *identity.Identity
 	src    coord.Source
 	link   *mesh.Link
+	filter *mesh.Filter
 	wg     mesh.Configurator
 	logger *slog.Logger
 }
@@ -58,7 +59,7 @@ func New(cfg Config, id *identity.Identity, src coord.Source, link *mesh.Link, w
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Node{cfg: cfg, id: id, src: src, link: link, wg: wg, logger: logger}
+	return &Node{cfg: cfg, id: id, src: src, link: link, filter: mesh.NewFilter(cfg.InterfaceName), wg: wg, logger: logger}
 }
 
 // Run brings the interface up, performs an initial sync, then re-syncs
@@ -140,7 +141,12 @@ func (n *Node) Sync(ctx context.Context) error {
 		return err
 	}
 
-	n.logger.Info("synced", "peers", len(peers))
+	allowed := AllowedSources(state, n.cfg.DeviceName)
+	if err := n.filter.Apply(allowed); err != nil {
+		n.logger.Warn("packet filter failed — directionality not enforced", "err", err)
+	}
+
+	n.logger.Info("synced", "peers", len(peers), "allowed_sources", len(allowed))
 	return nil
 }
 
@@ -158,5 +164,6 @@ func (n *Node) endpoint() string {
 // Close releases resources. It does not delete the interface, so a
 // restarting agent does not tear down established tunnels.
 func (n *Node) Close() error {
+	_ = n.filter.Delete()
 	return n.wg.Close()
 }
