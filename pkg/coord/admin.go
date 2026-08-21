@@ -438,6 +438,7 @@ func (s *Server) handleAdminStateSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.saveLastSeen()
+	s.saveChat()
 	w.WriteHeader(http.StatusOK)
 }
 

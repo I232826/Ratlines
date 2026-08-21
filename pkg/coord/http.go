@@ -122,6 +122,7 @@ type Server struct {
 	lastSeen  map[string]time.Time
 	certs     map[string]*cert.Certificate
 
+	chat         *ChatState
 	sseClients   map[chan Event]struct{}
 	sseMu        sync.Mutex
 }
@@ -141,7 +142,9 @@ func NewServer(n Network, token, statePath string) *Server {
 	}
 	if statePath != "" {
 		s.loadLastSeen()
+		s.loadChat()
 	}
+	s.initChat()
 	return s
 }
 
@@ -174,9 +177,10 @@ func (s *Server) removeSSEClient(ch chan Event) {
 	s.sseMu.Unlock()
 }
 
-// SaveLastSeen persists the lastSeen map to disk. Call on shutdown.
+// SaveLastSeen persists the lastSeen map and chat state to disk. Call on shutdown.
 func (s *Server) SaveLastSeen() {
 	s.saveLastSeen()
+	s.saveChat()
 }
 
 func (s *Server) lastSeenPath() string {
@@ -264,6 +268,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/network", s.handleNetwork)
 	mux.HandleFunc("/v1/announce", s.handleAnnounce)
 	mux.Handle("/v1/admin/", s.adminHandler())
+	mux.Handle("/v1/admin/rooms", s.chatHandler())
+	mux.Handle("/v1/admin/rooms/", s.chatHandler())
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})

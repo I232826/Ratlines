@@ -85,6 +85,7 @@ const App = {
     if (hash === '#/roles') return this.renderPage('roles', renderRoles);
     if (hash === '#/revocations') return this.renderPage('revocations', renderRevocations);
     if (hash === '#/topology') return this.renderPage('topology', renderTopology);
+    if (hash.startsWith('#/chats')) return this.renderPage('chats', renderChats);
     return this.renderPage('dashboard', renderDashboard);
   },
 
@@ -130,6 +131,7 @@ const App = {
       ['#/roles', 'Roles'],
       ['#/revocations', 'Revocations'],
       ['#/topology', 'Topology'],
+      ['#/chats', 'Chats'],
     ];
 
     const sidebar = el('nav', { className: 'sidebar' },
@@ -144,7 +146,7 @@ const App = {
       ...nav.map(([href, label]) =>
         el('a', {
           href,
-          className: (location.hash || '#/') === href ? 'active' : ''
+          className: (location.hash || '#/') === href || (href !== '#/' && (location.hash || '').startsWith(href)) ? 'active' : ''
         }, label)
       ),
       el('button', { className: 'logout', onClick: () => this.logout() }, 'Log out')
@@ -160,7 +162,7 @@ const App = {
     }
 
     this.stopLive();
-    const livePage = (location.hash || '#/') === '#/' || location.hash === '#/nodes';
+    const livePage = (location.hash || '#/') === '#/' || location.hash === '#/nodes' || (location.hash || '').startsWith('#/chats');
     if (livePage) {
       this.connectSSE(() => {
         renderFn.call(this, content).catch(() => {});
@@ -558,6 +560,126 @@ async function renderTopology(container) {
   const wrap = el('div', { className: 'topo-wrap' });
   wrap.appendChild(svg);
   container.appendChild(wrap);
+}
+
+async function renderChats(container) {
+  const { el } = this;
+  container.innerHTML = '';
+
+  const hash = location.hash || '#/chats';
+  const roomMatch = hash.match(/^#\/chats\/(.+)$/);
+  const activeRoom = roomMatch ? decodeURIComponent(roomMatch[1]) : null;
+
+  const rooms = await this.api('/v1/admin/rooms');
+
+  const chatLayout = el('div', { className: 'chat-layout' });
+
+  // Room list
+  const roomList = el('div', { className: 'chat-rooms' },
+    el('div', { className: 'chat-rooms-header' },
+      el('h3', null, 'Rooms'),
+      el('button', { className: 'btn-sm', onClick: async () => {
+        const name = prompt('Room name:');
+        if (!name) return;
+        const desc = prompt('Description (optional):') || '';
+        try {
+          await this.api('/v1/admin/rooms', {
+            method: 'POST',
+            body: JSON.stringify({ name, description: desc })
+          });
+          renderChats.call(this, container);
+        } catch (e) { alert(e.message); }
+      }}, '+')
+    ),
+    ...rooms.map(r => {
+      const isActive = r.name === activeRoom;
+      const isPinned = r.pinned;
+      return el('a', {
+        href: '#/chats/' + encodeURIComponent(r.name),
+        className: 'chat-room-item' + (isActive ? ' active' : '')
+      },
+        el('span', { className: 'chat-room-name' },
+          isPinned ? '★ ' : '',
+          r.name
+        ),
+        el('span', { className: 'chat-room-count' }, r.message_count > 0 ? String(r.message_count) : '')
+      );
+    })
+  );
+  chatLayout.appendChild(roomList);
+
+  // Message area
+  const msgArea = el('div', { className: 'chat-messages-area' });
+  chatLayout.appendChild(msgArea);
+  container.appendChild(chatLayout);
+
+  if (!activeRoom) {
+    msgArea.appendChild(el('div', { className: 'chat-empty' },
+      el('div', { className: 'chat-empty-icon' }, '✉'),
+      el('p', null, 'Select a room to start chatting')
+    ));
+    return;
+  }
+
+  const messages = await this.api('/v1/admin/rooms/' + encodeURIComponent(activeRoom) + '/messages');
+  const roomInfo = rooms.find(r => r.name === activeRoom);
+
+  // Header
+  const header = el('div', { className: 'chat-header' },
+    el('h3', null, activeRoom),
+    roomInfo && roomInfo.description ? el('span', { className: 'chat-desc' }, roomInfo.description) : null
+  );
+  msgArea.appendChild(header);
+
+  // Messages
+  const msgList = el('div', { className: 'chat-msg-list' });
+  if (messages.length === 0) {
+    msgList.appendChild(el('div', { className: 'chat-no-msgs' }, 'No messages yet. Start the conversation!'));
+  } else {
+    messages.forEach(m => {
+      msgList.appendChild(el('div', { className: 'chat-msg' },
+        el('div', { className: 'chat-msg-header' },
+          el('span', { className: 'chat-msg-sender' }, m.sender),
+          el('span', { className: 'chat-msg-time' }, timeAgo(m.sent_at))
+        ),
+        el('div', { className: 'chat-msg-body' }, m.body)
+      ));
+    });
+  }
+  msgArea.appendChild(msgList);
+  msgList.scrollTop = msgList.scrollHeight;
+
+  // Input
+  const input = el('input', {
+    type: 'text',
+    placeholder: 'Type a message...',
+    className: 'chat-input'
+  });
+  const sendBtn = el('button', { className: 'btn-primary chat-send', onClick: async () => {
+    const body = input.value.trim();
+    if (!body) return;
+    input.value = '';
+    try {
+      await this.api('/v1/admin/rooms/' + encodeURIComponent(activeRoom) + '/messages', {
+        method: 'POST',
+        body: JSON.stringify({ sender: 'admin', body })
+      });
+    } catch (e) { alert(e.message); }
+  }}, 'Send');
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') sendBtn.click(); });
+
+  const inputRow = el('div', { className: 'chat-input-row' }, input, sendBtn);
+  msgArea.appendChild(inputRow);
+
+  // SSE re-render on new message in this room
+  if (this.eventSource) {
+    this.eventSource.addEventListener('message', (ev) => {
+      const data = JSON.parse(ev.data);
+      if (data.room === activeRoom) {
+        renderChats.call(this, container);
+      }
+    });
+  }
 }
 
 // Helpers
