@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"sync"
 )
 
 // StaticSource reads network state from a JSON file on disk. It re-reads
@@ -36,28 +35,3 @@ func (s *StaticSource) Fetch(_ context.Context) (Network, error) {
 	return n, nil
 }
 
-// MemorySource serves an in-memory Network. Useful for tests and as the
-// backing store for the central coordinator.
-type MemorySource struct {
-	mu sync.RWMutex
-	n  Network
-}
-
-// NewMemorySource returns a Source serving the given network state.
-func NewMemorySource(n Network) *MemorySource {
-	return &MemorySource{n: n}
-}
-
-// Fetch returns the current in-memory state.
-func (m *MemorySource) Fetch(_ context.Context) (Network, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.n, nil
-}
-
-// Set replaces the in-memory state.
-func (m *MemorySource) Set(n Network) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.n = n
-}

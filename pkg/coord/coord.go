@@ -118,16 +118,6 @@ func (n Network) Device(name string) (Device, bool) {
 	return Device{}, false
 }
 
-// DeviceByKey returns the device holding a public key.
-func (n Network) DeviceByKey(publicKey string) (Device, bool) {
-	for _, d := range n.Devices {
-		if d.PublicKey == publicKey {
-			return d, true
-		}
-	}
-	return Device{}, false
-}
-
 // Source provides network state to a node. Implementations may poll,
 // stream, or read from disk; Fetch must return the current best-known
 // state and is expected to be called repeatedly.
