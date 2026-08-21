@@ -1,0 +1,48 @@
+package mesh
+
+import (
+	"fmt"
+
+	"golang.zx2c4.com/wireguard/wgctrl"
+)
+
+// Configurator applies a DeviceConfig to a real WireGuard interface.
+// Implementations require an already-existing network interface (e.g.
+// created via `ip link add <name> type wireguard`, which needs root) and
+// so are not exercised by unit tests — BuildWGConfig carries the testable
+// logic.
+type Configurator interface {
+	Apply(cfg DeviceConfig) error
+	Close() error
+}
+
+// wgctrlConfigurator is the real Configurator, backed by wgctrl-go.
+type wgctrlConfigurator struct {
+	client *wgctrl.Client
+}
+
+// NewConfigurator opens a wgctrl client for configuring WireGuard
+// interfaces on this host. Requires the privileges wgctrl itself needs
+// (typically root, or CAP_NET_ADMIN on Linux).
+func NewConfigurator() (Configurator, error) {
+	client, err := wgctrl.New()
+	if err != nil {
+		return nil, fmt.Errorf("mesh: open wgctrl client: %w", err)
+	}
+	return &wgctrlConfigurator{client: client}, nil
+}
+
+func (c *wgctrlConfigurator) Apply(cfg DeviceConfig) error {
+	wgCfg, err := BuildWGConfig(cfg)
+	if err != nil {
+		return err
+	}
+	if err := c.client.ConfigureDevice(cfg.InterfaceName, wgCfg); err != nil {
+		return fmt.Errorf("mesh: configure device %q: %w", cfg.InterfaceName, err)
+	}
+	return nil
+}
+
+func (c *wgctrlConfigurator) Close() error {
+	return c.client.Close()
+}
