@@ -74,8 +74,8 @@ func TestBuildWGConfigHappyPath(t *testing.T) {
 	if cfg.ListenPort == nil || *cfg.ListenPort != 51820 {
 		t.Fatal("listen port not carried through")
 	}
-	if !cfg.ReplacePeers {
-		t.Fatal("expected ReplacePeers to be true")
+	if cfg.ReplacePeers {
+		t.Fatal("ReplacePeers must be false: it drops live sessions and learned endpoints on every sync")
 	}
 	if len(cfg.Peers) != 1 {
 		t.Fatalf("got %d peers, want 1", len(cfg.Peers))
@@ -92,5 +92,31 @@ func TestBuildWGConfigHappyPath(t *testing.T) {
 	}
 	if !p.ReplaceAllowedIPs {
 		t.Fatal("expected ReplaceAllowedIPs to be true")
+	}
+}
+
+func TestPrunePeersRemovesOnlyStale(t *testing.T) {
+	keep, stale := mustKey(t), mustKey(t)
+	cfg := wgtypes.Config{Peers: []wgtypes.PeerConfig{{PublicKey: keep}}}
+
+	PrunePeers(&cfg, []wgtypes.Key{keep, stale})
+
+	if len(cfg.Peers) != 2 {
+		t.Fatalf("got %d peer entries, want 2 (keep + remove stale)", len(cfg.Peers))
+	}
+	if cfg.Peers[0].PublicKey != keep || cfg.Peers[0].Remove {
+		t.Fatal("wanted peer must be kept, not removed")
+	}
+	if cfg.Peers[1].PublicKey != stale || !cfg.Peers[1].Remove {
+		t.Fatal("stale peer must get a removal entry")
+	}
+}
+
+func TestPrunePeersNoopWhenInSync(t *testing.T) {
+	a := mustKey(t)
+	cfg := wgtypes.Config{Peers: []wgtypes.PeerConfig{{PublicKey: a}}}
+	PrunePeers(&cfg, []wgtypes.Key{a})
+	if len(cfg.Peers) != 1 {
+		t.Fatalf("got %d peer entries, want 1", len(cfg.Peers))
 	}
 }

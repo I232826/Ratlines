@@ -104,7 +104,11 @@ func (n *Node) bringUp(ctx context.Context) error {
 	if err := n.link.Ensure(addr); err != nil {
 		return err
 	}
-	n.logger.Info("interface up", "iface", n.link.Name(), "addr", addr)
+	impl := "kernel"
+	if n.link.Userspace() {
+		impl = "wireguard-go"
+	}
+	n.logger.Info("interface up", "iface", n.link.Name(), "addr", addr, "wireguard", impl)
 	return nil
 }
 
@@ -161,9 +165,12 @@ func (n *Node) endpoint() string {
 	return ""
 }
 
-// Close releases resources. It does not delete the interface, so a
-// restarting agent does not tear down established tunnels.
+// Close releases resources. It does not delete a kernel interface, so a
+// restarting agent does not tear down established tunnels. A userspace
+// (wireguard-go) interface lives in this process and goes away with it.
 func (n *Node) Close() error {
 	_ = n.filter.Delete()
-	return n.wg.Close()
+	err := n.wg.Close()
+	n.link.Close()
+	return err
 }

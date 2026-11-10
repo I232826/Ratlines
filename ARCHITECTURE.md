@@ -17,6 +17,15 @@ Peers connect directly to each other over WireGuard wherever possible
 WireGuard keypair locally — **the private key never leaves the device**,
 never touches the network, never touches any server.
 
+The agent uses the kernel WireGuard module when there is one, and falls
+back to in-process **wireguard-go** on `/dev/net/tun` when there isn't
+(`-wg auto`, the default; `-wg kernel` / `-wg userspace` force one).
+That fallback is what lets old rooted Android phones (kernel 3.x, no
+WireGuard module) run the agent from an Alpine chroot. Verified on an LG
+L80 (ARMv7, kernel 3.4) meshed with a kernel-WireGuard node. Userspace
+WireGuard processes every packet in the agent, so on a slow phone it
+inherits the phone's stalls as latency spikes.
+
 ## 2. Identity & enrollment
 
 A new device joins via OIDC/SSO login (GitHub, Microsoft, Google as
@@ -99,9 +108,10 @@ additive. Roles gate three things:
 
 1. **Network reachability** — which other devices/services this role can
    see and connect to (e.g. `tag:mobile` → `tag:server:22,443`).
-2. **Capabilities** — non-network permissions, e.g. `storage_node: true`
-   (eligible to hold erasure-coded file shards) or admin actions like
-   issuing revocations.
+2. **Capabilities** — non-network permissions: `storage_node` (hold
+   erasure-coded file shards), `revoke` / `admin` (administrative
+   actions), `chat_post` (send messages), `chat_manage` (delete messages,
+   manage rooms).
 3. **Channel access** — which messaging channels this role can see/post
    in.
 
@@ -119,14 +129,26 @@ because it was never given that data in the first place.
 
 ## 5. Messaging (v1: text only, no calls)
 
-Simple Discord-style text channels. Messages are entries in the CRDT
-store, gossiped over libp2p pubsub — no central chat server. A device
+Simple Discord-style text channels. The end-state is CRDT-replicated
+messages gossiped over libp2p pubsub — no central chat server. A device
 that was offline merges in whatever messages any peer it reconnects to
 still holds. Message content is encrypted with a per-channel symmetric
 key distributed only to current members (via their enrollment certs), so
 a raw disk dump off a compromised node isn't readable without also
 holding a valid, current membership grant. Revoking a member can rotate
 the channel key going forward.
+
+*Built so far*: chat rooms with persistent messaging on the centralized
+coordinator (`pkg/coord/chat.go`). Features: room creation/deletion,
+per-room permissions (read/post/manage restricted by role), message
+deletion, live push via SSE, and an "ask-the-network" default pinned
+room. The admin web UI (`#/chats`, `#/permissions`) provides full room
+management. Chat state persists to `<state>.chat` alongside the network
+file. Two new capabilities gate access: `chat_post` (send messages) and
+`chat_manage` (delete messages, manage rooms).
+
+*Not yet built*: decentralized messaging via CRDT, per-channel
+encryption, key rotation on membership changes.
 
 Voice/video calls are out of scope for v1.
 
@@ -201,7 +223,32 @@ A **manual panic trigger** is also available directly on a device
 (duress action / "revoke me now"), independent of the automatic timeout
 path, for the actual theft/coercion scenario.
 
-## 8. Stack
+## 8. Admin web UI (built)
+
+The coordinator serves a browser-based admin interface embedded in the
+binary via Go `embed` (`pkg/webui`). No build step, no node_modules, no
+CDN — vanilla JS SPA with hash-based routing.
+
+Pages: **Dashboard** (stat cards, status donut chart, role bar chart,
+recent announcements), **Nodes** (device table with status, revoke
+action), **Roles** (policy viewer with reachability/capabilities/channels),
+**Revocations** (revoked keys + revoke form), **Topology** (SVG
+force-directed graph of tunnels and reachability), **Chats** (room list,
+messaging, create/delete rooms), **Permissions** (capability matrix,
+per-room read/post/manage controls by role).
+
+Auth reuses the coordinator's bearer token, stored in `sessionStorage`.
+Live updates via Server-Sent Events (SSE) — announces, revocations,
+device changes, and new messages push to the UI without polling.
+
+Operational middleware: per-IP token-bucket rate limiting, same-origin
+CORS (configurable), structured audit logging of mutations, TLS 1.2+
+support via `-tls-cert`/`-tls-key`.
+
+Certificate signing stays CLI-only — the owner's Ed25519 private key
+must never be uploaded to a web server.
+
+## 9. Stack
 
 - **Go**, end to end — control/enrollment server, Linux/Windows/macOS
   agents, and the Android tunnel core (compiled via `gomobile` into an
@@ -221,3 +268,7 @@ path, for the actual theft/coercion scenario.
 - Detailed mobile app UX.
 - Key rotation policy specifics.
 - Identity backup/export/recovery flow.
+- Bluetooth gossip transport: devices with Bluetooth gossip network state
+  over BLE when IP connectivity is gone, with handling for partial
+  partitions (some nodes reachable only over BLE) and reconnect/merge
+  when a BLE-only node rejoins the IP mesh.

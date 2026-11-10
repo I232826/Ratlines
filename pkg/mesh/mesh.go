@@ -61,10 +61,29 @@ func BuildWGConfig(cfg DeviceConfig) (wgtypes.Config, error) {
 	}
 
 	listenPort := cfg.ListenPort
+	// Peers are updated in place rather than replaced wholesale:
+	// ReplacePeers would delete every peer on each sync, dropping live
+	// sessions and any endpoint learned from incoming traffic (which is
+	// the only endpoint a NAT-bound peer has). Stale peers are removed
+	// explicitly by PrunePeers instead.
 	return wgtypes.Config{
-		PrivateKey:   &cfg.PrivateKey,
-		ListenPort:   &listenPort,
-		ReplacePeers: true,
-		Peers:        peerConfigs,
+		PrivateKey: &cfg.PrivateKey,
+		ListenPort: &listenPort,
+		Peers:      peerConfigs,
 	}, nil
+}
+
+// PrunePeers adds a removal entry to cfg for every peer currently on the
+// device that cfg no longer lists, so peers dropped from network state
+// (revoked, deleted, or out of role scope) lose their tunnel.
+func PrunePeers(cfg *wgtypes.Config, current []wgtypes.Key) {
+	want := make(map[wgtypes.Key]bool, len(cfg.Peers))
+	for _, p := range cfg.Peers {
+		want[p.PublicKey] = true
+	}
+	for _, k := range current {
+		if !want[k] {
+			cfg.Peers = append(cfg.Peers, wgtypes.PeerConfig{PublicKey: k, Remove: true})
+		}
+	}
 }

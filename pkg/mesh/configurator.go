@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"golang.zx2c4.com/wireguard/wgctrl"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // Configurator applies a DeviceConfig to a real WireGuard interface.
@@ -37,6 +38,15 @@ func (c *wgctrlConfigurator) Apply(cfg DeviceConfig) error {
 	if err != nil {
 		return err
 	}
+	dev, err := c.client.Device(cfg.InterfaceName)
+	if err != nil {
+		return fmt.Errorf("mesh: read device %q: %w", cfg.InterfaceName, err)
+	}
+	current := make([]wgtypes.Key, len(dev.Peers))
+	for i, p := range dev.Peers {
+		current[i] = p.PublicKey
+	}
+	PrunePeers(&wgCfg, current)
 	if err := c.client.ConfigureDevice(cfg.InterfaceName, wgCfg); err != nil {
 		return fmt.Errorf("mesh: configure device %q: %w", cfg.InterfaceName, err)
 	}

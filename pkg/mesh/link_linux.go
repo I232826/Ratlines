@@ -21,16 +21,69 @@ const DefaultMTU = 1420
 // NET_ADMIN); the peer configuration itself lives in Configurator.
 type Link struct {
 	name string
+	// Mode picks the WireGuard implementation: ModeAuto tries the
+	// kernel module and falls back to wireguard-go, ModeKernel and
+	// ModeUserspace force one.
+	Mode string
+
+	userspace *userspaceDevice
 }
+
+// WireGuard implementation modes for Link.Mode.
+const (
+	ModeAuto      = "auto"
+	ModeKernel    = "kernel"
+	ModeUserspace = "userspace"
+)
 
 // NewLink returns a handle to the named WireGuard interface. The
 // interface need not exist yet — call Ensure to create it.
 func NewLink(name string) *Link {
-	return &Link{name: name}
+	return &Link{name: name, Mode: ModeAuto}
 }
 
 // Name returns the interface name.
 func (l *Link) Name() string { return l.name }
+
+// Userspace reports whether the interface is backed by in-process
+// wireguard-go rather than the kernel module.
+func (l *Link) Userspace() bool { return l.userspace != nil }
+
+// Close stops an in-process wireguard-go device, if one is running.
+// Kernel interfaces are left in place.
+func (l *Link) Close() {
+	if l.userspace != nil {
+		l.userspace.Close()
+		l.userspace = nil
+	}
+}
+
+// create makes the interface, using the kernel module or wireguard-go
+// according to Mode.
+func (l *Link) create() error {
+	if l.Mode != ModeUserspace {
+		attrs := netlink.NewLinkAttrs()
+		attrs.Name = l.name
+		attrs.MTU = DefaultMTU
+		err := netlink.LinkAdd(&netlink.Wireguard{LinkAttrs: attrs})
+		if err == nil {
+			return nil
+		}
+		if os.IsPermission(err) {
+			return fmt.Errorf("mesh: create link %q: %w (needs CAP_NET_ADMIN)", l.name, err)
+		}
+		if l.Mode == ModeKernel {
+			return fmt.Errorf("mesh: create kernel wireguard link %q: %w", l.name, err)
+		}
+		// Kernel has no WireGuard (EOPNOTSUPP or similar): fall back.
+	}
+	u, err := startUserspace(l.name, DefaultMTU)
+	if err != nil {
+		return err
+	}
+	l.userspace = u
+	return nil
+}
 
 // Ensure creates the WireGuard interface if it does not already exist,
 // assigns addr (a CIDR such as 10.44.0.2/24) to it, and brings it up.
@@ -42,14 +95,8 @@ func (l *Link) Ensure(addr string) error {
 		if !errors.As(err, &notFound) {
 			return fmt.Errorf("mesh: look up link %q: %w", l.name, err)
 		}
-		attrs := netlink.NewLinkAttrs()
-		attrs.Name = l.name
-		attrs.MTU = DefaultMTU
-		if err := netlink.LinkAdd(&netlink.Wireguard{LinkAttrs: attrs}); err != nil {
-			if os.IsPermission(err) {
-				return fmt.Errorf("mesh: create link %q: %w (needs CAP_NET_ADMIN)", l.name, err)
-			}
-			return fmt.Errorf("mesh: create link %q: %w", l.name, err)
+		if err := l.create(); err != nil {
+			return err
 		}
 		if link, err = netlink.LinkByName(l.name); err != nil {
 			return fmt.Errorf("mesh: look up newly created link %q: %w", l.name, err)

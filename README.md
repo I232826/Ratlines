@@ -70,6 +70,12 @@ Or against a coordinator:
 ratlines-agent -name my-laptop -coordinator http://coord.example:8080 -token SECRET
 ```
 
+On a kernel without the WireGuard module (old Android phones in a rooted
+chroot, some containers), the agent falls back to built-in wireguard-go
+automatically. Force either with `-wg kernel` or `-wg userspace`. Build
+for 32-bit ARM phones with
+`GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build ./cmd/ratlines-agent`.
+
 Serve network state to other nodes:
 
 ```

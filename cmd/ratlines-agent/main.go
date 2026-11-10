@@ -29,6 +29,7 @@ func main() {
 	var (
 		name      = flag.String("name", "", "this device's name in the network (required)")
 		iface     = flag.String("iface", "rat0", "WireGuard interface to manage")
+		wgMode    = flag.String("wg", "auto", "WireGuard implementation: auto (kernel, else wireguard-go), kernel, or userspace")
 		port      = flag.Int("port", 51820, "UDP port for WireGuard to listen on")
 		stateDir  = flag.String("state-dir", "", "directory holding this device's identity (default: user config dir)")
 		statePath = flag.String("state-file", "", "path to a static network state JSON file")
@@ -124,6 +125,14 @@ func main() {
 		fatal(logger, fmt.Errorf("open wireguard control socket (needs CAP_NET_ADMIN): %w", err))
 	}
 
+	switch *wgMode {
+	case mesh.ModeAuto, mesh.ModeKernel, mesh.ModeUserspace:
+	default:
+		fatal(logger, fmt.Errorf("-wg must be auto, kernel, or userspace, got %q", *wgMode))
+	}
+	link := mesh.NewLink(*iface)
+	link.Mode = *wgMode
+
 	n := node.New(node.Config{
 		DeviceName:        *name,
 		InterfaceName:     *iface,
@@ -131,7 +140,7 @@ func main() {
 		MeshCIDR:          *cidr,
 		SyncInterval:      *interval,
 		AdvertiseEndpoint: *advertise,
-	}, id, src, mesh.NewLink(*iface), wg, logger)
+	}, id, src, link, wg, logger)
 	defer n.Close()
 
 	logger.Info("starting", "device", *name, "pubkey", id.PublicKey.String(), "iface", *iface)
