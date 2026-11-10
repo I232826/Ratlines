@@ -26,7 +26,19 @@ import (
 // A tunnel is built when either device may reach the other, since a
 // WireGuard tunnel needs both ends to hold the other's key — see
 // coord.CanShareTunnel.
-func BuildPeers(n coord.Network, self string) ([]mesh.Peer, error) {
+//
+// resolve maps a device's endpoint string to an address; it returns nil
+// when the endpoint is unknown or unresolvable, and the peer is then
+// added without an endpoint (it can still dial in, and WireGuard keeps
+// any endpoint it already learned). A nil resolve accepts only literal
+// "ip:port" endpoints and does no DNS.
+func BuildPeers(n coord.Network, self string, resolve func(endpoint string) *net.UDPAddr) ([]mesh.Peer, error) {
+	if resolve == nil {
+		resolve = func(ep string) *net.UDPAddr {
+			addr, _ := literalEndpoint(ep)
+			return addr
+		}
+	}
 	me, ok := n.Device(self)
 	if !ok {
 		return nil, fmt.Errorf("node: this device (%q) is not present in network state", self)
@@ -63,10 +75,7 @@ func BuildPeers(n coord.Network, self string) ([]mesh.Peer, error) {
 
 		var endpoint *net.UDPAddr
 		if d.Endpoint != "" {
-			endpoint, err = net.ResolveUDPAddr("udp", d.Endpoint)
-			if err != nil {
-				return nil, fmt.Errorf("node: peer %q has unresolvable endpoint %q: %w", d.Name, d.Endpoint, err)
-			}
+			endpoint = resolve(d.Endpoint)
 		}
 
 		peers = append(peers, mesh.Peer{

@@ -27,6 +27,15 @@ PASS=0
 FAIL=0
 
 cleanup() {
+  if [ "${FAIL:-0}" -gt 0 ]; then
+    echo
+    echo "--- node logs (failures above) ---"
+    for c in srv pc phone visitor; do
+      echo "[$c]"
+      docker logs "ratlines-$c" 2>&1 | head -8 | sed 's/^/  /'
+      docker exec "ratlines-$c" wg show rat0 2>&1 | sed 's/^/  /'
+    done
+  fi
   echo
   echo "--- cleaning up ---"
   for c in coord srv pc phone visitor; do
@@ -42,11 +51,11 @@ bad() { echo "  FAIL: $1"; FAIL=$((FAIL+1)); }
 
 # check <description> <expect:yes|no> <cmd...>
 check() {
-  local desc="$1" expect="$2"; shift 2
-  if "$@" >/dev/null 2>&1; then
-    if [[ "$expect" == yes ]]; then ok "$desc"; else bad "$desc (expected failure, but it succeeded)"; fi
+  local desc="$1" expect="$2" out; shift 2
+  if out=$("$@" 2>&1); then
+    if [[ "$expect" == yes ]]; then ok "$desc"; else bad "$desc (expected failure, but it succeeded)"; echo "$out" | tail -4 | sed 's/^/      /'; fi
   else
-    if [[ "$expect" == no ]]; then ok "$desc"; else bad "$desc (expected success, but it failed)"; fi
+    if [[ "$expect" == no ]]; then ok "$desc"; else bad "$desc (expected success, but it failed)"; echo "$out" | tail -4 | sed 's/^/      /'; fi
   fi
 }
 
@@ -142,6 +151,9 @@ echo
 echo "=== isolation: denied paths must fail ==="
 check "visitor -X-> pc (guest denied desktop)"   no  ping4 visitor 10.44.0.2
 check "visitor -X-> phone (guest denied mobile)" no  ping4 visitor 10.44.0.3
+# srv and visitor share a tunnel (the guest may reach the server), so only
+# the packet filter on the guest stops the server from initiating to it.
+check "srv -X-> visitor (filter: server may not initiate to guest)" no ping4 srv 10.44.0.4
 
 echo
 echo "=== key confinement: guest must not hold denied peers' keys ==="

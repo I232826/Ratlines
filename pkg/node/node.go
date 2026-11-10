@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"time"
 
 	"ratlines/pkg/coord"
@@ -46,6 +47,8 @@ type Node struct {
 	filter *mesh.Filter
 	wg     mesh.Configurator
 	logger *slog.Logger
+
+	resolver *endpointResolver
 }
 
 // New constructs a Node. The caller owns closing it via Close.
@@ -59,7 +62,7 @@ func New(cfg Config, id *identity.Identity, src coord.Source, link *mesh.Link, w
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Node{cfg: cfg, id: id, src: src, link: link, filter: mesh.NewFilter(cfg.InterfaceName), wg: wg, logger: logger}
+	return &Node{cfg: cfg, id: id, src: src, link: link, filter: mesh.NewFilter(cfg.InterfaceName), wg: wg, logger: logger, resolver: newEndpointResolver()}
 }
 
 // Run brings the interface up, performs an initial sync, then re-syncs
@@ -130,7 +133,21 @@ func (n *Node) Sync(ctx context.Context) error {
 		return err
 	}
 
-	peers, err := BuildPeers(state, n.cfg.DeviceName)
+	// First pass collects the endpoints of the peers we'll actually
+	// have; they are then resolved concurrently with a timeout each, so
+	// one peer's broken DNS name neither stalls nor fails the sync.
+	var wanted []string
+	if _, err := BuildPeers(state, n.cfg.DeviceName, func(ep string) *net.UDPAddr {
+		wanted = append(wanted, ep)
+		return nil
+	}); err != nil {
+		return err
+	}
+	resolved, failed := n.resolver.ResolveAll(ctx, wanted)
+	if len(failed) > 0 {
+		n.logger.Warn("could not resolve peer endpoints; those peers can still dial in", "endpoints", failed)
+	}
+	peers, err := BuildPeers(state, n.cfg.DeviceName, func(ep string) *net.UDPAddr { return resolved[ep] })
 	if err != nil {
 		return err
 	}

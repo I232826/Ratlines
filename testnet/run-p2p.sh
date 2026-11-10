@@ -187,6 +187,7 @@ echo
 echo "=== isolation still enforced without a coordinator ==="
 check "visitor -X-> pc (guest denied desktop)"   no ping4 visitor 10.44.0.2
 check "visitor -X-> phone (guest denied mobile)" no ping4 visitor 10.44.0.3
+check "srv -X-> visitor (filter: server may not initiate to guest)" no ping4 srv 10.44.0.4
 
 GUEST_PEERS=$(docker exec ratlines-visitor wg show rat0 peers 2>/dev/null)
 grep -q "${KEY[pc]}" <<<"$GUEST_PEERS" \

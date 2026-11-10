@@ -55,6 +55,13 @@ func (f *Filter) Apply(allowed []net.IP) error {
 	if err := f.flush(); err != nil {
 		return err
 	}
+	// Replies to connections this device opened are always allowed:
+	// directionality is about who may *initiate*. Without this, a guest
+	// (whom nobody may reach) couldn't receive answers from the server
+	// it is allowed to reach.
+	if err := iptables("-A", f.chain, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"); err != nil {
+		return fmt.Errorf("mesh: filter allow established: %w", err)
+	}
 	for _, ip := range allowed {
 		if err := iptables("-A", f.chain, "-s", ip.String(), "-j", "ACCEPT"); err != nil {
 			return fmt.Errorf("mesh: filter allow %s: %w", ip, err)
