@@ -171,15 +171,33 @@ partway through to confirm the mesh survives losing it.
 ./testnet/run-p2p.sh
 ```
 
-Both require Docker usable by the current user, the `wireguard` kernel
+`testnet/run-nat.sh` puts nodes behind two separate NAT routers (Linux
+masquerade with a home-router firewall) with the coordinator on the
+"internet" side and no port forwards. It checks that the coordinator
+learns each node's public endpoint, that tunnels hole-punch across both
+NATs, and that two devices behind the same router reach each other over
+their LAN addresses.
+
+```
+./testnet/run-nat.sh
+```
+
+All three require Docker usable by the current user, the `wireguard` kernel
 module, and `/dev/net/tun`. Set `RATLINES_WORK` to place scratch files
 off the root filesystem if space is tight.
 
 ## Known gaps
 
-- **NAT traversal is enabled but untested against real NATs.** AutoNAT,
-  DCUtR hole punching and circuit relay are configured; the test harness
-  runs on a flat Docker bridge, which does not exercise them.
+- **WireGuard NAT traversal only in coordinator mode, and no relay.** With
+  a coordinator, nodes behind ordinary (port-preserving) NATs find and
+  hole-punch to each other without port forwards (see `run-nat.sh`).
+  Symmetric NATs, common on mobile carriers, need a relay, which doesn't
+  exist yet. In decentralized mode, WireGuard endpoints still come only
+  from `-advertise`; libp2p's own AutoNAT/DCUtR/relay cover the gossip
+  connections, not the WireGuard tunnels.
+- **Listen port is per device.** Without `-port`, each device picks a
+  random UDP port on first start and keeps it (`listen-port` in the state
+  dir). Pass `-port` for a fixed one, e.g. for a port forward.
 - **Revocation has no priority path** — tombstones are signed and
   verified, but propagation is at normal gossip speed rather than
   fast-pathed through always-on nodes.

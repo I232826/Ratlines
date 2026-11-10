@@ -31,6 +31,11 @@ type Device struct {
 	// when unknown — the peer may still be reachable if it initiates,
 	// or via NAT traversal once the p2p layer lands.
 	Endpoint string `json:"endpoint,omitempty"`
+	// LocalEndpoints are the device's own LAN host:port addresses. Peers
+	// behind the same NAT (same public IP in Endpoint) use these instead
+	// of Endpoint, since many routers don't hairpin traffic to their own
+	// public address.
+	LocalEndpoints []string `json:"local_endpoints,omitempty"`
 	// Roles this device holds; permissions are the union of them.
 	Roles []string `json:"roles"`
 }

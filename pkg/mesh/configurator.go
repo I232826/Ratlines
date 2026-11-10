@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"fmt"
+	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -46,6 +47,7 @@ func (c *wgctrlConfigurator) Apply(cfg DeviceConfig) error {
 	for i, p := range dev.Peers {
 		current[i] = p.PublicKey
 	}
+	KeepLiveEndpoints(&wgCfg, dev.Peers, time.Now())
 	PrunePeers(&wgCfg, current)
 	if err := c.client.ConfigureDevice(cfg.InterfaceName, wgCfg); err != nil {
 		return fmt.Errorf("mesh: configure device %q: %w", cfg.InterfaceName, err)

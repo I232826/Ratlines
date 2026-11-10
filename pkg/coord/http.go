@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"os"
 	"sync"
 	"time"
@@ -18,10 +21,55 @@ import (
 // be reached. An optional Cert field carries the device certificate for
 // storage — the coordinator verifies it and keeps the metadata.
 type Announcement struct {
-	Name      string            `json:"name"`
-	PublicKey string            `json:"public_key"`
-	Endpoint  string            `json:"endpoint,omitempty"`
-	Cert      *cert.Certificate `json:"cert,omitempty"`
+	Name      string `json:"name"`
+	PublicKey string `json:"public_key"`
+	// Endpoint is an explicit host:port the node wants peers to use
+	// (e.g. a port forward). Leave empty to let the coordinator use the
+	// address it observes the announcement coming from, with ListenPort.
+	Endpoint string `json:"endpoint,omitempty"`
+	// ListenPort is the node's WireGuard UDP port, combined with the
+	// observed source IP when Endpoint is empty. Most home NATs keep the
+	// source port for UDP, so this is the node's public endpoint.
+	ListenPort int `json:"listen_port,omitempty"`
+	// LocalEndpoints are the node's LAN host:port addresses, for peers
+	// behind the same NAT.
+	LocalEndpoints []string          `json:"local_endpoints,omitempty"`
+	Cert           *cert.Certificate `json:"cert,omitempty"`
+}
+
+// maxLocalEndpoints caps what a node may announce, so a misbehaving
+// node can't bloat everyone's state.
+const maxLocalEndpoints = 8
+
+// observedEndpoint is the endpoint the coordinator records for an
+// announcement: the node's explicit one if given, otherwise the source
+// IP of the request plus the announced WireGuard port.
+func observedEndpoint(a Announcement, remoteAddr string) string {
+	if a.Endpoint != "" {
+		return a.Endpoint
+	}
+	if a.ListenPort <= 0 || a.ListenPort > 65535 {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		return ""
+	}
+	return net.JoinHostPort(host, strconv.Itoa(a.ListenPort))
+}
+
+// validLocalEndpoints keeps only well-formed literal ip:port entries.
+func validLocalEndpoints(in []string) []string {
+	var out []string
+	for _, ep := range in {
+		if len(out) == maxLocalEndpoints {
+			break
+		}
+		if _, err := netip.ParseAddrPort(ep); err == nil {
+			out = append(out, ep)
+		}
+	}
+	return out
 }
 
 // HTTPSource fetches network state from a central coordinator over
@@ -331,14 +379,18 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "public key mismatch", http.StatusForbidden)
 			return
 		}
-		s.net.Devices[i].Endpoint = a.Endpoint
+		endpoint := observedEndpoint(a, r.RemoteAddr)
+		if endpoint != "" {
+			s.net.Devices[i].Endpoint = endpoint
+		}
+		s.net.Devices[i].LocalEndpoints = validLocalEndpoints(a.LocalEndpoints)
 		s.lastSeen[a.Name] = time.Now()
 		if a.Cert != nil && s.anchors != nil {
 			if err := a.Cert.Verify(*s.anchors); err == nil && a.Cert.Name == a.Name {
 				s.certs[a.Name] = a.Cert
 			}
 		}
-		s.broadcast(Event{Type: "announce", Data: map[string]string{"name": a.Name, "endpoint": a.Endpoint}})
+		s.broadcast(Event{Type: "announce", Data: map[string]string{"name": a.Name, "endpoint": s.net.Devices[i].Endpoint}})
 		w.WriteHeader(http.StatusOK)
 		return
 	}

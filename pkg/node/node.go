@@ -117,11 +117,14 @@ func (n *Node) bringUp(ctx context.Context) error {
 
 // Sync fetches current network state and reprograms WireGuard to match.
 func (n *Node) Sync(ctx context.Context) error {
+	localNets := localPrefixes(n.cfg.InterfaceName)
 	if a, ok := n.src.(Announcer); ok {
 		err := a.Announce(ctx, coord.Announcement{
-			Name:      n.cfg.DeviceName,
-			PublicKey: n.id.PublicKey.String(),
-			Endpoint:  n.endpoint(),
+			Name:           n.cfg.DeviceName,
+			PublicKey:      n.id.PublicKey.String(),
+			Endpoint:       n.endpoint(),
+			ListenPort:     n.cfg.ListenPort,
+			LocalEndpoints: localEndpoints(localNets, n.cfg.ListenPort),
 		})
 		if err != nil {
 			n.logger.Warn("announce failed", "err", err)
@@ -137,9 +140,12 @@ func (n *Node) Sync(ctx context.Context) error {
 	// have; they are then resolved concurrently with a timeout each, so
 	// one peer's broken DNS name neither stalls nor fails the sync.
 	var wanted []string
-	if _, err := BuildPeers(state, n.cfg.DeviceName, func(ep string) *net.UDPAddr {
-		wanted = append(wanted, ep)
-		return nil
+	if _, err := BuildPeers(state, n.cfg.DeviceName, PeerOptions{
+		LocalNets: localNets,
+		Resolve: func(ep string) *net.UDPAddr {
+			wanted = append(wanted, ep)
+			return nil
+		},
 	}); err != nil {
 		return err
 	}
@@ -147,7 +153,10 @@ func (n *Node) Sync(ctx context.Context) error {
 	if len(failed) > 0 {
 		n.logger.Warn("could not resolve peer endpoints; those peers can still dial in", "endpoints", failed)
 	}
-	peers, err := BuildPeers(state, n.cfg.DeviceName, func(ep string) *net.UDPAddr { return resolved[ep] })
+	peers, err := BuildPeers(state, n.cfg.DeviceName, PeerOptions{
+		LocalNets: localNets,
+		Resolve:   func(ep string) *net.UDPAddr { return resolved[ep] },
+	})
 	if err != nil {
 		return err
 	}
@@ -171,10 +180,10 @@ func (n *Node) Sync(ctx context.Context) error {
 	return nil
 }
 
-// endpoint is the address other nodes should use to reach this one.
-// Until the p2p layer lands there is no NAT discovery, so this reports
-// only the listen port and lets the coordinator observe the source
-// address, or relies on an operator-provided value.
+// endpoint is an explicit address other nodes should use to reach this
+// one (-advertise). When empty, the coordinator records the source IP it
+// sees this node's announcement come from, plus the announced listen
+// port — this node's public endpoint behind a port-preserving NAT.
 func (n *Node) endpoint() string {
 	if n.cfg.AdvertiseEndpoint != "" {
 		return n.cfg.AdvertiseEndpoint

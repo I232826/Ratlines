@@ -3,6 +3,7 @@ package mesh
 import (
 	"net"
 	"testing"
+	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
@@ -118,5 +119,34 @@ func TestPrunePeersNoopWhenInSync(t *testing.T) {
 	PrunePeers(&cfg, []wgtypes.Key{a})
 	if len(cfg.Peers) != 1 {
 		t.Fatalf("got %d peer entries, want 1", len(cfg.Peers))
+	}
+}
+
+func TestKeepLiveEndpointsPreservesRoamedEndpoint(t *testing.T) {
+	live, stale, fresh := mustKey(t), mustKey(t), mustKey(t)
+	now := time.Now()
+	guess := &net.UDPAddr{IP: net.ParseIP("198.18.0.2"), Port: 51820}
+	roamed := &net.UDPAddr{IP: net.ParseIP("198.18.0.2"), Port: 61001}
+
+	cfg := wgtypes.Config{Peers: []wgtypes.PeerConfig{
+		{PublicKey: live, Endpoint: guess},
+		{PublicKey: stale, Endpoint: guess},
+		{PublicKey: fresh, Endpoint: guess},
+	}}
+	current := []wgtypes.Peer{
+		{PublicKey: live, Endpoint: roamed, LastHandshakeTime: now.Add(-30 * time.Second)},
+		{PublicKey: stale, Endpoint: roamed, LastHandshakeTime: now.Add(-10 * time.Minute)},
+		// fresh: not on the device yet
+	}
+	KeepLiveEndpoints(&cfg, current, now)
+
+	if cfg.Peers[0].Endpoint != nil {
+		t.Error("live session: endpoint must be left alone so WireGuard keeps the roamed address")
+	}
+	if cfg.Peers[1].Endpoint != guess {
+		t.Error("stale session: the coordinator's endpoint should be (re)applied")
+	}
+	if cfg.Peers[2].Endpoint != guess {
+		t.Error("new peer: the coordinator's endpoint should be applied")
 	}
 }

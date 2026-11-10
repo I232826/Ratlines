@@ -128,7 +128,7 @@ start() { # start <node>
     "$IMAGE" ratlines-agent \
       -name "$n" -state-dir /state -iface rat0 \
       -p2p-config /state/p2p.json \
-      -advertise "ratlines-$n:51820" -sync-interval 5s >/dev/null
+      -port 51820 -advertise "ratlines-$n:51820" -sync-interval 5s >/dev/null
 }
 
 # srv comes up first with no bootstrap peers and serves the DHT.

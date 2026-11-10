@@ -73,6 +73,32 @@ func BuildWGConfig(cfg DeviceConfig) (wgtypes.Config, error) {
 	}, nil
 }
 
+// LiveSessionWindow is how recent a peer's last handshake must be for
+// its session to count as live. WireGuard rekeys every 2 minutes on an
+// active tunnel (and persistent keepalive keeps it active), so a live
+// peer always has a handshake within roughly this window.
+const LiveSessionWindow = 3 * time.Minute
+
+// KeepLiveEndpoints leaves the endpoint of every peer with a live
+// session untouched (nil Endpoint means "don't change" to WireGuard).
+// WireGuard updates a peer's endpoint to wherever authenticated packets
+// actually arrive from ("roaming"), which is the only correct address
+// for a peer behind a NAT that remapped its port. Re-applying the
+// coordinator's guess on every sync would clobber it.
+func KeepLiveEndpoints(cfg *wgtypes.Config, current []wgtypes.Peer, now time.Time) {
+	live := make(map[wgtypes.Key]bool, len(current))
+	for _, p := range current {
+		if !p.LastHandshakeTime.IsZero() && now.Sub(p.LastHandshakeTime) < LiveSessionWindow && p.Endpoint != nil {
+			live[p.PublicKey] = true
+		}
+	}
+	for i := range cfg.Peers {
+		if live[cfg.Peers[i].PublicKey] {
+			cfg.Peers[i].Endpoint = nil
+		}
+	}
+}
+
 // PrunePeers adds a removal entry to cfg for every peer currently on the
 // device that cfg no longer lists, so peers dropped from network state
 // (revoked, deleted, or out of role scope) lose their tunnel.

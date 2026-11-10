@@ -7,6 +7,7 @@ package node
 import (
 	"fmt"
 	"net"
+	"net/netip"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
@@ -27,12 +28,10 @@ import (
 // WireGuard tunnel needs both ends to hold the other's key — see
 // coord.CanShareTunnel.
 //
-// resolve maps a device's endpoint string to an address; it returns nil
-// when the endpoint is unknown or unresolvable, and the peer is then
-// added without an endpoint (it can still dial in, and WireGuard keeps
-// any endpoint it already learned). A nil resolve accepts only literal
-// "ip:port" endpoints and does no DNS.
-func BuildPeers(n coord.Network, self string, resolve func(endpoint string) *net.UDPAddr) ([]mesh.Peer, error) {
+// The zero PeerOptions accepts only literal "ip:port" endpoints, does no
+// DNS, and never prefers LAN addresses.
+func BuildPeers(n coord.Network, self string, opts PeerOptions) ([]mesh.Peer, error) {
+	resolve := opts.Resolve
 	if resolve == nil {
 		resolve = func(ep string) *net.UDPAddr {
 			addr, _ := literalEndpoint(ep)
@@ -74,8 +73,8 @@ func BuildPeers(n coord.Network, self string, resolve func(endpoint string) *net
 		allowed := hostRoute(ip)
 
 		var endpoint *net.UDPAddr
-		if d.Endpoint != "" {
-			endpoint = resolve(d.Endpoint)
+		if ep := chooseEndpoint(me, d, opts.LocalNets); ep != "" {
+			endpoint = resolve(ep)
 		}
 
 		peers = append(peers, mesh.Peer{
@@ -85,6 +84,18 @@ func BuildPeers(n coord.Network, self string, resolve func(endpoint string) *net
 		})
 	}
 	return peers, nil
+}
+
+// PeerOptions controls how BuildPeers picks and resolves endpoints.
+type PeerOptions struct {
+	// Resolve maps an endpoint string to an address, or nil when it is
+	// unknown or unresolvable; the peer is then added without an
+	// endpoint (it can still dial in, and WireGuard keeps any endpoint
+	// it already learned).
+	Resolve func(endpoint string) *net.UDPAddr
+	// LocalNets are this device's LAN networks, used to prefer a peer's
+	// LAN address when both sit behind the same NAT.
+	LocalNets []netip.Prefix
 }
 
 // AllowedSources returns the mesh IPs of peers whose roles grant them

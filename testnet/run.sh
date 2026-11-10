@@ -125,7 +125,7 @@ for n in srv pc phone visitor; do
     "$IMAGE" ratlines-agent \
       -name "$n" -state-dir /state -iface rat0 \
       -coordinator http://ratlines-coord:8080 -token "$TOKEN" \
-      -advertise "ratlines-$n:51820" -sync-interval 5s >/dev/null || exit 1
+      -port 51820 -advertise "ratlines-$n:51820" -sync-interval 5s >/dev/null || exit 1
 done
 
 echo "=== waiting for tunnels ==="

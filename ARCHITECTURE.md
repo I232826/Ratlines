@@ -100,6 +100,32 @@ layer is not a structural fork of the project — it's a spectrum:
 Net effect: losing any node — including an "always-on" one — degrades
 sync speed, not correctness. The network keeps functioning.
 
+### WireGuard NAT traversal (built, coordinator mode)
+
+libp2p's AutoNAT/DCUtR/relay cover libp2p's own connections (gossip),
+not the WireGuard tunnels, which use their own UDP port. For those:
+
+1. **Endpoint discovery.** A node without `-advertise` announces just its
+   WireGuard port plus its LAN addresses. The coordinator records the
+   source IP it sees the announcement come from, plus that port: the
+   node's public endpoint behind a port-preserving NAT, which most home
+   routers are.
+2. **Hole punching.** Both peers of a tunnel know each other's public
+   endpoint and send keepalives every 25 s, so each NAT opens a mapping
+   that the other side's packets match. WireGuard needs nothing extra.
+3. **Same NAT.** Peers whose public IP matches use each other's LAN
+   address instead, but only if it lies on a subnet the dialing node is
+   on (countless home LANs share 192.168.178.0/24).
+4. **Per-device ports.** Each device keeps its own random WireGuard port,
+   so several devices behind one router don't fight over one public port.
+5. **Roaming is respected.** A peer with a live session (handshake in the
+   last 3 minutes) keeps the endpoint WireGuard learned from its actual
+   traffic; the coordinator's guess is only applied to idle peers.
+
+*Not yet built*: a relay for symmetric NATs (which remap ports per
+destination, so no guess is right), and endpoint discovery in fully
+decentralized mode.
+
 ## 4. Roles & capabilities
 
 Access control is Discord-style: named **roles** are bundles of rules,

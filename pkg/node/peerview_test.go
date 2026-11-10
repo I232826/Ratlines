@@ -37,7 +37,7 @@ func net4(t *testing.T) (coord.Network, map[string]string) {
 
 func peerKeys(t *testing.T, n coord.Network, self string) map[string]bool {
 	t.Helper()
-	peers, err := BuildPeers(n, self, nil)
+	peers, err := BuildPeers(n, self, PeerOptions{})
 	if err != nil {
 		t.Fatalf("BuildPeers(%q): %v", self, err)
 	}
@@ -87,21 +87,21 @@ func TestBuildPeersFailsIfSelfRevoked(t *testing.T) {
 	n, keys := net4(t)
 	n.Revoked = []string{keys["pc"]}
 
-	if _, err := BuildPeers(n, "pc", nil); err == nil {
+	if _, err := BuildPeers(n, "pc", PeerOptions{}); err == nil {
 		t.Fatal("a revoked device should refuse to build a peer set")
 	}
 }
 
 func TestBuildPeersFailsIfSelfUnknown(t *testing.T) {
 	n, _ := net4(t)
-	if _, err := BuildPeers(n, "ghost", nil); err == nil {
+	if _, err := BuildPeers(n, "ghost", PeerOptions{}); err == nil {
 		t.Fatal("expected error when this device is absent from network state")
 	}
 }
 
 func TestBuildPeersUsesHostRoutePerPeer(t *testing.T) {
 	n, _ := net4(t)
-	peers, err := BuildPeers(n, "pc", nil)
+	peers, err := BuildPeers(n, "pc", PeerOptions{})
 	if err != nil {
 		t.Fatalf("BuildPeers: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestBuildPeersUsesHostRoutePerPeer(t *testing.T) {
 
 func TestBuildPeersCarriesEndpointWhenKnown(t *testing.T) {
 	n, keys := net4(t)
-	peers, err := BuildPeers(n, "pc", nil)
+	peers, err := BuildPeers(n, "pc", PeerOptions{})
 	if err != nil {
 		t.Fatalf("BuildPeers: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestBuildPeersCarriesEndpointWhenKnown(t *testing.T) {
 func TestBuildPeersRejectsBadKey(t *testing.T) {
 	n, _ := net4(t)
 	n.Devices[0].PublicKey = "not-a-valid-key"
-	if _, err := BuildPeers(n, "pc", nil); err == nil {
+	if _, err := BuildPeers(n, "pc", PeerOptions{}); err == nil {
 		t.Fatal("expected error for unparseable peer public key")
 	}
 }

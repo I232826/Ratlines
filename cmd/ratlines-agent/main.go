@@ -10,9 +10,11 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -30,7 +32,7 @@ func main() {
 		name      = flag.String("name", "", "this device's name in the network (required)")
 		iface     = flag.String("iface", "rat0", "WireGuard interface to manage")
 		wgMode    = flag.String("wg", "auto", "WireGuard implementation: auto (kernel, else wireguard-go), kernel, or userspace")
-		port      = flag.Int("port", 51820, "UDP port for WireGuard to listen on")
+		port      = flag.Int("port", 0, "UDP port for WireGuard to listen on (0 = this device's own random port, picked once and kept in the state dir)")
 		stateDir  = flag.String("state-dir", "", "directory holding this device's identity (default: user config dir)")
 		statePath = flag.String("state-file", "", "path to a static network state JSON file")
 		server    = flag.String("coordinator", "", "base URL of a central coordinator, e.g. http://coord:8080")
@@ -125,6 +127,13 @@ func main() {
 		fatal(logger, fmt.Errorf("open wireguard control socket (needs CAP_NET_ADMIN): %w", err))
 	}
 
+	listenPort := *port
+	if listenPort == 0 {
+		if listenPort, err = loadOrCreateListenPort(dir); err != nil {
+			fatal(logger, err)
+		}
+	}
+
 	switch *wgMode {
 	case mesh.ModeAuto, mesh.ModeKernel, mesh.ModeUserspace:
 	default:
@@ -136,7 +145,7 @@ func main() {
 	n := node.New(node.Config{
 		DeviceName:        *name,
 		InterfaceName:     *iface,
-		ListenPort:        *port,
+		ListenPort:        listenPort,
 		MeshCIDR:          *cidr,
 		SyncInterval:      *interval,
 		AdvertiseEndpoint: *advertise,
@@ -193,6 +202,32 @@ func buildSource(ctx context.Context, o sourceOpts, logger *slog.Logger) (coord.
 }
 
 // resolveStateDir returns the identity directory, creating it if needed.
+// loadOrCreateListenPort returns this device's WireGuard port, choosing
+// a random high port on first run and keeping it in the state dir.
+//
+// A per-device port, rather than everyone on 51820, matters behind NAT:
+// two devices behind the same router can't both keep public port 51820,
+// so the one that loses gets a port nobody can guess. With distinct
+// ports, a port-preserving NAT keeps each device's port, and the
+// endpoint the coordinator records is right for all of them.
+func loadOrCreateListenPort(dir string) (int, error) {
+	path := filepath.Join(dir, "listen-port")
+	if raw, err := os.ReadFile(path); err == nil {
+		p, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil || p <= 0 || p > 65535 {
+			return 0, fmt.Errorf("invalid port in %s: %q", path, strings.TrimSpace(string(raw)))
+		}
+		return p, nil
+	} else if !os.IsNotExist(err) {
+		return 0, fmt.Errorf("read %s: %w", path, err)
+	}
+	p := 49152 + rand.IntN(65535-49152) // IANA dynamic range
+	if err := os.WriteFile(path, []byte(strconv.Itoa(p)+"\n"), 0o600); err != nil {
+		return 0, fmt.Errorf("save listen port: %w", err)
+	}
+	return p, nil
+}
+
 func resolveStateDir(override string) (string, error) {
 	dir := override
 	if dir == "" {
