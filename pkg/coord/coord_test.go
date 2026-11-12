@@ -230,16 +230,30 @@ func TestServerCertAuth(t *testing.T) {
 		t.Errorf("expected 401 without cert, got %s", resp.Status)
 	}
 
-	// Valid cert for "visitor" → gets visitor's filtered view
+	// A bare cert is not proof of identity — certs are public (gossiped).
 	req, _ := http.NewRequest("GET", ts.URL+"/v1/network?device=visitor", nil)
 	req.Header.Set("X-Device-Cert", string(certJSON))
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("an unsigned cert must not authenticate, got %s", resp.Status)
+	}
+
+	// Signed by the device's own key → gets visitor's filtered view
+	req, _ = http.NewRequest("GET", ts.URL+"/v1/network?device=visitor", nil)
+	if err := SignRequest(req, nil, deviceCert, dev); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 with valid cert, got %s", resp.Status)
+		t.Fatalf("expected 200 with a signed request, got %s", resp.Status)
 	}
 
 	var n Network
@@ -249,13 +263,13 @@ func TestServerCertAuth(t *testing.T) {
 		t.Error("visitor cert should not leak desktop's data")
 	}
 
-	// Valid cert for "visitor" but requesting "pc"'s view → rejected
+	// Signed as "visitor" but requesting "pc"'s view → rejected
 	req2, _ := http.NewRequest("GET", ts.URL+"/v1/network?device=pc", nil)
-	req2.Header.Set("X-Device-Cert", string(certJSON))
+	SignRequest(req2, nil, deviceCert, dev)
 	resp2, _ := http.DefaultClient.Do(req2)
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusUnauthorized {
-		t.Errorf("cert for visitor requesting pc's view should be 401, got %s", resp2.Status)
+		t.Errorf("visitor requesting pc's view should be 401, got %s", resp2.Status)
 	}
 }
 

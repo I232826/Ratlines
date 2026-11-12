@@ -27,6 +27,8 @@ need the other's key). The packet filter enforces the original direction
 | `storage_node` | bool | `false` | This device can hold erasure-coded file shards. Requires sufficient disk, battery, and uptime — disabled for `mobile` by default. |
 | `revoke` | bool | `false` | This device can sign revocation tombstones to kick compromised peers off the network. |
 | `admin` | bool | `false` | This device can manage roles, assign devices, and perform all administrative operations. Implies `revoke`. |
+| `chat_post` | bool | `false` | This device can post messages in chat rooms it can read. |
+| `chat_manage` | bool | `false` | This device can create rooms and delete messages and rooms (where the room's `manage` list allows). |
 
 Capabilities are expressed as a list of strings on the role definition.
 A device has a capability if **any** of its roles grants it.
@@ -38,6 +40,22 @@ A device has a capability if **any** of its roles grants it.
 | `channels` | `[]string` | Names of messaging channels this role can read and post in. Use `"*"` for all channels. Omit or leave empty to deny all channels. |
 
 A device can access a channel if **any** of its roles lists it (or `"*"`).
+
+Each chat room can narrow this further with its own `read`, `post` and
+`manage` role lists (set by an admin; empty = no extra restriction):
+
+| Action | Needs |
+|--------|-------|
+| See and read a room | the channel (`channels`), and the room's `read` list allows one of the device's roles |
+| Post | read access, `chat_post`, and the room's `post` list |
+| Delete messages or the room | `chat_manage`, and the room's `manage` list |
+| Create rooms | `chat_manage` |
+| Edit room permissions | `admin` |
+
+A device always posts under its own name. Rooms a device can't read are
+hidden from it entirely, so their names don't leak. These rules are
+enforced by the coordinator for devices that log in with their
+certificate (signed requests); the admin token can do everything.
 
 ### Certificate settings (per-device, not per-role)
 
@@ -67,7 +85,7 @@ Full control. Every switch maxed out.
 {
   "name": "owner",
   "rules": [{"to": ["*"]}],
-  "capabilities": ["storage_node", "revoke", "admin"],
+  "capabilities": ["storage_node", "revoke", "admin", "chat_post", "chat_manage"],
   "channels": ["*"]
 }
 ```
@@ -93,7 +111,7 @@ Holds storage shards.
 {
   "name": "server",
   "rules": [{"to": ["server", "desktop", "mobile"]}],
-  "capabilities": ["storage_node"],
+  "capabilities": ["storage_node", "chat_post"],
   "channels": ["*"]
 }
 ```
@@ -118,7 +136,7 @@ A trusted personal device. Same reach as server, holds storage.
 {
   "name": "desktop",
   "rules": [{"to": ["server", "desktop", "mobile"]}],
-  "capabilities": ["storage_node"],
+  "capabilities": ["storage_node", "chat_post"],
   "channels": ["*"]
 }
 ```
@@ -144,6 +162,7 @@ have limited disk, battery, and flaky connectivity.
 {
   "name": "mobile",
   "rules": [{"to": ["server", "desktop", "mobile"]}],
+  "capabilities": ["chat_post"],
   "channels": ["*"]
 }
 ```

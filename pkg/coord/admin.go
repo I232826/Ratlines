@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"ratlines/pkg/cert"
-	"ratlines/pkg/roles"
 )
 
 func (s *Server) adminHandler() http.Handler {
@@ -27,33 +26,11 @@ func (s *Server) adminHandler() http.Handler {
 	return mux
 }
 
+// adminAuthorized accepts the admin token (or dev mode), or a signed
+// request from a device whose certified roles grant CapAdmin.
 func (s *Server) adminAuthorized(r *http.Request) bool {
-	if s.token == "" && s.anchors == nil {
-		return true
-	}
-	if s.token != "" && r.Header.Get("Authorization") == "Bearer "+s.token {
-		return true
-	}
-	if s.anchors != nil {
-		if certHex := r.Header.Get("X-Device-Cert"); certHex != "" {
-			var c struct {
-				Roles []string `json:"roles"`
-			}
-			if err := json.Unmarshal([]byte(certHex), &c); err == nil {
-				// Only admit certs that carry CapAdmin.
-				for _, roleName := range c.Roles {
-					if role, ok := s.net.Policy.Lookup(roleName); ok {
-						for _, cap := range role.Capabilities {
-							if cap == roles.CapAdmin {
-								return true
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	return false
+	p, err := s.principal(r)
+	return err == nil && p.admin
 }
 
 type adminCertInfo struct {
@@ -301,7 +278,7 @@ func (s *Server) handleAdminRevoke(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		PublicKey string `json:"public_key"`
-		Reason   string `json:"reason"`
+		Reason    string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.PublicKey == "" {
 		http.Error(w, "bad request: public_key required", http.StatusBadRequest)

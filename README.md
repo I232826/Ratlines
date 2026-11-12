@@ -85,6 +85,21 @@ ratlines-coord -addr :8080 -state ./network.json -token SECRET
 The coordinator sends each node only the peers its roles permit it to
 see, so a compromised node cannot enumerate the rest of the mesh.
 
+**Per-device login instead of a shared token.** Give the coordinator the
+owners' signing keys, and each device logs in with its own certificate:
+
+```
+ratlines-coord -state ./network.json -trust-anchors OWNER_KEY_HEX[,MORE]
+ratlines-agent -name my-laptop -coordinator http://coord.example:8080 -cert ./device.cert
+```
+
+`-cert` defaults to `device.cert` in the state dir. Every request is
+signed with the device's own Ed25519 key (the one its certificate binds),
+with a timestamp and nonce, so a copied certificate is useless without
+the key, and a captured request can't be replayed. A device with the
+`admin` capability gets the admin API; any other device only its own
+view. `-token` still works alongside, as the admin's key.
+
 ### Decentralized mode
 
 No coordinator. Three setup steps:
@@ -182,7 +197,11 @@ their LAN addresses.
 ./testnet/run-nat.sh
 ```
 
-All three require Docker usable by the current user, the `wireguard` kernel
+`testnet/run-auth.sh` runs a coordinator with trust anchors and no
+token: certified devices mesh, while a device with no certificate, or
+one signed by an untrusted key, gets nothing.
+
+All four require Docker usable by the current user, the `wireguard` kernel
 module, and `/dev/net/tun`. Set `RATLINES_WORK` to place scratch files
 off the root filesystem if space is tight.
 

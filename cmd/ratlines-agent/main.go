@@ -37,6 +37,7 @@ func main() {
 		statePath = flag.String("state-file", "", "path to a static network state JSON file")
 		server    = flag.String("coordinator", "", "base URL of a central coordinator, e.g. http://coord:8080")
 		token     = flag.String("token", "", "bearer token for the coordinator")
+		certFile  = flag.String("cert", "", "device certificate for signing coordinator requests (default: device.cert in the state dir, if present)")
 		p2pConf   = flag.String("p2p-config", "", "path to a p2p config file, for decentralized mode")
 		genKey    = flag.Bool("gen-network-key", false, "print a fresh p2p network key and exit")
 		advertise = flag.String("advertise", "", "host:port other nodes should use to reach this one")
@@ -111,6 +112,7 @@ func main() {
 		p2pConfig:   *p2pConf,
 		name:        *name,
 		token:       *token,
+		certFile:    *certFile,
 		stateDir:    dir,
 		advertise:   *advertise,
 		id:          id,
@@ -167,6 +169,7 @@ type sourceOpts struct {
 	p2pConfig   string
 	name        string
 	token       string
+	certFile    string
 	stateDir    string
 	advertise   string
 	id          *identity.Identity
@@ -189,7 +192,38 @@ func buildSource(ctx context.Context, o sourceOpts, logger *slog.Logger) (coord.
 	case o.statePath != "":
 		return coord.NewStaticSource(o.statePath), nil, nil
 	case o.coordinator != "":
-		return coord.NewHTTPSource(o.coordinator, o.name, o.token), nil, nil
+		src := coord.NewHTTPSource(o.coordinator, o.name, o.token)
+		certPath := o.certFile
+		if certPath == "" {
+			if p := filepath.Join(o.stateDir, "device.cert"); fileExists(p) {
+				certPath = p
+			}
+		}
+		if certPath != "" {
+			raw, err := os.ReadFile(certPath)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read device certificate: %w", err)
+			}
+			var c cert.Certificate
+			if err := json.Unmarshal(raw, &c); err != nil {
+				return nil, nil, fmt.Errorf("parse device certificate %s: %w", certPath, err)
+			}
+			if c.Name != o.name {
+				return nil, nil, fmt.Errorf("device certificate %s is for %q, not %q", certPath, c.Name, o.name)
+			}
+			signer, err := cert.LoadOrCreateSigningIdentity(o.stateDir)
+			if err != nil {
+				return nil, nil, err
+			}
+			if signer.PublicKeyHex() != c.SigningKey {
+				return nil, nil, fmt.Errorf("device certificate %s certifies a different signing key than this device's", certPath)
+			}
+			src.SetDeviceAuth(c, signer)
+			logger.Info("signing coordinator requests with device certificate", "cert", certPath)
+		} else if o.token == "" {
+			logger.Warn("no -token and no device certificate: the coordinator must be in open dev mode")
+		}
+		return src, nil, nil
 	case o.p2pConfig != "":
 		cfg, err := loadP2PConfig(o.p2pConfig)
 		if err != nil {
@@ -226,6 +260,11 @@ func loadOrCreateListenPort(dir string) (int, error) {
 		return 0, fmt.Errorf("save listen port: %w", err)
 	}
 	return p, nil
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func resolveStateDir(override string) (string, error) {

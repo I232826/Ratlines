@@ -5,12 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"strconv"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -81,6 +82,19 @@ type HTTPSource struct {
 	deviceName string
 	token      string
 	client     *http.Client
+
+	// Optional per-device auth: requests are signed with signer and
+	// carry deviceCert (see deviceauth.go).
+	deviceCert *cert.Certificate
+	signer     *cert.SigningIdentity
+}
+
+// SetDeviceAuth makes the source sign every request as this device, so
+// the coordinator can authenticate it individually instead of trusting
+// a shared token.
+func (h *HTTPSource) SetDeviceAuth(deviceCert cert.Certificate, signer *cert.SigningIdentity) {
+	h.deviceCert = &deviceCert
+	h.signer = signer
 }
 
 // NewHTTPSource returns a Source that talks to the coordinator at
@@ -101,7 +115,9 @@ func (h *HTTPSource) Fetch(ctx context.Context) (Network, error) {
 	if err != nil {
 		return Network{}, err
 	}
-	h.auth(req)
+	if err := h.auth(req, nil); err != nil {
+		return Network{}, err
+	}
 
 	resp, err := h.client.Do(req)
 	if err != nil {
@@ -121,6 +137,9 @@ func (h *HTTPSource) Fetch(ctx context.Context) (Network, error) {
 
 // Announce tells the coordinator this node's current endpoint.
 func (h *HTTPSource) Announce(ctx context.Context, a Announcement) error {
+	if a.Cert == nil && h.deviceCert != nil {
+		a.Cert = h.deviceCert
+	}
 	body, err := json.Marshal(a)
 	if err != nil {
 		return err
@@ -130,7 +149,9 @@ func (h *HTTPSource) Announce(ctx context.Context, a Announcement) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	h.auth(req)
+	if err := h.auth(req, body); err != nil {
+		return err
+	}
 
 	resp, err := h.client.Do(req)
 	if err != nil {
@@ -143,10 +164,14 @@ func (h *HTTPSource) Announce(ctx context.Context, a Announcement) error {
 	return nil
 }
 
-func (h *HTTPSource) auth(req *http.Request) {
+func (h *HTTPSource) auth(req *http.Request, body []byte) error {
 	if h.token != "" {
 		req.Header.Set("Authorization", "Bearer "+h.token)
 	}
+	if h.signer != nil && h.deviceCert != nil {
+		return SignRequest(req, body, *h.deviceCert, h.signer)
+	}
+	return nil
 }
 
 // Server is the central coordinator: it holds the authoritative network
@@ -170,9 +195,11 @@ type Server struct {
 	lastSeen  map[string]time.Time
 	certs     map[string]*cert.Certificate
 
-	chat         *ChatState
-	sseClients   map[chan Event]struct{}
-	sseMu        sync.Mutex
+	replays replayCache
+
+	chat       *ChatState
+	sseClients map[chan Event]struct{}
+	sseMu      sync.Mutex
 }
 
 // NewServer returns a coordinator serving the given initial state.
@@ -319,6 +346,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/v1/admin/rooms", s.chatHandler())
 	mux.Handle("/v1/admin/rooms/", s.chatHandler())
 	mux.Handle("/v1/admin/chat/", s.chatHandler())
+	mux.Handle("/v1/rooms", s.chatHandler())
+	mux.Handle("/v1/rooms/", s.chatHandler())
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -358,11 +387,19 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var a Announcement
-	if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+	// Read the body once and hand authorization a fresh copy: a signed
+	// device request is verified over the exact body bytes.
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxSignedBody))
+	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	var a Announcement
+	if err := json.Unmarshal(raw, &a); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
 
 	if !s.authorized(r, a.Name) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -397,28 +434,10 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "unknown device", http.StatusNotFound)
 }
 
-// authorized checks if the request passes auth. deviceName is the
-// device the request claims to act on behalf of. A request passes if:
-//   - bearer token matches, OR
-//   - a valid device certificate is presented whose name matches
-//
-// If neither auth method is configured, all requests pass (dev mode).
+// authorized checks that r may act on behalf of deviceName: the admin
+// token (or dev mode), or a signed request from that very device. See
+// deviceauth.go.
 func (s *Server) authorized(r *http.Request, deviceName string) bool {
-	if s.token == "" && s.anchors == nil {
-		return true
-	}
-	if s.token != "" && r.Header.Get("Authorization") == "Bearer "+s.token {
-		return true
-	}
-	if s.anchors != nil {
-		if certHex := r.Header.Get("X-Device-Cert"); certHex != "" {
-			var c cert.Certificate
-			if err := json.Unmarshal([]byte(certHex), &c); err == nil {
-				if err := c.Verify(*s.anchors); err == nil {
-					return c.Name == deviceName
-				}
-			}
-		}
-	}
-	return false
+	p, err := s.principal(r)
+	return err == nil && (p.admin || p.device == deviceName)
 }

@@ -18,9 +18,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/webui"
 )
@@ -33,6 +35,7 @@ func main() {
 		tlsCert   = flag.String("tls-cert", "", "path to TLS certificate file")
 		tlsKey    = flag.String("tls-key", "", "path to TLS private key file")
 		corsAllow = flag.String("cors-origin", "", "allowed CORS origin (empty = same-origin only)")
+		anchors   = flag.String("trust-anchors", "", "comma-separated owner signing keys (hex); enables per-device auth with signed requests")
 	)
 	flag.Parse()
 
@@ -55,6 +58,14 @@ func main() {
 	}
 
 	srv := coord.NewServer(network, *token, *statePath)
+	if *anchors != "" {
+		ta, err := cert.NewTrustAnchors(strings.Split(*anchors, ","))
+		if err != nil {
+			logger.Error("invalid -trust-anchors", "err", err)
+			os.Exit(1)
+		}
+		srv.SetTrustAnchors(ta)
+	}
 
 	limiter := coord.NewRateLimiter(10, 30)
 

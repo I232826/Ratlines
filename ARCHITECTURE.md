@@ -173,8 +173,16 @@ management. Chat state persists to `<state>.chat` alongside the network
 file. Two new capabilities gate access: `chat_post` (send messages) and
 `chat_manage` (delete messages, manage rooms).
 
+Devices log in to the coordinator individually: each request is signed
+with the Ed25519 key the device's certificate binds (plus timestamp and
+nonce), so certificates — which are public — can't be replayed as
+credentials. The coordinator then enforces channel access, the room's
+read/post/manage lists and the chat capabilities per device
+(`pkg/coord/deviceauth.go`, `pkg/coord/chat.go`).
+
 *Not yet built*: decentralized messaging via CRDT, per-channel
-encryption, key rotation on membership changes.
+encryption, key rotation on membership changes, and a chat client in
+the agent (devices can use the API, but nothing on a device calls it).
 
 Voice/video calls are out of scope for v1.
 
