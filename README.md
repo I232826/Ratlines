@@ -218,13 +218,30 @@ their LAN addresses.
 ./testnet/run-nat.sh
 ```
 
+`testnet/run-deadman.sh` cuts the grace to 15 s: a silent phone is
+quarantined and stays out when it comes back until an admin restores
+it, a silent guest is revoked for good, and a device running `-panic`
+is revoked everywhere with its keys wiped.
+
 `testnet/run-auth.sh` runs a coordinator with trust anchors and no
 token: certified devices mesh, while a device with no certificate, or
 one signed by an untrusted key, gets nothing.
 
-All four require Docker usable by the current user, the `wireguard` kernel
+All five require Docker usable by the current user, the `wireguard` kernel
 module, and `/dev/net/tun`. Set `RATLINES_WORK` to place scratch files
 off the root filesystem if space is tight.
+
+## When a device is lost or stolen
+
+```
+ratlines-agent -panic                 # on the device itself: revoke it everywhere, wipe its keys
+ratlines-agent -quarantine NAME       # cut a device off until restored (admin)
+ratlines-agent -restore NAME          # lift a quarantine (admin)
+```
+
+Add `-coordinator URL` when using a coordinator; without it they go
+through the running decentralized agent. Roles can also do this
+automatically: see the dead-man's switch in ROLES.md.
 
 ## Known gaps
 

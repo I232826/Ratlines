@@ -5,8 +5,10 @@
 package roles
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
+	"time"
 )
 
 // Capability is a non-network permission granted by a role.
@@ -43,6 +45,48 @@ type Role struct {
 	Capabilities []Capability `json:"capabilities,omitempty"`
 	// Channels this role may read/post in. Wildcard grants all.
 	Channels []string `json:"channels,omitempty"`
+
+	// HeartbeatGrace is the dead-man's switch: how long a device holding
+	// this role may go without checking in before TimeoutAction is taken.
+	// Zero disables it for this role.
+	HeartbeatGrace Duration `json:"heartbeat_grace,omitempty"`
+	// TimeoutAction is what happens when the grace period runs out:
+	// ActionQuarantine (default; an admin can restore the device) or
+	// ActionHardRevoke (permanent; the device must re-enroll).
+	TimeoutAction TimeoutAction `json:"timeout_action,omitempty"`
+}
+
+// TimeoutAction is the dead-man's switch response.
+type TimeoutAction string
+
+const (
+	ActionQuarantine TimeoutAction = "quarantine"
+	ActionHardRevoke TimeoutAction = "hard_revoke"
+)
+
+// MinHeartbeatGrace guards against a typo like "30" (seconds? minutes?)
+// quarantining a whole network.
+const MinHeartbeatGrace = 10 * time.Second
+
+// Duration is a time.Duration written as a string in JSON ("15m", "7d"
+// is not valid Go syntax, so days are written as hours: "168h").
+type Duration time.Duration
+
+func (d Duration) MarshalJSON() ([]byte, error) {
+	return json.Marshal(time.Duration(d).String())
+}
+
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("duration must be a string like \"15m\" or \"168h\"")
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return err
+	}
+	*d = Duration(v)
+	return nil
 }
 
 // Policy is the full set of roles defined for a network.
@@ -73,6 +117,14 @@ func (p Policy) Validate() error {
 			return fmt.Errorf("roles: duplicate role %q", r.Name)
 		}
 		seen[r.Name] = true
+		if g := time.Duration(r.HeartbeatGrace); g != 0 && g < MinHeartbeatGrace {
+			return fmt.Errorf("roles: role %q: heartbeat_grace %s is below the minimum %s", r.Name, g, MinHeartbeatGrace)
+		}
+		switch r.TimeoutAction {
+		case "", ActionQuarantine, ActionHardRevoke:
+		default:
+			return fmt.Errorf("roles: role %q: timeout_action must be %q or %q", r.Name, ActionQuarantine, ActionHardRevoke)
+		}
 	}
 	for _, r := range p.Roles {
 		for _, rule := range r.Rules {
@@ -96,6 +148,9 @@ type Grants struct {
 	reachable map[string]bool
 	caps      map[Capability]bool
 	channels  map[string]bool
+
+	grace  time.Duration // 0 = no dead-man's switch
+	action TimeoutAction
 }
 
 // Resolve computes the union of permissions granted by roleNames.
@@ -124,8 +179,27 @@ func (p Policy) Resolve(roleNames []string) Grants {
 		for _, ch := range role.Channels {
 			g.channels[ch] = true
 		}
+		// Dead-man's switch: the strictest role wins — the shortest
+		// grace, and hard revoke over quarantine.
+		if rg := time.Duration(role.HeartbeatGrace); rg > 0 {
+			if g.grace == 0 || rg < g.grace {
+				g.grace = rg
+			}
+			if role.TimeoutAction == ActionHardRevoke {
+				g.action = ActionHardRevoke
+			}
+		}
+	}
+	if g.grace > 0 && g.action == "" {
+		g.action = ActionQuarantine
 	}
 	return g
+}
+
+// DeadMansSwitch returns how long the device may stay silent and what
+// happens after. A zero grace means the switch is off.
+func (g Grants) DeadMansSwitch() (time.Duration, TimeoutAction) {
+	return g.grace, g.action
 }
 
 // CanReachRole reports whether these grants allow reaching a device that
@@ -178,28 +252,42 @@ func DefaultPolicy() Policy {
 			Rules:        []Rule{{To: []string{Wildcard}}},
 			Capabilities: []Capability{CapStorageNode, CapRevoke, CapAdmin, CapChatPost, CapChatManage},
 			Channels:     []string{Wildcard},
+			// Owners are trusted devices: long grace, restorable.
+			HeartbeatGrace: Duration(7 * 24 * time.Hour),
+			TimeoutAction:  ActionQuarantine,
 		},
 		{
 			Name:         "server",
 			Rules:        []Rule{{To: []string{"server", "desktop", "mobile"}}},
 			Capabilities: []Capability{CapStorageNode, CapChatPost},
 			Channels:     []string{Wildcard},
+			// Always-on: going quiet is suspicious, so a short grace.
+			HeartbeatGrace: Duration(15 * time.Minute),
+			TimeoutAction:  ActionQuarantine,
 		},
 		{
-			Name:         "desktop",
-			Rules:        []Rule{{To: []string{"server", "desktop", "mobile"}}},
-			Capabilities: []Capability{CapStorageNode, CapChatPost},
-			Channels:     []string{Wildcard},
+			Name:           "desktop",
+			Rules:          []Rule{{To: []string{"server", "desktop", "mobile"}}},
+			Capabilities:   []Capability{CapStorageNode, CapChatPost},
+			Channels:       []string{Wildcard},
+			HeartbeatGrace: Duration(72 * time.Hour),
+			TimeoutAction:  ActionQuarantine,
 		},
 		{
 			Name:         "mobile",
 			Rules:        []Rule{{To: []string{"server", "desktop", "mobile"}}},
 			Capabilities: []Capability{CapChatPost},
 			Channels:     []string{Wildcard},
+			// Phones lose signal legitimately: long grace, restorable.
+			HeartbeatGrace: Duration(7 * 24 * time.Hour),
+			TimeoutAction:  ActionQuarantine,
 		},
 		{
 			Name:  "guest",
 			Rules: []Rule{{To: []string{"server"}}},
+			// Guest access is temporary: once gone for a day, it's over.
+			HeartbeatGrace: Duration(24 * time.Hour),
+			TimeoutAction:  ActionHardRevoke,
 		},
 	}}
 }

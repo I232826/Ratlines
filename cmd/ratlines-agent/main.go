@@ -44,6 +44,9 @@ func main() {
 		cidr      = flag.Int("cidr", 24, "prefix length for this device's mesh address")
 		interval  = flag.Duration("sync-interval", 15*time.Second, "how often to re-sync network state")
 		showKey   = flag.Bool("show-key", false, "print this device's public key and exit")
+		panicNow  = flag.Bool("panic", false, "DURESS: revoke this device network-wide and destroy its keys (irreversible; the device must be re-enrolled)")
+		quarant   = flag.String("quarantine", "", "cut off the named device until restored (needs admin/revoke rights)")
+		restoreD  = flag.String("restore", "", "lift the named device's quarantine (needs admin/revoke rights)")
 		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
@@ -75,6 +78,15 @@ func main() {
 
 	if *chatCmd {
 		if err := runChat(dir, flag.Args()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *panicNow || *quarant != "" || *restoreD != "" {
+		err := runSafety(sourceOpts{coordinator: *server, certFile: *certFile, stateDir: dir, iface: *iface}, *panicNow, *quarant, *restoreD, logger)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -123,6 +135,7 @@ func main() {
 		token:       *token,
 		certFile:    *certFile,
 		stateDir:    dir,
+		iface:       *iface,
 		advertise:   *advertise,
 		id:          id,
 	}, logger)
@@ -180,6 +193,7 @@ type sourceOpts struct {
 	token       string
 	certFile    string
 	stateDir    string
+	iface       string
 	advertise   string
 	id          *identity.Identity
 }
@@ -238,7 +252,7 @@ func buildSource(ctx context.Context, o sourceOpts, logger *slog.Logger) (coord.
 		if err != nil {
 			return nil, nil, err
 		}
-		return startP2P(ctx, cfg, o.name, o.stateDir, o.advertise, o.id, logger)
+		return startP2P(ctx, cfg, o.name, o.stateDir, o.iface, o.advertise, o.id, logger)
 	default:
 		return nil, nil, fmt.Errorf("one of -state-file, -coordinator or -p2p-config is required")
 	}

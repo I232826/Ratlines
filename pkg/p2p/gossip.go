@@ -92,10 +92,23 @@ type Gossip struct {
 	hostID peer.ID
 	node   *Node
 
-	mu       sync.RWMutex
-	records  map[string]Record // by device name
-	revoked  *revocation.Store
-	revokers []string // signing keys of peers whose certs grant CapRevoke
+	mu      sync.RWMutex
+	records map[string]Record // by device name
+	// heard is when we last received a valid record from each device,
+	// by our own clock (record timestamps are the sender's claim).
+	heard map[string]time.Time
+	// certRoles are each device's certified roles — what the dead-man's
+	// switch goes by, not the roles a record merely claims.
+	certRoles map[string][]string
+	// observingSince is when our current unbroken run of hearing gossip
+	// began. The watchdog only judges others' silence after observing for
+	// longer than the grace itself (a laptop waking after two days must
+	// not quarantine everyone whose old record it still holds).
+	observingSince time.Time
+	lastHeardAny   time.Time
+	pushNow        chan struct{}
+	revoked        *revocation.Store
+	revokers       []string // signing keys of peers whose certs grant CapRevoke
 }
 
 // GossipConfig holds the certificate material for a gossip participant.
@@ -134,20 +147,24 @@ func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, g
 	}
 
 	g := &Gossip{
-		self:       self,
-		policy:     policy,
-		logger:     logger,
-		interval:   republishInterval,
-		ttl:        RecordTTL,
-		deviceCert: gc.DeviceCert,
-		signer:     gc.Signer,
-		anchors:    gc.Anchors,
-		topic:      topic,
-		sub:        sub,
-		hostID:     n.ID(),
-		node:       n,
-		records:    make(map[string]Record),
-		revoked:    revocation.NewStore(),
+		self:           self,
+		policy:         policy,
+		logger:         logger,
+		interval:       republishInterval,
+		ttl:            RecordTTL,
+		deviceCert:     gc.DeviceCert,
+		signer:         gc.Signer,
+		anchors:        gc.Anchors,
+		topic:          topic,
+		sub:            sub,
+		hostID:         n.ID(),
+		node:           n,
+		records:        make(map[string]Record),
+		revoked:        revocation.NewStore(),
+		heard:          make(map[string]time.Time),
+		certRoles:      make(map[string][]string),
+		pushNow:        make(chan struct{}, 1),
+		observingSince: time.Now(),
 	}
 	// If this device's roles grant CapRevoke or CapAdmin, register its
 	// signing key as an authorized revoker.
@@ -217,6 +234,13 @@ func (g *Gossip) readLoop(ctx context.Context) {
 
 		g.mu.Lock()
 		g.records[rec.Name] = rec
+		now := time.Now()
+		if !g.lastHeardAny.IsZero() && now.Sub(g.lastHeardAny) > 2*g.interval {
+			g.observingSince = now // we were cut off from gossip; start over
+		}
+		g.lastHeardAny = now
+		g.heard[rec.Name] = now
+		g.certRoles[rec.Name] = sr.Cert.Roles
 
 		// If this peer's cert grants revoke capability, trust its signing
 		// key for tombstone verification.
@@ -225,14 +249,24 @@ func (g *Gossip) readLoop(ctx context.Context) {
 			g.addRevoker(sr.Cert.SigningKey)
 		}
 
+		learned := false
 		for _, ts := range rec.Tombstones {
 			if err := ts.Verify(g.anchors, g.revokers); err != nil {
 				g.logger.Warn("ignoring unverified tombstone", "key", ts.RevokedKey, "err", err)
 				continue
 			}
-			g.revoked.Add(ts)
+			if g.revoked.Add(ts) {
+				learned = true
+				g.logger.Warn("learned of a cut-off device", "key", ts.RevokedKey, "kind", kindName(ts.Kind), "reason", ts.Reason)
+			}
 		}
 		g.mu.Unlock()
+
+		// Fast path: pass a new revocation/quarantine on right away
+		// rather than at our next scheduled announcement.
+		if learned {
+			g.publishSoon()
+		}
 
 		// The record is verified; remember where this device can be
 		// dialed so we can reach it without going through anyone else.
@@ -257,6 +291,7 @@ func (g *Gossip) announceLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(delay):
+		case <-g.pushNow:
 		}
 		if delay < g.interval {
 			if delay *= 2; delay > g.interval {
@@ -326,10 +361,82 @@ func (g *Gossip) Revoke(publicKey, reason string) error {
 	if err != nil {
 		return err
 	}
-	g.mu.Lock()
 	g.revoked.Add(ts)
-	g.mu.Unlock()
+	g.publishSoon()
 	return nil
+}
+
+// publishSoon wakes the announce loop to republish immediately.
+func (g *Gossip) publishSoon() {
+	select {
+	case g.pushNow <- struct{}{}:
+	default:
+	}
+}
+
+// Quarantine cuts a device off until a restore (needs revoke rights).
+func (g *Gossip) Quarantine(publicKey, reason string) error {
+	return g.issue(revocation.KindQuarantine, publicKey, reason)
+}
+
+// Restore lifts a quarantine (needs revoke rights).
+func (g *Gossip) Restore(publicKey string) error {
+	return g.issue(revocation.KindRestore, publicKey, "restored")
+}
+
+// RevokeSelf is the panic action: this device revokes its own key.
+func (g *Gossip) RevokeSelf(reason string) error {
+	ts, err := revocation.SignSelfRevocation(g.deviceCert, reason, g.signer)
+	if err != nil {
+		return err
+	}
+	g.revoked.Add(ts)
+	g.publishSoon()
+	return nil
+}
+
+func (g *Gossip) issue(kind revocation.Kind, publicKey, reason string) error {
+	if !g.canRevoke() {
+		return fmt.Errorf("p2p: this device's roles don't grant revoke or admin")
+	}
+	ts, err := revocation.SignAt(kind, publicKey, reason, g.signer, g.revoked.NextStamp(publicKey))
+	if err != nil {
+		return err
+	}
+	g.revoked.Add(ts)
+	g.publishSoon()
+	return nil
+}
+
+func (g *Gossip) canRevoke() bool {
+	gr := g.policy.Resolve(g.deviceCert.Roles)
+	return gr.Has(roles.CapRevoke) || gr.Has(roles.CapAdmin)
+}
+
+// KeyFor returns the WireGuard key of a device this node has heard of.
+func (g *Gossip) KeyFor(name string) (string, bool) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	rec, ok := g.records[name]
+	return rec.PublicKey, ok
+}
+
+// IsQuarantined reports whether a WireGuard key is currently quarantined.
+func (g *Gossip) IsQuarantined(publicKey string) bool {
+	_, q := g.revoked.Quarantined(publicKey)
+	return q
+}
+
+// IsCutOff reports whether a key is revoked or quarantined.
+func (g *Gossip) IsCutOff(publicKey string) bool {
+	return g.revoked.IsRevoked(publicKey) || g.IsQuarantined(publicKey)
+}
+
+func kindName(k revocation.Kind) string {
+	if k == revocation.KindRevoke {
+		return "revoke"
+	}
+	return string(k)
 }
 
 // Fetch assembles the current view of the network from the records
@@ -339,6 +446,15 @@ func (g *Gossip) Fetch(_ context.Context) (coord.Network, error) {
 	defer g.mu.RUnlock()
 
 	n := coord.Network{Policy: g.policy, Revoked: g.revoked.Keys()}
+	for _, t := range g.revoked.QuarantinedKeys() {
+		q := coord.Quarantine{PublicKey: t.RevokedKey, Since: time.UnixMilli(t.RevokedAt).UTC(), Reason: t.Reason}
+		for _, rec := range g.records {
+			if rec.PublicKey == t.RevokedKey {
+				q.Name = rec.Name
+			}
+		}
+		n.Quarantined = append(n.Quarantined, q)
+	}
 	cutoff := time.Now().Add(-g.ttl)
 	for _, rec := range g.records {
 		// Our own record never expires: we know we are here.

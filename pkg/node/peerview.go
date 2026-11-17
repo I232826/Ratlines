@@ -5,6 +5,7 @@
 package node
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -43,7 +44,10 @@ func BuildPeers(n coord.Network, self string, opts PeerOptions) ([]mesh.Peer, er
 		return nil, fmt.Errorf("node: this device (%q) is not present in network state", self)
 	}
 	if n.IsRevoked(me.PublicKey) {
-		return nil, fmt.Errorf("node: this device (%q) has been revoked", self)
+		return nil, fmt.Errorf("%w: this device (%q) has been revoked", ErrCutOff, self)
+	}
+	if n.IsQuarantined(me.PublicKey) {
+		return nil, fmt.Errorf("%w: this device (%q) is quarantined until an admin restores it", ErrCutOff, self)
 	}
 
 	peers := make([]mesh.Peer, 0, len(n.Devices))
@@ -51,7 +55,7 @@ func BuildPeers(n coord.Network, self string, opts PeerOptions) ([]mesh.Peer, er
 		if d.Name == self {
 			continue
 		}
-		if n.IsRevoked(d.PublicKey) {
+		if n.IsCutOff(d.PublicKey) {
 			continue
 		}
 		if !coord.CanShareTunnel(n.Policy, me, d) {
@@ -86,6 +90,10 @@ func BuildPeers(n coord.Network, self string, opts PeerOptions) ([]mesh.Peer, er
 	return peers, nil
 }
 
+// ErrCutOff means this device itself is revoked or quarantined: it must
+// hold no tunnels at all.
+var ErrCutOff = errors.New("node: cut off")
+
 // PeerOptions controls how BuildPeers picks and resolves endpoints.
 type PeerOptions struct {
 	// Resolve maps an endpoint string to an address, or nil when it is
@@ -110,7 +118,7 @@ func AllowedSources(n coord.Network, self string) []net.IP {
 
 	var allowed []net.IP
 	for _, d := range n.Devices {
-		if d.Name == self || n.IsRevoked(d.PublicKey) {
+		if d.Name == self || n.IsCutOff(d.PublicKey) {
 			continue
 		}
 		if n.Policy.Resolve(d.Roles).CanReachDevice(me.Roles) {

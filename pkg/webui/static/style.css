@@ -172,6 +172,8 @@ tr:hover td { background: rgba(212,201,168,.03); }
 .badge-online { background: rgba(125,186,106,.15); color: var(--green); }
 .badge-idle { background: rgba(212,169,50,.15); color: var(--yellow); }
 .badge-inactive { background: rgba(158,154,142,.1); color: var(--text-dim); }
+.badge-quarantined { background: rgba(196,122,58,.15); color: var(--orange); }
+.badge-revoked { background: rgba(196,77,68,.15); color: var(--red); }
 .badge-role {
   background: rgba(160,136,192,.12); color: var(--purple);
   margin-right: .2rem;

@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,6 +18,8 @@ func (s *Server) adminHandler() http.Handler {
 	mux.HandleFunc("/v1/admin/policy", s.handleAdminPolicy)
 	mux.HandleFunc("/v1/admin/revoked", s.handleAdminRevoked)
 	mux.HandleFunc("/v1/admin/revoke", s.handleAdminRevoke)
+	mux.HandleFunc("/v1/admin/quarantine", s.handleAdminQuarantine)
+	mux.HandleFunc("/v1/admin/restore", s.handleAdminRestore)
 	mux.HandleFunc("/v1/admin/topology", s.handleAdminTopology)
 	mux.HandleFunc("/v1/admin/state/save", s.handleAdminStateSave)
 	mux.HandleFunc("/v1/admin/events", s.handleAdminEvents)
@@ -45,6 +45,38 @@ type adminDevice struct {
 	LastSeen *time.Time     `json:"last_seen,omitempty"`
 	Status   string         `json:"status"`
 	CertInfo *adminCertInfo `json:"cert_info,omitempty"`
+	// Revoked/Quarantine: whether the device is cut off, and why.
+	Revoked    bool        `json:"revoked,omitempty"`
+	Quarantine *Quarantine `json:"quarantine,omitempty"`
+	// Switch is the dead-man's switch for this device, if its roles set one.
+	Switch *adminSwitch `json:"dead_mans_switch,omitempty"`
+}
+
+type adminSwitch struct {
+	Grace   string     `json:"grace"`
+	Action  string     `json:"action"`
+	FiresAt *time.Time `json:"fires_at,omitempty"` // nil until the device first checks in
+}
+
+// decorate adds cut-off state and the dead-man's switch. Caller holds
+// at least the read lock.
+func (s *Server) decorate(a adminDevice) adminDevice {
+	a.Revoked = s.net.IsRevoked(a.PublicKey)
+	for _, q := range s.net.Quarantined {
+		if q.PublicKey == a.PublicKey {
+			q := q
+			a.Quarantine = &q
+		}
+	}
+	if grace, action := s.net.Policy.Resolve(a.Roles).DeadMansSwitch(); grace > 0 {
+		sw := &adminSwitch{Grace: grace.String(), Action: string(action)}
+		if last, ok := s.switchClock(a.Name); ok && !a.Revoked && a.Quarantine == nil {
+			t := last.Add(grace)
+			sw.FiresAt = &t
+		}
+		a.Switch = sw
+	}
+	return a
 }
 
 func certInfoFromCert(c *cert.Certificate) *adminCertInfo {
@@ -104,7 +136,7 @@ func (s *Server) handleAdminDevices(w http.ResponseWriter, r *http.Request) {
 		devs := make([]adminDevice, len(s.net.Devices))
 		for i, d := range s.net.Devices {
 			status, lastSeen := s.deviceStatus(d.Name)
-			devs[i] = adminDevice{Device: d, LastSeen: lastSeen, Status: status, CertInfo: certInfoFromCert(s.certs[d.Name])}
+			devs[i] = s.decorate(adminDevice{Device: d, LastSeen: lastSeen, Status: status, CertInfo: certInfoFromCert(s.certs[d.Name])})
 		}
 		s.mu.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -175,7 +207,10 @@ func (s *Server) handleAdminDevice(w http.ResponseWriter, r *http.Request) {
 		ci := certInfoFromCert(s.certs[name])
 		s.mu.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(adminDevice{Device: d, LastSeen: lastSeen, Status: status, CertInfo: ci})
+		s.mu.RLock()
+		out := s.decorate(adminDevice{Device: d, LastSeen: lastSeen, Status: status, CertInfo: ci})
+		s.mu.RUnlock()
+		json.NewEncoder(w).Encode(out)
 
 	case http.MethodPut:
 		var update Device
@@ -325,7 +360,7 @@ func (s *Server) handleAdminTopology(w http.ResponseWriter, r *http.Request) {
 
 	var active []Device
 	for _, d := range net.Devices {
-		if !net.IsRevoked(d.PublicKey) {
+		if !net.IsCutOff(d.PublicKey) {
 			active = append(active, d)
 		}
 	}
@@ -389,29 +424,9 @@ func (s *Server) handleAdminStateSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.RLock()
-	data, err := json.MarshalIndent(s.net, "", "  ")
-	s.mu.RUnlock()
-	if err != nil {
-		http.Error(w, "marshal failed", http.StatusInternalServerError)
+	if err := s.saveState(); err != nil {
+		http.Error(w, "save failed", http.StatusInternalServerError)
 		return
-	}
-
-	tmp := s.statePath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		http.Error(w, "write failed", http.StatusInternalServerError)
-		return
-	}
-	if err := os.Rename(tmp, s.statePath); err != nil {
-		os.Remove(tmp)
-		http.Error(w, "rename failed", http.StatusInternalServerError)
-		return
-	}
-
-	// Ensure parent dir sync for durability on crash.
-	if dir, err := os.Open(filepath.Dir(s.statePath)); err == nil {
-		dir.Sync()
-		dir.Close()
 	}
 
 	s.saveLastSeen()

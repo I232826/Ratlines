@@ -135,6 +135,28 @@ func (h *HTTPSource) Fetch(ctx context.Context) (Network, error) {
 	return n, nil
 }
 
+// FetchAdmin retrieves the full, unfiltered network state. It needs
+// admin rights: the admin token, or device auth with CapAdmin.
+func (h *HTTPSource) FetchAdmin() (Network, error) {
+	req, err := http.NewRequest(http.MethodGet, h.baseURL+"/v1/admin/network", nil)
+	if err != nil {
+		return Network{}, err
+	}
+	if err := h.auth(req, nil); err != nil {
+		return Network{}, err
+	}
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return Network{}, fmt.Errorf("coord: fetch admin network: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Network{}, fmt.Errorf("coord: fetch admin network: %s (this needs a device with admin rights)", resp.Status)
+	}
+	var n Network
+	return n, json.NewDecoder(resp.Body).Decode(&n)
+}
+
 // Announce tells the coordinator this node's current endpoint.
 func (h *HTTPSource) Announce(ctx context.Context, a Announcement) error {
 	if a.Cert == nil && h.deviceCert != nil {
@@ -193,7 +215,10 @@ type Server struct {
 	anchors   *cert.TrustAnchors
 	statePath string
 	lastSeen  map[string]time.Time
-	certs     map[string]*cert.Certificate
+	// restoredAt restarts a device's dead-man's switch on restore
+	// without faking a check-in in lastSeen.
+	restoredAt map[string]time.Time
+	certs      map[string]*cert.Certificate
 
 	replays replayCache
 
@@ -212,6 +237,7 @@ func NewServer(n Network, token, statePath string) *Server {
 		token:      token,
 		statePath:  statePath,
 		lastSeen:   make(map[string]time.Time),
+		restoredAt: make(map[string]time.Time),
 		certs:      make(map[string]*cert.Certificate),
 		sseClients: make(map[chan Event]struct{}),
 	}
@@ -331,9 +357,13 @@ func (s *Server) SetNetwork(n Network) {
 // they next fetch state.
 func (s *Server) Revoke(publicKey string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.net.IsRevoked(publicKey) {
+	changed := !s.net.IsRevoked(publicKey)
+	if changed {
 		s.net.Revoked = append(s.net.Revoked, publicKey)
+	}
+	s.mu.Unlock()
+	if changed {
+		s.persist()
 	}
 }
 
@@ -342,6 +372,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/network", s.handleNetwork)
 	mux.HandleFunc("/v1/announce", s.handleAnnounce)
+	mux.HandleFunc("/v1/panic", s.handlePanic)
 	mux.Handle("/v1/admin/", s.adminHandler())
 	mux.Handle("/v1/admin/rooms", s.chatHandler())
 	mux.Handle("/v1/admin/rooms/", s.chatHandler())

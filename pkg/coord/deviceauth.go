@@ -101,7 +101,13 @@ func (s *Server) principal(r *http.Request) (*principal, error) {
 		}
 		s.mu.RLock()
 		g := s.net.Policy.Resolve(c.Roles)
+		quarantined := s.net.IsQuarantined(c.PublicKey)
 		s.mu.RUnlock()
+		if quarantined {
+			// It may still announce (so an admin sees it come back) and
+			// fetch (to learn it is quarantined), but holds no rights.
+			return &principal{device: c.Name}, nil
+		}
 		return &principal{admin: g.Has(roles.CapAdmin), device: c.Name, roles: c.Roles, grants: g}, nil
 	}
 	return nil, errUnauthenticated

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 
 	"ratlines/pkg/roles"
 )
@@ -73,6 +74,18 @@ type Network struct {
 	// Revoked lists public keys that must not be trusted, regardless of
 	// whether they still appear in Devices. See ARCHITECTURE.md §7.
 	Revoked []string `json:"revoked,omitempty"`
+	// Quarantined devices are cut off like revoked ones, but an admin can
+	// restore them. The dead-man's switch quarantines a device that stops
+	// checking in for longer than its role's heartbeat_grace.
+	Quarantined []Quarantine `json:"quarantined,omitempty"`
+}
+
+// Quarantine records why and since when a device is cut off.
+type Quarantine struct {
+	PublicKey string    `json:"public_key"`
+	Name      string    `json:"name"`
+	Since     time.Time `json:"since"`
+	Reason    string    `json:"reason"`
 }
 
 // Validate checks the network state is internally consistent.
@@ -104,6 +117,21 @@ func (n Network) Validate() error {
 }
 
 // IsRevoked reports whether a public key has been revoked.
+func (n Network) IsQuarantined(publicKey string) bool {
+	for _, q := range n.Quarantined {
+		if strings.EqualFold(q.PublicKey, publicKey) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsCutOff reports whether a key must get no tunnels: revoked or
+// quarantined.
+func (n Network) IsCutOff(publicKey string) bool {
+	return n.IsRevoked(publicKey) || n.IsQuarantined(publicKey)
+}
+
 func (n Network) IsRevoked(publicKey string) bool {
 	for _, k := range n.Revoked {
 		if strings.EqualFold(k, publicKey) {

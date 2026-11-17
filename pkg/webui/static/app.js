@@ -44,7 +44,7 @@ const App = {
     if (this.eventSource) this.eventSource.close();
     const url = '/v1/admin/events?token=' + encodeURIComponent(this.token);
     const es = new EventSource(url);
-    ['announce', 'revoke', 'device_add', 'device_remove'].forEach(type => {
+    ['announce', 'revoke', 'device_add', 'device_remove', 'quarantine', 'restore', 'hard_revoke'].forEach(type => {
       es.addEventListener(type, e => onEvent(type, JSON.parse(e.data)));
     });
     es.onerror = () => {
@@ -280,29 +280,63 @@ async function renderNodes(container) {
   );
   container.appendChild(header);
 
+  const post = async (path, d, reason) => {
+    await this.api(path, { method: 'POST', body: JSON.stringify({ public_key: d.public_key, reason }) });
+    renderNodes.call(this, container);
+  };
+  const actions = d => {
+    if (d.revoked) return el('span', { style: 'color:var(--text-dim);font-size:.75rem' }, 'revoked for good');
+    if (d.quarantine) {
+      return el('button', { onClick: async () => {
+        if (await this.confirm('Restore ' + d.name + '?',
+          'It was quarantined: ' + d.quarantine.reason + '. Only restore it if you know where the device is.')) {
+          post('/v1/admin/restore', d);
+        }
+      }}, 'Restore');
+    }
+    return el('span', { style: 'display:flex;gap:.3rem' },
+      el('button', { onClick: async () => {
+        if (await this.confirm('Quarantine ' + d.name + '?', 'It is cut off until you restore it.')) {
+          post('/v1/admin/quarantine', d, 'quarantined via admin UI');
+        }
+      }}, 'Quarantine'),
+      el('button', { className: 'btn-danger', onClick: async () => {
+        if (await this.confirm('Revoke ' + d.name + '?', 'Permanent: the device must be re-enrolled. Public key: ' + d.public_key)) {
+          post('/v1/admin/revoke', d, 'revoked via admin UI');
+        }
+      }}, 'Revoke'));
+  };
+  const state = d => {
+    if (d.revoked) return el('span', { className: 'badge badge-revoked' }, 'revoked');
+    if (d.quarantine) return el('span', { className: 'badge badge-quarantined', title: d.quarantine.reason }, 'quarantined');
+    return statusBadge(el, d.status);
+  };
+  const deadman = d => {
+    const sw = d.dead_mans_switch;
+    if (!sw) return el('span', { style: 'color:var(--text-dim)' }, 'off');
+    const what = sw.action === 'hard_revoke' ? 'revoke' : 'quarantine';
+    if (!sw.fires_at) return el('span', { title: 'starts at first check-in' }, what + ' after ' + prettyDur(sw.grace));
+    const left = new Date(sw.fires_at) - Date.now();
+    return el('span', { title: what + ' after ' + prettyDur(sw.grace) + ' of silence', style: left < 3600e3 ? 'color:var(--yellow)' : '' },
+      what + ' in ' + timeLeft(left));
+  };
+
   const table = el('table', null,
     el('thead', null, el('tr', null,
       el('th', null, 'Name'), el('th', null, 'Roles'), el('th', null, 'Mesh IP'),
       el('th', null, 'Endpoint'), el('th', null, 'Status'), el('th', null, 'Last Seen'),
-      el('th', null, '')
+      el('th', null, "Dead-man's switch"), el('th', null, '')
     )),
     el('tbody', null,
-      ...devs.map(d => el('tr', null,
+      ...devs.map(d => el('tr', d.revoked || d.quarantine ? { style: 'opacity:.75' } : null,
         el('td', null, el('strong', null, d.name)),
         el('td', null, ...(d.roles || []).map(r => el('span', { className: 'badge badge-role' }, r))),
         el('td', { className: 'mono' }, d.mesh_ip),
         el('td', { className: 'mono' }, d.endpoint || '-'),
-        el('td', null, statusBadge(el, d.status)),
+        el('td', null, state(d)),
         el('td', { className: 'mono' }, d.last_seen ? timeAgo(d.last_seen) : '-'),
-        el('td', null, el('button', { className: 'btn-danger', onClick: async () => {
-          if (await this.confirm('Revoke ' + d.name + '?', 'Public key: ' + d.public_key)) {
-            await this.api('/v1/admin/revoke', {
-              method: 'POST',
-              body: JSON.stringify({ public_key: d.public_key, reason: 'revoked via admin UI' })
-            });
-            renderNodes.call(this, container);
-          }
-        }}, 'Revoke'))
+        el('td', { className: 'mono' }, deadman(d)),
+        el('td', null, actions(d))
       ))
     )
   );
@@ -824,6 +858,26 @@ function statCard(el, label, value, style) {
 function statusBadge(el, status) {
   const cls = { online: 'badge-online', idle: 'badge-idle', inactive: 'badge-inactive' };
   return el('span', { className: 'badge ' + (cls[status] || 'badge-inactive') }, status);
+}
+
+// prettyDur turns a Go duration ("168h0m0s", "15m0s") into "7d" / "15m".
+function prettyDur(go) {
+  let secs = 0;
+  for (const [, n, u] of String(go).matchAll(/([\d.]+)(h|m|s)/g)) {
+    secs += parseFloat(n) * ({ h: 3600, m: 60, s: 1 })[u];
+  }
+  if (secs >= 86400 && secs % 86400 === 0) return (secs / 86400) + 'd';
+  if (secs >= 3600 && secs % 3600 === 0) return (secs / 3600) + 'h';
+  if (secs >= 60 && secs % 60 === 0) return (secs / 60) + 'm';
+  return go;
+}
+
+function timeLeft(ms) {
+  if (ms <= 0) return 'now';
+  const s = Math.floor(ms / 1000);
+  if (s < 3600) return Math.ceil(s / 60) + 'm';
+  if (s < 86400) return Math.floor(s / 3600) + 'h';
+  return Math.floor(s / 86400) + 'd';
 }
 
 function timeAgo(iso) {

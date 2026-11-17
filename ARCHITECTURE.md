@@ -251,10 +251,18 @@ the trust anchors. Tombstones are sticky: every node that verifies one
 republishes it on subsequent announcements, so the revocation spreads
 even if the revoking node goes offline.
 
-*Not yet built*: the priority fast-path through always-on nodes.
-Currently tombstones propagate at normal gossip speed. The design calls
-for always-on nodes to act as a revocation fast-path, similar to
-CRL/OCSP checking.
+*Built*: the fast path. A node that learns of a new tombstone republishes
+immediately instead of at its next 30 s announcement, so a revocation
+crosses the network in a few hops' worth of latency (tested: under
+10 s). With a coordinator it is immediate: nodes drop a revoked peer on
+their next sync, and revocations are written to the state file at once
+(previously they lived in memory until someone pressed "save").
+
+Tombstones come in three kinds: revoke (permanent), quarantine and
+restore (newest wins per key, so every node agrees). A device can always
+revoke *itself* without revoke rights: its self-revocation carries its
+own certificate, which binds its signing key to the revoked WireGuard
+key.
 
 ### Panic mode (dead-man's switch)
 
@@ -276,6 +284,16 @@ configurable per-role toggle:**
 A **manual panic trigger** is also available directly on a device
 (duress action / "revoke me now"), independent of the automatic timeout
 path, for the actual theft/coercion scenario.
+
+*Built* (see ROLES.md for the settings): `heartbeat_grace` and
+`timeout_action` per role, enforced by the coordinator's watchdog or, in
+decentralized mode, by every device with revoke/admin rights. Check-ins
+are the normal sync announcements. Silence is measured by when the
+watcher *received* a device's last record, not by the timestamp in it.
+Panic is `ratlines-agent -panic`: self-revocation, then the device's
+keys, certificate and chat are overwritten and deleted, and the
+WireGuard interface is removed. A cut-off device clears its own tunnels
+too, rather than keeping stale peers that have already dropped it.
 
 ## 8. Admin web UI (built)
 

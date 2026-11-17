@@ -30,6 +30,9 @@ type Local struct {
 	Name    string // this device's name
 	Publish func(Op) (cert.SignedRecord, error)
 	Revoked Revoked
+	// Extra, if set, adds the agent's other local endpoints (panic,
+	// quarantine, restore) to the same socket.
+	Extra func(mux *http.ServeMux)
 }
 
 // Handler routes the local API.
@@ -73,6 +76,9 @@ func (l *Local) Handler() http.Handler {
 		room := r.PathValue("room")
 		l.publish(w, Op{Kind: KindRoom, ID: room, Room: room, Config: &cfg})
 	})
+	if l.Extra != nil {
+		l.Extra(mux)
+	}
 	return mux
 }
 

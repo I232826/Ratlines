@@ -232,6 +232,14 @@ check "chat still flows after bootstrap died" yes chatcmd phone post ask-the-net
 check "pc receives it without the bootstrap"  yes saw pc ask-the-network "still here"
 
 echo
+echo "=== panic without a server ==="
+check "phone runs -panic"                       yes docker exec ratlines-phone ratlines-agent -state-dir /state -panic
+sleep 8
+check "pc dropped the phone (self-revocation spread by gossip)" yes bash -c "! docker exec ratlines-pc wg show rat0 peers | grep -q '${KEY[phone]}'"
+check "phone's keys are gone"                   yes bash -c "[ ! -e '$WORK/phone/private.key' ] && [ ! -e '$WORK/phone/signing.key' ] && [ ! -e '$WORK/phone/chat.json' ]"
+check "phone's agent has shut down"             yes bash -c "[ \"\$(docker inspect -f '{{.State.Running}}' ratlines-phone)\" = false ]"
+
+echo
 echo "======================================="
 echo " passed: $PASS   failed: $FAIL"
 echo "======================================="

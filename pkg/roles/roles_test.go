@@ -1,6 +1,10 @@
 package roles
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
 
 func TestDefaultPolicyIsValid(t *testing.T) {
 	if err := DefaultPolicy().Validate(); err != nil {
@@ -94,5 +98,56 @@ func TestGuestHasNoChannelsByDefault(t *testing.T) {
 	g := DefaultPolicy().Resolve([]string{"guest"})
 	if g.CanAccessChannel("general") {
 		t.Error("guest should have no channel access by default")
+	}
+}
+
+func TestDeadMansSwitchStrictestRoleWins(t *testing.T) {
+	p := Policy{Roles: []Role{
+		{Name: "slow", HeartbeatGrace: Duration(72 * time.Hour)},
+		{Name: "fast", HeartbeatGrace: Duration(15 * time.Minute)},
+		{Name: "harsh", HeartbeatGrace: Duration(24 * time.Hour), TimeoutAction: ActionHardRevoke},
+		{Name: "off"},
+	}}
+	cases := []struct {
+		roles  []string
+		grace  time.Duration
+		action TimeoutAction
+	}{
+		{[]string{"off"}, 0, ""},
+		{[]string{"slow"}, 72 * time.Hour, ActionQuarantine},
+		{[]string{"slow", "fast"}, 15 * time.Minute, ActionQuarantine},
+		{[]string{"fast", "harsh"}, 15 * time.Minute, ActionHardRevoke},
+		{[]string{"off", "slow"}, 72 * time.Hour, ActionQuarantine},
+	}
+	for _, c := range cases {
+		g, a := p.Resolve(c.roles).DeadMansSwitch()
+		if g != c.grace || a != c.action {
+			t.Errorf("%v: got (%s, %q), want (%s, %q)", c.roles, g, a, c.grace, c.action)
+		}
+	}
+}
+
+func TestDeadMansSwitchValidationAndJSON(t *testing.T) {
+	var p Policy
+	if err := json.Unmarshal([]byte(`{"roles":[{"name":"r","heartbeat_grace":"90m","timeout_action":"hard_revoke"}]}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	if g, a := p.Resolve([]string{"r"}).DeadMansSwitch(); g != 90*time.Minute || a != ActionHardRevoke {
+		t.Errorf("parsed (%s, %q)", g, a)
+	}
+	if err := json.Unmarshal([]byte(`{"roles":[{"name":"r","heartbeat_grace":30}]}`), &p); err == nil {
+		t.Error("a bare number grace was accepted (seconds? minutes?)")
+	}
+	bad := []Policy{
+		{Roles: []Role{{Name: "r", HeartbeatGrace: Duration(time.Second)}}},
+		{Roles: []Role{{Name: "r", TimeoutAction: "explode"}}},
+	}
+	for _, b := range bad {
+		if err := b.Validate(); err == nil {
+			t.Errorf("accepted %+v", b.Roles[0])
+		}
+	}
+	if err := DefaultPolicy().Validate(); err != nil {
+		t.Errorf("default policy invalid: %v", err)
 	}
 }

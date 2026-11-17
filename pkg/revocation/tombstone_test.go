@@ -1,7 +1,10 @@
 package revocation
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
 	"ratlines/pkg/cert"
 )
@@ -95,5 +98,89 @@ func TestStoreTracksRevocations(t *testing.T) {
 	all := s.All()
 	if len(all) != 1 {
 		t.Errorf("expected 1 tombstone, got %d", len(all))
+	}
+}
+
+func selfRevocationFixture(t *testing.T) (cert.TrustAnchors, cert.Certificate, *cert.SigningIdentity) {
+	t.Helper()
+	owner, _ := cert.NewSigningIdentity()
+	anchors, _ := cert.NewTrustAnchors([]string{owner.PublicKeyHex()})
+	dev, _ := cert.NewSigningIdentity()
+	c, err := cert.SignCertificate("phone", "wgPHONE", dev.PublicKeyHex(), []string{"mobile"}, time.Time{}, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return anchors, c, dev
+}
+
+func TestSelfRevocation(t *testing.T) {
+	anchors, c, dev := selfRevocationFixture(t)
+
+	ts, err := SignSelfRevocation(c, "panic", dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Verify(anchors, nil); err != nil {
+		t.Errorf("a device revoking itself was rejected: %v", err)
+	}
+
+	// The cert must match the revoked key.
+	other := ts
+	other.RevokedKey = "wgSOMEONEELSE"
+	if err := other.Verify(anchors, nil); err == nil {
+		t.Error("a device revoked someone else using its own cert")
+	}
+
+	// A device can't quarantine or restore itself this way.
+	q, _ := Sign(KindQuarantine, c.PublicKey, "", dev)
+	q.Cert = &c
+	if err := q.Verify(anchors, nil); err == nil {
+		t.Error("a device quarantined itself with a self cert")
+	}
+
+	// A cert from an untrusted owner doesn't count.
+	rogueAnchors, _, _ := selfRevocationFixture(t)
+	if err := ts.Verify(rogueAnchors, nil); err == nil {
+		t.Error("self-revocation verified under unrelated trust anchors")
+	}
+}
+
+func TestQuarantineNewestWinsInAnyOrder(t *testing.T) {
+	signer, _ := cert.NewSigningIdentity()
+	q, _ := Sign(KindQuarantine, "wgX", "silent", signer)
+	time.Sleep(2 * time.Millisecond)
+	r, _ := Sign(KindRestore, "wgX", "", signer)
+
+	for _, order := range [][]Tombstone{{q, r}, {r, q}} {
+		s := NewStore()
+		for _, ts := range order {
+			s.Add(ts)
+		}
+		if _, ok := s.Quarantined("wgX"); ok {
+			t.Errorf("order %v: the later restore should win", []Kind{order[0].Kind, order[1].Kind})
+		}
+		if s.LastRestore("wgX").IsZero() {
+			t.Error("restore time not recorded")
+		}
+		if s.IsRevoked("wgX") {
+			t.Error("quarantine/restore must not count as revocation")
+		}
+	}
+}
+
+func TestOldTombstonesStillVerify(t *testing.T) {
+	// A revocation signed before Kind existed has no kind in its payload;
+	// KindRevoke is the zero value with omitempty, so it must still verify.
+	owner, _ := cert.NewSigningIdentity()
+	anchors, _ := cert.NewTrustAnchors([]string{owner.PublicKeyHex()})
+	ts, _ := SignTombstone("wgOLD", "lost", owner)
+	raw, _ := json.Marshal(ts)
+	if strings.Contains(string(raw), `"kind"`) {
+		t.Errorf("a plain revocation now serializes a kind field: %s", raw)
+	}
+	var back Tombstone
+	json.Unmarshal(raw, &back)
+	if err := back.Verify(anchors, nil); err != nil {
+		t.Errorf("round-tripped revocation failed to verify: %v", err)
 	}
 }

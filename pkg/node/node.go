@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -147,6 +148,17 @@ func (n *Node) Sync(ctx context.Context) error {
 			return nil
 		},
 	}); err != nil {
+		if errors.Is(err, ErrCutOff) {
+			// Don't keep stale tunnels to peers that have already
+			// dropped us: clear them, then report why.
+			if clearErr := n.wg.Apply(mesh.DeviceConfig{
+				InterfaceName: n.cfg.InterfaceName,
+				PrivateKey:    n.id.PrivateKey,
+				ListenPort:    n.cfg.ListenPort,
+			}); clearErr != nil {
+				n.logger.Warn("could not clear peers", "err", clearErr)
+			}
+		}
 		return err
 	}
 	resolved, failed := n.resolver.ResolveAll(ctx, wanted)

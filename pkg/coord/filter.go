@@ -27,13 +27,19 @@ import "ratlines/pkg/roles"
 func FilterFor(n Network, deviceName string) Network {
 	out := Network{Policy: n.Policy, Revoked: n.Revoked}
 
+	out.Quarantined = n.Quarantined
 	self, ok := n.Device(deviceName)
 	if !ok {
 		return out
 	}
+	// A quarantined device learns it is quarantined and nothing else.
+	if n.IsQuarantined(self.PublicKey) {
+		out.Devices = []Device{self}
+		return out
+	}
 
 	for _, d := range n.Devices {
-		if n.IsRevoked(d.PublicKey) {
+		if n.IsCutOff(d.PublicKey) {
 			continue
 		}
 		if d.Name == deviceName {

@@ -65,13 +65,32 @@ These are configured at enrollment time, not on the role:
 |---------|-------------|
 | `cert_expiry` | How long the certificate is valid. `0` = no expiry. Owner re-signs to renew. |
 
-### Dead-man's switch (planned, per-role)
+### Dead-man's switch (per role)
 
 | Switch | Type | Default | Description |
 |--------|------|---------|-------------|
-| `heartbeat_interval` | duration | role-dependent | How often this device must check in with an always-on node. |
-| `heartbeat_grace` | duration | role-dependent | How long past the last check-in before action is taken. Shorter for `server` (minutes), longer for `mobile` (hours/days). |
-| `timeout_action` | `"quarantine"` or `"hard_revoke"` | `"quarantine"` | What happens when the grace period expires. **Quarantine** strips trust and reachability but allows an owner to restore the device. **Hard revoke** is permanent — the device must fully re-enroll. |
+| `heartbeat_grace` | duration string, e.g. `"15m"`, `"168h"` | off | How long a device may go without checking in before action is taken. Minimum `10s`. Devices check in on every sync. |
+| `timeout_action` | `"quarantine"` or `"hard_revoke"` | `"quarantine"` | What happens when the grace period expires. **Quarantine** cuts the device off but an admin can restore it. **Hard revoke** is permanent — the device must fully re-enroll. |
+
+A device holding several roles gets the **strictest**: the shortest
+grace, and hard revoke if any of those roles says so. The clock starts
+at the device's first check-in.
+
+A quarantined device that comes back online **stays quarantined** — a
+stolen phone reconnecting is exactly the case this exists for. It can
+still check in (so you can see it's back) but gets no peers and no chat
+until an admin restores it: the Restore button on the Nodes page, or
+`ratlines-agent -restore NAME`.
+
+With a coordinator, the coordinator watches. Without one, every device
+whose roles grant `revoke` or `admin` watches, and only judges others
+after it has itself been hearing gossip without a gap for longer than
+the grace (so a laptop waking from sleep doesn't quarantine everyone).
+
+**Panic:** `ratlines-agent -panic` on a device revokes it network-wide
+and destroys its keys, certificate and chat history. It works with or
+without a coordinator and needs no admin rights — any device can always
+revoke itself.
 
 ---
 
@@ -97,8 +116,8 @@ Full control. Every switch maxed out.
 | `revoke` | yes |
 | `admin` | yes |
 | Channels | `*` (all) |
-| Heartbeat grace (planned) | long — owners are trusted devices |
-| Timeout action (planned) | quarantine |
+| Heartbeat grace | `168h` (7 days) — owners are trusted devices |
+| Timeout action | quarantine |
 
 ---
 
@@ -123,8 +142,8 @@ Holds storage shards.
 | `revoke` | no |
 | `admin` | no |
 | Channels | `*` (all) |
-| Heartbeat grace (planned) | short (minutes) — downtime is suspicious |
-| Timeout action (planned) | quarantine |
+| Heartbeat grace | `15m` — downtime is suspicious |
+| Timeout action | quarantine |
 
 ---
 
@@ -148,8 +167,8 @@ A trusted personal device. Same reach as server, holds storage.
 | `revoke` | no |
 | `admin` | no |
 | Channels | `*` (all) |
-| Heartbeat grace (planned) | medium (hours) |
-| Timeout action (planned) | quarantine |
+| Heartbeat grace | `72h` (3 days) |
+| Timeout action | quarantine |
 
 ---
 
@@ -174,8 +193,8 @@ have limited disk, battery, and flaky connectivity.
 | `revoke` | no |
 | `admin` | no |
 | Channels | `*` (all) |
-| Heartbeat grace (planned) | long (days) — phones lose signal legitimately |
-| Timeout action (planned) | quarantine |
+| Heartbeat grace | `168h` (7 days) — phones lose signal legitimately |
+| Timeout action | quarantine |
 
 ---
 
@@ -198,8 +217,8 @@ phones, or other guests. No storage, no channels, no admin.
 | `revoke` | no |
 | `admin` | no |
 | Channels | none |
-| Heartbeat grace (planned) | short |
-| Timeout action (planned) | hard_revoke |
+| Heartbeat grace | `24h` — guest access is temporary |
+| Timeout action | hard_revoke |
 
 ---
 

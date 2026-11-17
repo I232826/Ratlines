@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -84,7 +85,7 @@ func loadP2PConfig(path string) (p2pConfig, error) {
 func startP2P(
 	ctx context.Context,
 	cfg p2pConfig,
-	deviceName, stateDir, advertise string,
+	deviceName, stateDir, iface, advertise string,
 	id *identity.Identity,
 	logger *slog.Logger,
 ) (coord.Source, func() error, error) {
@@ -178,15 +179,17 @@ func startP2P(
 		Signer:     signer,
 		Anchors:    anchors,
 		Policy:     cfg.Policy,
-		Revoked:    gossip.IsRevoked,
+		Revoked:    gossip.IsCutOff,
 	}, logger)
 	local := &chat.Local{
 		Store:   store,
 		Self:    chat.ViewerFor(cfg.Policy, deviceCert.Roles),
 		Name:    deviceName,
 		Publish: chatSync.Publish,
-		Revoked: gossip.IsRevoked,
+		Revoked: gossip.IsCutOff,
+		Extra:   func(mux *http.ServeMux) { mountSafetyAPI(mux, gossip, stateDir, iface, logger) },
 	}
+	go gossip.RunWatchdog(ctx, 0)
 	if err := local.Serve(ctx, chatSocketPath(stateDir)); err != nil {
 		logger.Warn("chat: local API unavailable", "err", err)
 	} else {

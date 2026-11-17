@@ -35,6 +35,7 @@ func main() {
 		tlsCert   = flag.String("tls-cert", "", "path to TLS certificate file")
 		tlsKey    = flag.String("tls-key", "", "path to TLS private key file")
 		corsAllow = flag.String("cors-origin", "", "allowed CORS origin (empty = same-origin only)")
+		watchdog  = flag.Duration("watchdog-interval", coord.DefaultWatchdogInterval, "how often to check the dead-man's switch (roles' heartbeat_grace)")
 		anchors   = flag.String("trust-anchors", "", "comma-separated owner signing keys (hex); enables per-device auth with signed requests")
 	)
 	flag.Parse()
@@ -89,6 +90,7 @@ func main() {
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	go srv.RunWatchdog(ctx, *watchdog, logger)
 	defer stop()
 
 	go func() {
