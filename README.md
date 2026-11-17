@@ -39,6 +39,7 @@ not built.
 | `pkg/node` | Runtime tying the above together |
 | `pkg/cert` | Ed25519 signing identities and per-device certificates |
 | `pkg/p2p` | libp2p host, NAT traversal, and gossip-backed network state |
+| `pkg/bluetooth` | Bluetooth LE transport (Linux kernel sockets) and simulated radios for tests |
 | `pkg/backup` | Identity backup and recovery: passphrase-encrypted, or k-of-n shares |
 | `pkg/agentapi` | The agent's local control API (unix socket) used by the app and CLI |
 | `desktop/` | The Linux desktop app (GTK 4 / libadwaita) |
@@ -185,13 +186,51 @@ every node, never gossiped: policy decides who may reach whom, and
 trust anchors decide who may issue certificates — accepting either
 from peers would let the network weaken its own security.
 
+#### When IP fails: Bluetooth
+
+In decentralized mode, devices with Bluetooth keep gossiping when IP is
+gone. They exchange device records, revocations, quarantines and chat
+with whoever is in range, and pass it on. A device with IP bridges a
+Bluetooth-only neighbour into the rest of the network. A chain of devices
+in range of each other carries state hop by hop. Only network state
+travels over Bluetooth; WireGuard tunnels need IP. When IP returns,
+libp2p reconnects and nothing needs merging by hand.
+
+`-bluetooth auto` (the default) uses the first adapter that is up. Set
+`-bluetooth hci1` to pick one, or `-bluetooth off` to disable it.
+
+- Devices learn each other's Bluetooth addresses over the mesh, so they
+  must have been online together once. There's no discovery over the
+  air, and strangers aren't dialed.
+- Transport: Bluetooth Low Energy L2CAP (PSM `0xAB`), with the device
+  advertising as connectable. Devices pair with no PIN prompt. The
+  channel is encrypted and authenticated by Ratlines itself: libp2p's
+  Noise handshake with the devices' host keys, then signed certificates.
+  Revoked and quarantined devices are turned away.
+- **Desktops: pair once.** On a Linux desktop, bluetoothd drops an
+  unpaired link as soon as one of its plugins wants an encrypted read
+  from the other device (PipeWire's Bluetooth MIDI service is enough).
+  The agent logs which devices to pair: `bluetoothctl pair ADDR` on
+  either one, once. Headless devices without such services work
+  unpaired.
+- An unreachable device is retried with backoff, up to every 10 minutes.
+  When both ends could dial, the device with the lower peer ID does.
+
 ## Testing
 
-Unit tests need no privileges:
+Unit tests need no privileges (Bluetooth gossip runs over simulated
+radios there, with links that can be cut):
 
 ```
 go test ./...
 ```
+
+`testnet/run-bluetooth.sh` runs four decentralized agents with
+simulated radios. It takes one off IP, checks that a quarantine and chat
+still reach it over Bluetooth, that the rest keep it in view past the
+record TTL, and that it rejoins cleanly. `testnet/run-bluetooth-hw.sh`
+(opt-in, see its header) runs the LE transport and the whole protocol
+over the kernel's Bluetooth stack, between two virtual controllers.
 
 `testnet/run.sh` spins up four containers — a server, a desktop, a
 phone, and a guest — each running the real agent against real kernel
@@ -431,6 +470,8 @@ automatically: see the dead-man's switch in ROLES.md.
 - **Listen port is per device.** Without `-port`, each device picks a
   random UDP port on first start and keeps it (`listen-port` in the state
   dir). Pass `-port` for a fixed one, e.g. for a port forward.
+- **Bluetooth needs pairing between desktops** (see "When IP fails").
+  It isn't wired into coordinator mode, and not on Android yet.
 - **Revocation has no priority path** — tombstones are signed and
   verified, but propagation is at normal gossip speed rather than
   fast-pathed through always-on nodes.

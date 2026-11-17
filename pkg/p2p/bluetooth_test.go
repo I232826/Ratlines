@@ -1,0 +1,258 @@
+package p2p
+
+import (
+	"context"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"ratlines/pkg/bluetooth"
+	"ratlines/pkg/chat"
+	"ratlines/pkg/roles"
+)
+
+type btPeer struct {
+	name string
+	node *Node
+	g    *Gossip
+	cp   chatPeer
+	bt   *BTSync
+}
+
+// startBTPeer starts a node with gossip, chat and Bluetooth on air.
+// bootstrap nil means no IP connectivity at all.
+func startBTPeer(t *testing.T, ctx context.Context, air *bluetooth.Air, psk string, bootstrap []string, owner testOwner, name, role string) btPeer {
+	t.Helper()
+	n := startNode(t, ctx, psk, bootstrap)
+	dev := owner.issueDevice(t, name, "key-"+name, role)
+	policy := roles.DefaultPolicy()
+	g, err := NewGossip(ctx, n, rec(name, "key-"+name, "10.44.0."+map[string]string{"a": "1", "b": "2", "c": "3", "d": "4"}[name], role), policy, owner.gossipConfig(dev), quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { g.Close() })
+	store, err := chat.NewStore(chat.Validator{Anchors: owner.anchors, Policy: policy}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := NewChatSync(ctx, n, store, ChatSyncConfig{
+		DeviceCert: dev.cert, Signer: dev.signer, Anchors: owner.anchors, Policy: policy,
+		Revoked: g.IsCutOff, Interval: 300 * time.Millisecond,
+	}, quietLogger())
+	bt, err := StartBluetooth(ctx, n, g, cs, air.Radio("bt-"+name), 200*time.Millisecond, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return btPeer{name: name, node: n, g: g, cp: chatPeer{node: n, store: store, sync: cs, view: chat.ViewerFor(policy, []string{role})}, bt: bt}
+}
+
+// knows makes x hold y's current signed record, as if learned over the
+// mesh before it went down.
+func knows(t *testing.T, x, y btPeer) {
+	t.Helper()
+	y.g.mu.RLock()
+	raw := y.g.signed[y.name]
+	y.g.mu.RUnlock()
+	if !x.g.ingest(raw, "test", false) {
+		t.Fatalf("%s didn't take %s's record", x.name, y.name)
+	}
+}
+
+func has(g *Gossip, name string) bool {
+	n, _ := g.Fetch(context.Background())
+	_, ok := devices(n)[name]
+	return ok
+}
+
+// TestBluetoothBridgesAnIsolatedDevice: a has no IP at all, only
+// Bluetooth to b; b and c talk over IP. State, revocations and chat flow
+// both ways through b.
+func TestBluetoothBridgesAnIsolatedDevice(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spins up real libp2p hosts")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	psk, _ := GeneratePSK()
+	owner := newTestOwner(t)
+	air := bluetooth.NewAir()
+
+	b := startBTPeer(t, ctx, air, psk, nil, owner, "b", "desktop")
+	c := startBTPeer(t, ctx, air, psk, b.node.Addrs(), owner, "c", "owner")
+	a := startBTPeer(t, ctx, air, psk, nil, owner, "a", "mobile")
+	waitFor(t, "b and c over IP", func() bool { return has(b.g, "c") && has(c.g, "b") })
+	air.Link("bt-a", "bt-b")
+	knows(t, a, b)
+	knows(t, b, a)
+
+	waitFor(t, "a to hear of c over Bluetooth", func() bool { return has(a.g, "c") })
+	waitFor(t, "c to hear of a through b", func() bool { return has(c.g, "a") })
+
+	// A revocation by c (an owner) reaches the device only Bluetooth can.
+	if err := c.g.Revoke("key-lost-laptop", "stolen"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the revocation to reach a", func() bool { return a.g.IsRevoked("key-lost-laptop") })
+
+	// Chat both ways.
+	if _, err := a.cp.sync.Publish(chat.Op{Kind: chat.KindMessage, ID: chat.NewMessageID("a"), Room: chat.DefaultRoom, Body: "no signal out here"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.cp.sync.Publish(chat.Op{Kind: chat.KindMessage, ID: chat.NewMessageID("c"), Room: chat.DefaultRoom, Body: "we hear you"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "chat to cross the bridge", func() bool {
+		return slices.Contains(c.cp.bodies(chat.DefaultRoom), "no signal out here") && slices.Contains(a.cp.bodies(chat.DefaultRoom), "we hear you")
+	})
+
+	// a's record stays fresh in c's view while a is only on Bluetooth.
+	time.Sleep(time.Second)
+	c.g.mu.RLock()
+	heard := c.g.heard["a"]
+	c.g.mu.RUnlock()
+	if time.Since(heard) > RecordTTL {
+		t.Fatalf("c last heard of a %v ago", time.Since(heard))
+	}
+}
+
+// TestBluetoothChain: no IP anywhere; a–b–c in a line. a's state reaches
+// c through b (store and forward), and a gives up dialing c (out of
+// range) with growing backoff.
+func TestBluetoothChain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spins up real libp2p hosts")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	psk, _ := GeneratePSK()
+	owner := newTestOwner(t)
+	air := bluetooth.NewAir()
+	air.DialDelay = 50 * time.Millisecond
+
+	a := startBTPeer(t, ctx, air, psk, nil, owner, "a", "owner")
+	b := startBTPeer(t, ctx, air, psk, nil, owner, "b", "desktop")
+	c := startBTPeer(t, ctx, air, psk, nil, owner, "c", "mobile")
+	air.Link("bt-a", "bt-b")
+	air.Link("bt-b", "bt-c")
+	knows(t, a, b)
+	knows(t, b, a)
+	knows(t, b, c)
+	knows(t, c, b)
+	knows(t, a, c) // a knows c's address but c is out of its range
+
+	waitFor(t, "c to hear of a two hops away", func() bool { return has(c.g, "a") })
+	waitFor(t, "a to hear c's newer records", func() bool {
+		a.g.mu.RLock()
+		defer a.g.mu.RUnlock()
+		return a.g.records["c"].BTAddr == "bt-c" && time.Since(a.g.heard["c"]) < 5*time.Second
+	})
+	if err := a.g.Quarantine("key-c", "testing"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the quarantine to reach b", func() bool { return b.g.IsQuarantined("key-c") })
+
+	// Whichever of a and c dials the other (the tie-break picks one) is
+	// out of range, and backs off further each time.
+	waitFor(t, "backoff for the out-of-range peer", func() bool {
+		for _, x := range []struct {
+			p    btPeer
+			addr string
+		}{{a, "bt-c"}, {c, "bt-a"}} {
+			x.p.bt.mu.Lock()
+			w := x.p.bt.backoff[x.addr].wait
+			x.p.bt.mu.Unlock()
+			if w > 2*x.p.bt.interval {
+				return true
+			}
+		}
+		return false
+	})
+
+	// c is quarantined now: b turns it away over Bluetooth too.
+	if err := b.bt.verifyHello(c.bt.hello(b.node.ID()), c.node.ID()); err == nil {
+		t.Fatal("quarantined device passed the Bluetooth hello")
+	}
+}
+
+// TestRecordsOnlyMoveForward: an old record arriving late (relayed, or
+// replayed) doesn't replace a newer one.
+func TestRecordsOnlyMoveForward(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	psk, _ := GeneratePSK()
+	owner := newTestOwner(t)
+	air := bluetooth.NewAir()
+	a := startBTPeer(t, ctx, air, psk, nil, owner, "a", "owner")
+	b := startBTPeer(t, ctx, air, psk, nil, owner, "b", "desktop")
+
+	b.g.mu.RLock()
+	old := b.g.signed["b"]
+	b.g.mu.RUnlock()
+	time.Sleep(5 * time.Millisecond)
+	b.g.SetEndpoint("192.0.2.7:51820")
+	if err := b.g.Publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	knows(t, a, b)
+	if a.g.ingest(old, "late", true) {
+		t.Fatal("an older record replaced a newer one")
+	}
+	a.g.mu.RLock()
+	defer a.g.mu.RUnlock()
+	if a.g.records["b"].Endpoint != "192.0.2.7:51820" {
+		t.Fatalf("record went backwards: %+v", a.g.records["b"])
+	}
+}
+
+// TestBluetoothOverLE runs the whole thing over the kernel's
+// Bluetooth stack: two adapters (hci0, hci1), no IP between the nodes.
+// RATLINES_BT_TEST=1 to run; see testnet/run-bluetooth-hw.sh.
+func TestBluetoothOverLE(t *testing.T) {
+	if os.Getenv("RATLINES_BT_TEST") == "" {
+		t.Skip("set RATLINES_BT_TEST=1 with two Bluetooth adapters up")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	psk, _ := GeneratePSK()
+	owner := newTestOwner(t)
+	start := func(name, role, adapter string) btPeer {
+		r, err := bluetooth.Open(adapter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := startNode(t, ctx, psk, nil)
+		dev := owner.issueDevice(t, name, "key-"+name, role)
+		policy := roles.DefaultPolicy()
+		g, err := NewGossip(ctx, n, rec(name, "key-"+name, map[string]string{"a": "10.44.0.1", "b": "10.44.0.2"}[name], role), policy, owner.gossipConfig(dev), quietLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, _ := chat.NewStore(chat.Validator{Anchors: owner.anchors, Policy: policy}, "")
+		cs := NewChatSync(ctx, n, store, ChatSyncConfig{DeviceCert: dev.cert, Signer: dev.signer, Anchors: owner.anchors, Policy: policy, Revoked: g.IsCutOff}, quietLogger())
+		bt, err := StartBluetooth(ctx, n, g, cs, r, time.Second, quietLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Publish(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return btPeer{name: name, node: n, g: g, cp: chatPeer{node: n, store: store, sync: cs, view: chat.ViewerFor(policy, []string{role})}, bt: bt}
+	}
+	a := start("a", "owner", "hci0")
+	b := start("b", "desktop", "hci1")
+	knows(t, a, b)
+	knows(t, b, a)
+	if err := a.g.Revoke("key-gone", "lost"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.cp.sync.Publish(chat.Op{Kind: chat.KindMessage, ID: chat.NewMessageID("b"), Room: chat.DefaultRoom, Body: "over the air"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the revocation to cross LE", func() bool { return b.g.IsRevoked("key-gone") })
+	waitFor(t, "chat to cross LE", func() bool { return slices.Contains(a.cp.bodies(chat.DefaultRoom), "over the air") })
+	t.Logf("a (%s) and b (%s) synced over Bluetooth: %+v", a.bt.Addr(), b.bt.Addr(), a.bt.Peers())
+}

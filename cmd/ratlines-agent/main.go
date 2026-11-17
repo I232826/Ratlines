@@ -64,6 +64,7 @@ func main() {
 		backupK   = flag.String("backup-shares", "", "with -backup: instead split it into N share files, any K of which recover it, e.g. 2/3 (no passphrase)")
 		recoverID = flag.Bool("recover", false, "restore an identity into the state dir: -recover BACKUP, or -recover SHARE SHARE... (with at least K shares)")
 		overwrite = flag.Bool("overwrite", false, "with -recover: replace an identity already in the state dir")
+		btSpec    = flag.String("bluetooth", "auto", "gossip network state over Bluetooth when IP is down (decentralized mode): auto (if an adapter is up), off, or an adapter like hci0")
 		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
@@ -175,6 +176,7 @@ func main() {
 		stateDir:    dir,
 		iface:       *iface,
 		advertise:   *advertise,
+		bluetooth:   *btSpec,
 		id:          id,
 	}, logger)
 	if err != nil {
@@ -235,6 +237,15 @@ func main() {
 	default:
 		if p2pRT != nil {
 			api.Mode, api.Chat, api.Safety = "p2p", p2pRT.chat, p2pSafety{p2pRT.gossip}
+			if bt := p2pRT.bt; bt != nil {
+				api.Bluetooth = func() *agentapi.Bluetooth {
+					out := &agentapi.Bluetooth{Addr: bt.Addr(), Peers: []agentapi.BluetoothPeer{}}
+					for _, p := range bt.Peers() {
+						out.Peers = append(out.Peers, agentapi.BluetoothPeer{Name: p.Name, Addr: p.Addr, LastSync: p.LastSync})
+					}
+					return out
+				}
+			}
 		}
 	}
 	api.AfterPanic = func() {
@@ -273,6 +284,7 @@ type sourceOpts struct {
 	stateDir    string
 	iface       string
 	advertise   string
+	bluetooth   string
 	id          *identity.Identity
 }
 
@@ -293,6 +305,9 @@ func buildSource(ctx context.Context, o sourceOpts, logger *slog.Logger) (coord.
 	case o.statePath != "":
 		return coord.NewStaticSource(o.statePath), nil, nil
 	case o.coordinator != "":
+		if o.bluetooth != "auto" && o.bluetooth != "off" && o.bluetooth != "" {
+			logger.Warn("-bluetooth works in decentralized mode (-p2p-config) only; ignoring it")
+		}
 		src := coord.NewHTTPSource(o.coordinator, o.name, o.token)
 		certPath := o.certFile
 		if certPath == "" {
@@ -330,7 +345,7 @@ func buildSource(ctx context.Context, o sourceOpts, logger *slog.Logger) (coord.
 		if err != nil {
 			return nil, nil, err
 		}
-		return startP2P(ctx, cfg, o.name, o.stateDir, o.iface, o.advertise, o.id, logger)
+		return startP2P(ctx, cfg, o.name, o.stateDir, o.iface, o.advertise, o.bluetooth, o.id, logger)
 	default:
 		return nil, nil, fmt.Errorf("one of -state-file, -coordinator or -p2p-config is required")
 	}

@@ -291,6 +291,15 @@ func (c *ChatSync) exchange(enc *json.Encoder, dec *json.Decoder, peerView chat.
 	return err
 }
 
+// exchangeWith runs steps 2 and 3 over a stream authenticated some other
+// way (Bluetooth), with the device holding peerCert, already verified.
+func (c *ChatSync) exchangeWith(enc *json.Encoder, dec *json.Decoder, peerCert cert.Certificate, initiator bool) error {
+	if c.cfg.Revoked != nil && c.cfg.Revoked(peerCert.PublicKey) {
+		return fmt.Errorf("device %q is revoked", peerCert.Name)
+	}
+	return c.exchange(enc, dec, chat.ViewerFor(c.cfg.Policy, peerCert.Roles), initiator, peerCert.Name)
+}
+
 func step(enc *json.Encoder, dec *json.Decoder, writeFirst bool, out, in any) error {
 	if writeFirst {
 		if err := enc.Encode(out); err != nil {

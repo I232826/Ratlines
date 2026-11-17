@@ -287,11 +287,31 @@ def pretty_dur(go):
     return str(go)
 
 
+def ago_seconds(iso):
+    """Seconds since an RFC 3339 time (a large number if unparseable)."""
+    try:
+        return time.time() - _parse_time(iso)
+    except (AttributeError, TypeError, ValueError):
+        return 1e12
+
+
+def _parse_time(iso):
+    """An RFC 3339 time from Go (nanoseconds, Z or an offset) as a Unix time."""
+    import datetime
+    import re
+    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)?$", iso.strip())
+    if not m:
+        raise ValueError(iso)
+    frac = (m.group(2) or "")[:7]  # at most microseconds
+    tz = m.group(3) or "Z"
+    return datetime.datetime.fromisoformat(m.group(1) + frac + ("+00:00" if tz == "Z" else tz)).timestamp()
+
+
 def ago(iso):
-    if not iso:
+    if not iso or iso.startswith("0001-"):
         return "never"
     try:
-        t = time.mktime(time.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+        t = _parse_time(iso)
     except ValueError:
         return iso
     s = max(0, time.time() - t)
@@ -474,6 +494,24 @@ class OverviewPage(Page):
             lst.append(row)
         if peers:
             self.body.append(lst)
+
+        bt = st.get("bluetooth")
+        if bt:
+            near = bt.get("peers") or []
+            fresh = [p for p in near if p.get("last_sync") and ago_seconds(p["last_sync"]) < 120]
+            self.body.append(label(f"Bluetooth · {bt.get('addr', '?')}", ("section",)))
+            self.body.append(label("When the network is down, this device keeps swapping network state, revocations and chat "
+                                   "with devices in Bluetooth range. Devices reachable over the mesh don't need it.",
+                                   ("dim",), wrap=True))
+            if near:
+                bl = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+                bl.add_css_class("boxed-list")
+                for p in sorted(near, key=lambda p: (p not in fresh, p.get("name") or "")):
+                    row = Adw.ActionRow(title=GLib.markup_escape_text(p.get("name") or "?"), subtitle=GLib.markup_escape_text(p.get("addr") or ""))
+                    row.add_prefix(dot("on" if p in fresh else "idle"))
+                    row.add_suffix(label("synced " + ago(p["last_sync"]) if p.get("last_sync") else "not needed yet", ("dim",)))
+                    bl.append(row)
+                self.body.append(bl)
 
 
 class DevicesPage(Page):

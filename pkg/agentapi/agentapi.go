@@ -95,6 +95,22 @@ type Server struct {
 	Safety     Safety       // nil: not available
 	Admin      http.Handler // nil: no admin API (decentralized mode)
 	AfterPanic func()       // wipe keys, remove the interface, exit
+	// Bluetooth reports Bluetooth gossip (nil: off).
+	Bluetooth func() *Bluetooth
+}
+
+// Bluetooth is this device's Bluetooth gossip: its address and the
+// devices known to have Bluetooth, with when each was last synced with.
+type Bluetooth struct {
+	Addr  string          `json:"addr"`
+	Peers []BluetoothPeer `json:"peers"`
+}
+
+// BluetoothPeer is one device reachable, perhaps, over Bluetooth.
+type BluetoothPeer struct {
+	Name     string    `json:"name"`
+	Addr     string    `json:"addr"`
+	LastSync time.Time `json:"last_sync,omitempty"`
 }
 
 // Handler routes the API.
@@ -102,12 +118,17 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		st := s.Node.Status()
+		var bt *Bluetooth
+		if s.Bluetooth != nil {
+			bt = s.Bluetooth()
+		}
 		writeJSON(w, http.StatusOK, struct {
 			node.Status
-			Mode     string `json:"mode"`
-			HasChat  bool   `json:"has_chat"`
-			HasAdmin bool   `json:"has_admin"`
-		}{st, s.Mode, s.Chat != nil, s.Admin != nil})
+			Mode      string     `json:"mode"`
+			HasChat   bool       `json:"has_chat"`
+			HasAdmin  bool       `json:"has_admin"`
+			Bluetooth *Bluetooth `json:"bluetooth,omitempty"`
+		}{st, s.Mode, s.Chat != nil, s.Admin != nil, bt})
 	})
 	mux.HandleFunc("GET /devices", func(w http.ResponseWriter, r *http.Request) {
 		n := s.Node.Network()
@@ -116,6 +137,17 @@ func (s *Server) Handler() http.Handler {
 		for _, d := range n.Devices {
 			out = append(out, Device{Name: d.Name, MeshIP: d.MeshIP, Roles: d.Roles, PublicKey: d.PublicKey, Endpoint: d.Endpoint,
 				Self: d.Name == self, Revoked: n.IsRevoked(d.PublicKey), Quarantined: n.IsQuarantined(d.PublicKey)})
+		}
+		// A quarantined device that has gone quiet drops out of the
+		// device list; it's still quarantined, so still show it.
+		for _, q := range n.Quarantined {
+			listed := false
+			for _, d := range out {
+				listed = listed || d.PublicKey == q.PublicKey
+			}
+			if !listed && q.Name != "" {
+				out = append(out, Device{Name: q.Name, PublicKey: q.PublicKey, Quarantined: true})
+			}
 		}
 		writeJSON(w, http.StatusOK, out)
 	})

@@ -137,6 +137,41 @@ layer is not a structural fork of the project — it's a spectrum:
 Net effect: losing any node — including an "always-on" one — degrades
 sync speed, not correctness. The network keeps functioning.
 
+### Bluetooth gossip (built, decentralized mode)
+
+`pkg/bluetooth` + `pkg/p2p/bluetooth.go`. For when IP is down: network
+state, not traffic.
+
+- **Addressing, not discovery.** Each record carries the device's
+  Bluetooth address, so devices learn each other's addresses while the
+  mesh works. A device dials the peers it can't reach over libp2p, one at
+  a time, with exponential backoff (up to 10 min). To avoid both ends
+  dialing at once, the device with the lower peer ID dials; the other
+  steps in only after three quiet intervals.
+- **Channel.** Bluetooth LE L2CAP, a connection-oriented channel on PSM
+  `0xAB`. The listener advertises as connectable through the kernel's
+  management interface (alongside bluetoothd). On top runs libp2p Noise
+  with the libp2p host keys, then a signed hello binding the device
+  certificate to both peer IDs. LE rather than classic RFCOMM because a
+  classic link between devices supporting Secure Simple Pairing is always
+  authenticated, which means pairing.
+- **Sync.** Digests of held records (name → timestamp), then the records
+  the other side lacks or has older versions of, then a chat round.
+  Records are kept as signed, so they can be passed on: over later
+  Bluetooth syncs (chains), and onto pubsub by a node that also has IP
+  (bridging).
+- **Merging.** A record only ever replaces an older one, which is what
+  makes late, relayed copies harmless. A held record dated over 10 min
+  in the future doesn't block corrections. A relayed record counts for
+  the dead-man's switch as of its own timestamp, not as of when it
+  arrived. Rejoining IP needs nothing special: libp2p reconnects and
+  Bluetooth dialing stops for reachable peers.
+- **The bluetoothd caveat.** Desktop bluetoothd tears down an unpaired
+  LE link when one of its own GATT plugins needs an encrypted read from
+  the other device (seen: BlueZ's MIDI plugin reading PipeWire's MIDI
+  service). Such devices need to be paired once. The agent detects the
+  failure and says which.
+
 ### WireGuard NAT traversal (built, coordinator mode)
 
 libp2p's AutoNAT/DCUtR/relay cover libp2p's own connections (gossip),
@@ -432,7 +467,3 @@ must never be uploaded to a web server.
 - Concrete storage-layer integration (MinIO vs. Tahoe-LAFS decision).
 - Detailed mobile app UX.
 - Key rotation policy specifics.
-- Bluetooth gossip transport: devices with Bluetooth gossip network state
-  over BLE when IP connectivity is gone, with handling for partial
-  partitions (some nodes reachable only over BLE) and reconnect/merge
-  when a BLE-only node rejoins the IP mesh.

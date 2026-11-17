@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"ratlines/pkg/bluetooth"
 	"ratlines/pkg/cert"
 	"ratlines/pkg/chat"
 	"ratlines/pkg/coord"
@@ -84,7 +85,7 @@ func loadP2PConfig(path string) (p2pConfig, error) {
 func startP2P(
 	ctx context.Context,
 	cfg p2pConfig,
-	deviceName, stateDir, iface, advertise string,
+	deviceName, stateDir, iface, advertise, btSpec string,
 	id *identity.Identity,
 	logger *slog.Logger,
 ) (coord.Source, func() error, error) {
@@ -188,9 +189,20 @@ func startP2P(
 	}, logger)
 	go gossip.RunWatchdog(ctx, 0)
 	logger.Info("chat ready", "ops", store.Len())
+
+	// Bluetooth: keep gossiping with devices in range when IP is gone.
+	var bt *p2p.BTSync
+	if radio, err := bluetooth.Open(btSpec); err != nil {
+		logger.Warn("bluetooth gossip off", "err", err)
+	} else if radio != nil {
+		if bt, err = p2p.StartBluetooth(ctx, host, gossip, chatSync, radio, 0, logger); err != nil {
+			logger.Warn("bluetooth gossip off", "err", err)
+		}
+	}
 	// The agent API (built once the node exists) serves these.
 	p2pRT = &p2pRuntime{
 		gossip: gossip,
+		bt:     bt,
 		chat:   p2pChat{store: store, sync: chatSync, self: chat.ViewerFor(cfg.Policy, deviceCert.Roles), revoked: gossip.IsCutOff},
 	}
 
@@ -207,6 +219,7 @@ func startP2P(
 // p2pRuntime is what decentralized mode hands to the agent API.
 type p2pRuntime struct {
 	gossip *p2p.Gossip
+	bt     *p2p.BTSync
 	chat   p2pChat
 }
 

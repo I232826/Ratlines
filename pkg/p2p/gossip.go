@@ -68,6 +68,9 @@ type Record struct {
 	// Relay marks an always-on node (a DHT server) that forwards
 	// WireGuard packets between members that can't connect directly.
 	Relay bool `json:"relay,omitempty"`
+	// BTAddr is the device's Bluetooth address, learned over the mesh so
+	// that nearby devices can reach it over Bluetooth when IP fails.
+	BTAddr string `json:"bt_addr,omitempty"`
 }
 
 // Device converts a record into coordination state.
@@ -111,6 +114,9 @@ type Gossip struct {
 
 	mu      sync.RWMutex
 	records map[string]Record // by device name
+	// signed holds each record as it was signed, so it can be passed on
+	// (over Bluetooth, or from Bluetooth onto pubsub) with its signature.
+	signed map[string][]byte
 	// heard is when we last received a valid record from each device,
 	// by our own clock (record timestamps are the sender's claim).
 	heard map[string]time.Time
@@ -180,6 +186,7 @@ func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, g
 		hostID:         n.ID(),
 		node:           n,
 		records:        make(map[string]Record),
+		signed:         make(map[string][]byte),
 		revoked:        revocation.NewStore(),
 		heard:          make(map[string]time.Time),
 		certRoles:      make(map[string][]string),
@@ -211,87 +218,180 @@ func (g *Gossip) readLoop(ctx context.Context) {
 			continue
 		}
 
-		var sr cert.SignedRecord
-		if err := json.Unmarshal(msg.Data, &sr); err != nil {
-			g.logger.Warn("ignoring malformed signed record", "from", msg.ReceivedFrom.String(), "err", err)
-			continue
-		}
-
-		if err := sr.VerifyRecord(g.anchors); err != nil {
-			g.logger.Warn("ignoring record with invalid certificate/signature",
-				"from", msg.ReceivedFrom.String(), "err", err)
-			continue
-		}
-
-		var rec Record
-		if err := json.Unmarshal(sr.Record, &rec); err != nil {
-			g.logger.Warn("ignoring malformed inner record", "from", msg.ReceivedFrom.String(), "err", err)
-			continue
-		}
-		if err := rec.Device().Validate(); err != nil {
-			g.logger.Warn("ignoring invalid device record", "from", msg.ReceivedFrom.String(), "err", err)
-			continue
-		}
-
-		// The cert binds a name and WireGuard key — reject records that
-		// don't match, even if the signatures are valid.
-		if rec.Name != sr.Cert.Name {
-			g.logger.Warn("record name does not match certificate",
-				"record", rec.Name, "cert", sr.Cert.Name)
-			continue
-		}
-		if rec.PublicKey != sr.Cert.PublicKey {
-			g.logger.Warn("record key does not match certificate",
-				"record", rec.PublicKey, "cert", sr.Cert.PublicKey)
-			continue
-		}
-
-		if rec.Name == g.self.Name {
-			g.logger.Warn("ignoring record claiming our own device name",
-				"name", rec.Name, "from", msg.ReceivedFrom.String())
-			continue
-		}
-
-		g.mu.Lock()
-		g.records[rec.Name] = rec
-		now := time.Now()
-		if !g.lastHeardAny.IsZero() && now.Sub(g.lastHeardAny) > 2*g.interval {
-			g.observingSince = now // we were cut off from gossip; start over
-		}
-		g.lastHeardAny = now
-		g.heard[rec.Name] = now
-		g.certRoles[rec.Name] = sr.Cert.Roles
-
-		// If this peer's cert grants revoke capability, trust its signing
-		// key for tombstone verification.
-		peerGrants := g.policy.Resolve(sr.Cert.Roles)
-		if peerGrants.Has(roles.CapRevoke) || peerGrants.Has(roles.CapAdmin) {
-			g.addRevoker(sr.Cert.SigningKey)
-		}
-
-		learned := false
-		for _, ts := range rec.Tombstones {
-			if err := ts.Verify(g.anchors, g.revokers); err != nil {
-				g.logger.Warn("ignoring unverified tombstone", "key", ts.RevokedKey, "err", err)
-				continue
-			}
-			if g.revoked.Add(ts) {
-				learned = true
-				g.logger.Warn("learned of a cut-off device", "key", ts.RevokedKey, "kind", kindName(ts.Kind), "reason", ts.Reason)
-			}
-		}
-		g.mu.Unlock()
-
-		// Fast path: pass a new revocation/quarantine on right away
-		// rather than at our next scheduled announcement.
-		if learned {
-			g.publishSoon()
-		}
-
-		// The record is verified; remember where this device can be
-		// dialed so we can reach it without going through anyone else.
-		g.node.Remember(rec.P2PAddrs)
+		g.ingest(msg.Data, msg.ReceivedFrom.String(), false)
 	}
+}
+
+// ingest verifies a signed record and takes it in if it's newer than
+// what we hold. from names where it came from, for logs. relayed means
+// it was passed on store-and-forward (over Bluetooth) rather than heard
+// live, so its age is the record's own timestamp, not "now". It reports
+// whether the record was new to us.
+func (g *Gossip) ingest(data []byte, from string, relayed bool) bool {
+	var sr cert.SignedRecord
+	if err := json.Unmarshal(data, &sr); err != nil {
+		g.logger.Warn("ignoring malformed signed record", "from", from, "err", err)
+		return false
+	}
+	if err := sr.VerifyRecord(g.anchors); err != nil {
+		g.logger.Warn("ignoring record with invalid certificate/signature", "from", from, "err", err)
+		return false
+	}
+	var rec Record
+	if err := json.Unmarshal(sr.Record, &rec); err != nil {
+		g.logger.Warn("ignoring malformed inner record", "from", from, "err", err)
+		return false
+	}
+	if err := rec.Device().Validate(); err != nil {
+		g.logger.Warn("ignoring invalid device record", "from", from, "err", err)
+		return false
+	}
+	// The cert binds a name and WireGuard key — reject records that
+	// don't match, even if the signatures are valid.
+	if rec.Name != sr.Cert.Name {
+		g.logger.Warn("record name does not match certificate", "record", rec.Name, "cert", sr.Cert.Name)
+		return false
+	}
+	if rec.PublicKey != sr.Cert.PublicKey {
+		g.logger.Warn("record key does not match certificate", "record", rec.PublicKey, "cert", sr.Cert.PublicKey)
+		return false
+	}
+	if rec.Name == g.self.Name {
+		if !relayed {
+			g.logger.Warn("ignoring record claiming our own device name", "name", rec.Name, "from", from)
+		}
+		return false
+	}
+
+	now := time.Now()
+	g.mu.Lock()
+	// Only ever move forward: a record passed on late (or replayed) must
+	// not replace a newer one. A held record dated in the future (a
+	// device whose clock was wrong) doesn't block corrections.
+	if old, ok := g.records[rec.Name]; ok && !rec.AnnouncedAt.After(old.AnnouncedAt) && !old.AnnouncedAt.After(now.Add(maxClockSkew)) {
+		g.mu.Unlock()
+		return false
+	}
+	g.records[rec.Name] = rec
+	g.signed[rec.Name] = append([]byte(nil), data...)
+	if !g.lastHeardAny.IsZero() && now.Sub(g.lastHeardAny) > 2*g.interval {
+		g.observingSince = now // we were cut off from gossip; start over
+	}
+	g.lastHeardAny = now
+	heard := now
+	if relayed && rec.AnnouncedAt.Before(now) {
+		// Passed on by others: the device was alive when it signed this,
+		// not necessarily now.
+		heard = rec.AnnouncedAt
+	}
+	if heard.After(g.heard[rec.Name]) {
+		g.heard[rec.Name] = heard
+	}
+	g.certRoles[rec.Name] = sr.Cert.Roles
+
+	// If this peer's cert grants revoke capability, trust its signing
+	// key for tombstone verification.
+	peerGrants := g.policy.Resolve(sr.Cert.Roles)
+	if peerGrants.Has(roles.CapRevoke) || peerGrants.Has(roles.CapAdmin) {
+		g.addRevoker(sr.Cert.SigningKey)
+	}
+
+	learned := false
+	for _, ts := range rec.Tombstones {
+		if err := ts.Verify(g.anchors, g.revokers); err != nil {
+			g.logger.Warn("ignoring unverified tombstone", "key", ts.RevokedKey, "err", err)
+			continue
+		}
+		if g.revoked.Add(ts) {
+			learned = true
+			g.logger.Warn("learned of a cut-off device", "key", ts.RevokedKey, "kind", kindName(ts.Kind), "reason", ts.Reason)
+		}
+	}
+	g.mu.Unlock()
+
+	// Fast path: pass a new revocation/quarantine on right away rather
+	// than at our next scheduled announcement.
+	if learned {
+		g.publishSoon()
+	}
+	// The record is verified; remember where this device can be dialed
+	// so we can reach it without going through anyone else.
+	g.node.Remember(rec.P2PAddrs)
+	return true
+}
+
+// maxClockSkew is how far in the future a record's timestamp may be
+// before it stops counting as "newer" than corrections.
+const maxClockSkew = 10 * time.Minute
+
+// Digest maps each device we hold a signed record for to that record's
+// timestamp (Unix ms): what we have, for a peer to compare against.
+func (g *Gossip) Digest() map[string]int64 {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	out := make(map[string]int64, len(g.signed))
+	for name := range g.signed {
+		out[name] = g.records[name].AnnouncedAt.UnixMilli()
+	}
+	return out
+}
+
+// NewerThan returns the signed records we hold that are newer than (or
+// missing from) a peer's digest.
+func (g *Gossip) NewerThan(theirs map[string]int64) [][]byte {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	var out [][]byte
+	for name, raw := range g.signed {
+		if at, ok := theirs[name]; !ok || g.records[name].AnnouncedAt.UnixMilli() > at {
+			out = append(out, raw)
+		}
+	}
+	return out
+}
+
+// Forward puts a record that arrived off-pubsub (over Bluetooth) onto
+// pubsub, so the rest of the network hears from a device that only this
+// node can currently reach.
+func (g *Gossip) Forward(ctx context.Context, raw []byte) error {
+	return g.topic.Publish(ctx, raw)
+}
+
+// SetBTAddr sets the Bluetooth address this device advertises.
+func (g *Gossip) SetBTAddr(addr string) {
+	g.mu.Lock()
+	g.self.BTAddr = addr
+	g.mu.Unlock()
+	g.publishSoon()
+}
+
+// BTPeers lists the devices with a Bluetooth address, other than this
+// one and those cut off: name, address and libp2p peer ID.
+func (g *Gossip) BTPeers() []BTPeer {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	var out []BTPeer
+	for name, rec := range g.records {
+		if name == g.self.Name || rec.BTAddr == "" || g.revoked.IsRevoked(rec.PublicKey) {
+			continue
+		}
+		if _, q := g.revoked.Quarantined(rec.PublicKey); q {
+			continue
+		}
+		id, ok := peerIDOf(rec)
+		if !ok {
+			continue
+		}
+		out = append(out, BTPeer{Name: name, Addr: rec.BTAddr, ID: id})
+	}
+	return out
+}
+
+// BTPeer is a device reachable, perhaps, over Bluetooth.
+type BTPeer struct {
+	Name string
+	Addr string
+	ID   peer.ID
 }
 
 // announceLoop republishes this device's record, starting fast and
@@ -352,6 +452,9 @@ func (g *Gossip) Publish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	g.mu.Lock()
+	g.signed[rec.Name] = body
+	g.mu.Unlock()
 	return g.topic.Publish(ctx, body)
 }
 
