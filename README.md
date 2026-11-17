@@ -42,6 +42,9 @@ not built.
 | `pkg/bluetooth` | Bluetooth LE transport (Linux kernel sockets) and simulated radios for tests |
 | `pkg/backup` | Identity backup and recovery: passphrase-encrypted, or k-of-n shares |
 | `pkg/agentapi` | The agent's local control API (unix socket) used by the app and CLI |
+| `pkg/mobile`, `cmd/ratlines-android` | The agent as a library, and its JNI build for Android |
+| `android/` | The Android app (Kotlin, Compose) |
+| `pkg/agent` | What the agent runs (source selection, decentralized mode, API backends), shared by the CLI and Android |
 | `desktop/` | The Linux desktop app (GTK 4 / libadwaita) |
 | `pkg/store`, `pkg/revocation` | Placeholders — CRDT store and tombstone gossip |
 
@@ -379,6 +382,43 @@ first start too — **back it up**: without it no file can be decrypted.
 Listen on the mesh (or add `tls_cert`/`tls_key`) so passwords don't
 cross a network in the clear.
 
+## The Android app
+
+`android/` is Ratlines for Android 10+ (Kotlin, Compose, the Burrowfolk
+look). The agent itself runs inside the app: the Go engine
+(`pkg/mobile`, built as `libratlines.so` from `cmd/ratlines-android`)
+does what `ratlines-agent` does, with WireGuard (wireguard-go) on the
+TUN device Android's VPN service hands it. The app has four tabs:
+
+- **Mesh:** connect or disconnect, this phone's address, and its peers.
+- **Devices:** the network's devices, with quarantine, restore and
+  revoke for admins.
+- **Chat:** the network's rooms.
+- **Settings:** coordinator or decentralized config, the engine's log,
+  and Panic.
+
+```
+android/build-core.sh                 # Go engine → app/src/main/jniLibs (needs the Android NDK)
+cd android && ./gradlew assembleDebug
+```
+
+- **Joining:** sign in at the network's enrollment server
+  (GitHub/Google/Microsoft), or show an owner the phone's two keys and
+  paste the certificate they sign.
+- **Routing:** only the mesh network goes through the VPN; the phone's
+  other traffic doesn't.
+- **Directionality:** Android apps can't use iptables. Instead the
+  engine filters packets inside its TUN device: other devices may start
+  connections only if their roles allow it, and replies to the phone's
+  own connections are let through.
+- **Bluetooth gossip** isn't on Android yet: apps can't open kernel
+  Bluetooth sockets, so it needs a bridge to Android's Bluetooth API.
+
+`testnet/dev-desktop.sh up` also publishes its coordinator on
+`127.0.0.1:8094`. With `adb reverse tcp:8094 tcp:8094`, a phone on USB
+joins the dev network and reaches its peers through the coordinator's
+relay.
+
 ## The desktop app
 
 `desktop/ratlines-app` is the Ratlines app for Linux: your mesh and its
@@ -472,6 +512,8 @@ automatically: see the dead-man's switch in ROLES.md.
   dir). Pass `-port` for a fixed one, e.g. for a port forward.
 - **Bluetooth needs pairing between desktops** (see "When IP fails").
   It isn't wired into coordinator mode, and not on Android yet.
+- **Android:** no automatic reconnect after reboot (always-on VPN) yet,
+  and no Bluetooth.
 - **Revocation has no priority path** — tombstones are signed and
   verified, but propagation is at normal gossip speed rather than
   fast-pathed through always-on nodes.

@@ -68,7 +68,8 @@ $(for n in $NODES; do echo "  {\"name\": \"$n\", \"public_key\": \"${KEY[$n]}\",
 JSON
 
 echo "=== coordinator, MariaDB"
-docker run -d --name "$P-coord" --network "$NET" -v "$DEV:/work" "$IMAGE" \
+# Also on 127.0.0.1:8094, for the Android app over USB (adb reverse tcp:8094 tcp:8094).
+docker run -d --name "$P-coord" --network "$NET" -p 127.0.0.1:8094:8080 -v "$DEV:/work" "$IMAGE" \
   ratlines-coord -addr :8080 -state /work/network.json -token dev-admin-token -trust-anchors "$OWNER" >/dev/null || exit 1
 docker run -d --name "$P-db" --network "$NET" -e MARIADB_ROOT_PASSWORD=rootpass -e MARIADB_DATABASE=ratlines \
   -e MARIADB_USER=ratlines -e MARIADB_PASSWORD=dbpass mariadb:11.4 >/dev/null || exit 1
@@ -122,5 +123,7 @@ cat <<EOF
 Dev network is up.
   Run the app:   RATLINES_SOCKET=$DEV/run/agent.sock desktop/ratlines-app
   Cloud:         http://127.0.0.1:8444   rafe / ratlines-dev-password
+  Android app:   adb reverse tcp:8094 tcp:8094, coordinator http://127.0.0.1:8094
+                 (admin token dev-admin-token; owner key in $DEV/owner)
   Stop:          testnet/dev-desktop.sh down
 EOF

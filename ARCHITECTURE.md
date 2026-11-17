@@ -78,9 +78,26 @@ The certificate is checked at two levels in the gossip layer:
   device's Ed25519 key (bound in the cert), proving the publisher is
   the cert holder — not someone replaying another device's cert.
 
-Android devices store their private key in hardware-backed storage
-(Android Keystore / StrongBox) so a stolen or rooted phone doesn't
-trivially yield the raw key file.
+The design calls for Android devices to keep their private key in
+hardware-backed storage (Android Keystore / StrongBox), so a stolen or
+rooted phone doesn't trivially yield the raw key file. *Not done yet:*
+the app keeps its keys in its private files directory (sandboxed, but
+not hardware-backed). WireGuard needs the raw key, so this means
+encrypting the key file with a Keystore key.
+
+### Android (built)
+
+The app runs the agent in-process (`pkg/mobile`). Connecting has two
+steps, because `VpnService` needs the address before it creates the TUN:
+
+1. **prepare:** join the network and learn this device's mesh address.
+2. **start:** run wireguard-go on the TUN descriptor (`mesh.TUNDevice`).
+   It's configured in-process over WireGuard's own configuration
+   protocol, and `mesh.TUNFilter` enforces role directionality inside
+   the TUN, where Linux devices use iptables.
+
+The UI talks to the same agent API as the desktop app, through a single
+JSON-in, JSON-out JNI call.
 
 ### Identity backup and recovery (built)
 

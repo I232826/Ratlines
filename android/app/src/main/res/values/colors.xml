@@ -1,0 +1,6 @@
+<resources>
+    <!-- Burrowfolk "Cream · daylight"; values-night has "Ink · basement". -->
+    <color name="bf_bg">#FFF2ECDF</color>
+    <color name="bf_text">#FF141414</color>
+    <color name="bf_red">#FFC8321F</color>
+</resources>

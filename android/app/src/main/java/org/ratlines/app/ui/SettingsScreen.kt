@@ -1,0 +1,91 @@
+package org.ratlines.app.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import org.ratlines.app.RatVM
+import org.ratlines.app.RatlinesVpn
+
+@Composable
+fun SettingsScreen(vm: RatVM) {
+    val id by vm.identity.collectAsState()
+    val vpn by vm.vpn.collectAsState()
+    var coord by remember(id.coordinator) { mutableStateOf(id.coordinator) }
+    var p2p by remember { mutableStateOf("") }
+    var logs by remember { mutableStateOf<String?>(null) }
+    var panic by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val p = LocalPalette.current
+
+    Column(
+        Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("Settings", style = MaterialTheme.typography.headlineMedium)
+        BfCard {
+            Text("This phone", style = MaterialTheme.typography.titleLarge)
+            Fact("Name", id.certName ?: "—")
+            Fact("Roles", id.certRoles.joinToString(", ").ifEmpty { "—" })
+            if (id.certExpires > 0) Fact("Valid until", java.text.DateFormat.getDateInstance().format(java.util.Date(id.certExpires * 1000)))
+            Eyebrow("WireGuard key")
+            SelectionContainer { Text(id.wgKey, fontFamily = Fonts.Mono, fontSize = 12.sp) }
+        }
+        BfCard {
+            Text("Network", style = MaterialTheme.typography.titleLarge)
+            Dim("Changes apply on the next connect.")
+            Field(coord, { coord = it }, "Coordinator address")
+            Secondary("Use this coordinator", { vm.saveJoin(coord, null) })
+            Field(p2p, { p2p = it }, "…or a decentralized config (JSON)", singleLine = false, minLines = 3, mono = true)
+            Secondary("Use decentralized mode", { vm.saveJoin("", p2p) }, enabled = p2p.isNotBlank())
+            Dim(if (id.decentralized) "Now: decentralized" else "Now: ${id.coordinator.ifEmpty { "nothing set" }}")
+        }
+        BfCard {
+            Text("Log", style = MaterialTheme.typography.titleLarge)
+            if (logs == null) Secondary("Show the engine's log", { scope.launch { logs = vm.logs() } })
+            else {
+                SelectionContainer { Text(logs!!.takeLast(6000), fontFamily = Fonts.Mono, fontSize = 10.sp, color = p.muted) }
+                Secondary("Refresh", { scope.launch { logs = vm.logs() } })
+            }
+        }
+        BfCard {
+            Text("Lost control of this phone?", style = MaterialTheme.typography.titleLarge)
+            Dim("Panic revokes this phone across the whole network and destroys its keys, certificate and chat. It can't be undone: the phone has to be enrolled again.")
+            Secondary("Panic: revoke this phone…", { panic = true }, danger = true, enabled = vpn is RatlinesVpn.State.On)
+            if (vpn !is RatlinesVpn.State.On) Dim("Connect first, so the revocation reaches the network.")
+        }
+    }
+    if (panic) {
+        var typed by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { panic = false },
+            title = { Text("Revoke this phone everywhere?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Type this phone's name (${id.certName}) to confirm.")
+                    Field(typed, { typed = it }, "Name")
+                }
+            },
+            confirmButton = { Secondary("Panic", { panic = false; vm.panic() }, danger = true, enabled = typed.trim() == id.certName) },
+            dismissButton = { Secondary("Cancel", { panic = false }) },
+        )
+    }
+}

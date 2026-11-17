@@ -1,0 +1,255 @@
+package org.ratlines.app
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** This device: keys, certificate, and how it joins. */
+data class Identity(
+    val wgKey: String = "",
+    val signingKey: String = "",
+    val certName: String? = null,
+    val certRoles: List<String> = emptyList(),
+    val certExpires: Long = 0,
+    val coordinator: String = "",
+    val decentralized: Boolean = false,
+)
+
+data class Peer(val name: String, val meshIp: String, val endpoint: String, val online: Boolean, val relayed: Boolean, val rx: Long, val tx: Long, val lastHandshake: String?)
+data class Status(val name: String, val meshIp: String, val roles: List<String>, val mode: String, val lastSync: String?, val lastError: String?, val cutOff: String?, val peers: List<Peer>, val hasChat: Boolean, val hasAdmin: Boolean)
+data class Device(val name: String, val meshIp: String, val roles: List<String>, val self: Boolean, val revoked: Boolean, val quarantined: Boolean)
+data class Room(val name: String, val description: String, val count: Int, val encrypted: Boolean)
+data class Message(val id: String, val author: String, val body: String, val sentAt: String, val unreadable: Boolean)
+
+/** A sign-in in progress: what to show the user. */
+data class Enrolling(val server: String, val name: String, val url: String, val code: String)
+
+class RatVM(app: Application) : AndroidViewModel(app) {
+    private val _identity = MutableStateFlow(Identity())
+    val identity: StateFlow<Identity> = _identity.asStateFlow()
+    private val _status = MutableStateFlow<Status?>(null)
+    val status: StateFlow<Status?> = _status.asStateFlow()
+    private val _devices = MutableStateFlow<List<Device>>(emptyList())
+    val devices: StateFlow<List<Device>> = _devices.asStateFlow()
+    private val _isAdmin = MutableStateFlow(false)
+    /** Whether this device may administer the network (the admin API answers). */
+    val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
+    private val _rooms = MutableStateFlow<List<Room>>(emptyList())
+    val rooms: StateFlow<List<Room>> = _rooms.asStateFlow()
+    private val _messages = MutableStateFlow<List<Message>>(emptyList())
+    val messages: StateFlow<List<Message>> = _messages.asStateFlow()
+    private val _enrolling = MutableStateFlow<Enrolling?>(null)
+    val enrolling: StateFlow<Enrolling?> = _enrolling.asStateFlow()
+    private val _toast = MutableStateFlow<String?>(null)
+    val toast: StateFlow<String?> = _toast.asStateFlow()
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    val vpn = RatlinesVpn.state
+    var room: String? = null
+        private set
+
+    private var poller: Job? = null
+
+    init {
+        viewModelScope.launch {
+            io { Core.ensure(getApplication()) }
+            reload()
+        }
+        viewModelScope.launch {
+            vpn.collect { st ->
+                poller?.cancel()
+                if (st is RatlinesVpn.State.On) {
+                    poller = viewModelScope.launch {
+                        while (isActive) {
+                            refresh()
+                            delay(3000)
+                        }
+                    }
+                } else {
+                    _status.value = null
+                    if (st is RatlinesVpn.State.Failed) notify(st.message)
+                }
+            }
+        }
+    }
+
+    fun notify(msg: String?) { _toast.value = msg }
+
+    private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
+
+    /** Runs an action off the main thread; errors become a toast. */
+    private fun act(busy: Boolean = true, block: suspend () -> Unit) = viewModelScope.launch {
+        if (busy) _busy.value = true
+        try {
+            block()
+        } catch (e: Exception) {
+            notify(e.message ?: e.toString())
+        } finally {
+            if (busy) _busy.value = false
+        }
+    }
+
+    suspend fun reload() {
+        val keys = io { Core.op("keys") as JSONObject }
+        val cfg = io { Core.op("config.get") as? JSONObject } ?: JSONObject()
+        val cert = keys.optJSONObject("cert")
+        _identity.value = Identity(
+            wgKey = keys.getString("wireguard_key"),
+            signingKey = keys.getString("signing_key"),
+            certName = cert?.optString("name")?.ifEmpty { null },
+            certRoles = cert?.optJSONArray("roles").strings(),
+            certExpires = cert?.optLong("expires_at") ?: 0,
+            coordinator = cfg.optString("coordinator"),
+            decentralized = cfg.has("p2p"),
+        )
+    }
+
+    // --- setup
+
+    fun enrollBegin(server: String, name: String) = act {
+        val s = server.trim().trimEnd('/')
+        val st = io {
+            Core.op("enroll.begin") { put("server", s); put("name", name.trim()) } as JSONObject
+        }
+        _enrolling.value = Enrolling(s, name.trim(), st.getString("login_url"), st.getString("code"))
+        // Waits until someone signs in and approves (or it expires).
+        act(busy = false) {
+            try {
+                io { Core.op("enroll.wait") { put("server", s); put("name", name.trim()) } }
+                reload()
+                notify("Enrolled. Welcome to the network.")
+            } finally {
+                _enrolling.value = null
+            }
+        }
+    }
+
+    fun enrollCancel() = act(busy = false) { io { Core.op("enroll.cancel") } }
+
+    fun importCert(text: String, coordinator: String) = act {
+        val cert = try { JSONObject(text.trim()) } catch (e: Exception) { throw Core.Error("That isn't a certificate (paste the JSON an owner signed)") }
+        io { Core.op("cert.import") { put("cert", cert) } }
+        if (coordinator.isNotBlank()) saveJoin(coordinator, null)
+        reload()
+        notify("Certificate imported")
+    }
+
+    /** Joins via a coordinator, or with a decentralized (p2p) config. */
+    fun saveJoin(coordinator: String, p2pJson: String?) = act {
+        val cfg = io { Core.op("config.get") as? JSONObject } ?: JSONObject()
+        cfg.remove("coordinator"); cfg.remove("p2p")
+        if (!p2pJson.isNullOrBlank()) {
+            cfg.put("p2p", try { JSONObject(p2pJson) } catch (e: Exception) { throw Core.Error("The decentralized config isn't valid JSON") })
+        } else {
+            cfg.put("coordinator", coordinator.trim().trimEnd('/'))
+        }
+        io { Core.op("config.set") { put("config", cfg) } }
+        reload()
+    }
+
+    // --- connection
+
+    fun connect() = RatlinesVpn.start(getApplication())
+    fun disconnect() = RatlinesVpn.stop(getApplication())
+
+    suspend fun refresh() {
+        try {
+            val (code, body) = io { Core.api("GET", "/status") }
+            if (code == 200 && body is JSONObject) _status.value = parseStatus(body)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun loadDevices() = act(busy = false) {
+        _isAdmin.value = (status.value?.hasAdmin == true) && runCatching { io { Core.api("GET", "/admin/policy") }.first == 200 }.getOrDefault(false)
+        val (code, body) = io { Core.api("GET", "/devices") }
+        if (code != 200) throw Core.Error(body.toString())
+        _devices.value = (body as JSONArray).objects().map {
+            Device(it.getString("name"), it.optString("mesh_ip"), it.optJSONArray("roles").strings(), it.optBoolean("self"), it.optBoolean("revoked"), it.optBoolean("quarantined"))
+        }.sortedWith(compareBy({ !it.self }, { it.name }))
+    }
+
+    fun deviceAction(name: String, action: String) = act {
+        val (code, body) = io { Core.api("POST", "/devices/${enc(name)}/$action") }
+        if (code >= 300) throw Core.Error(body.toString())
+        notify(when (action) { "quarantine" -> "$name is quarantined"; "restore" -> "$name is restored"; else -> "$name is revoked" })
+        loadDevices()
+    }
+
+    // --- chat
+
+    fun loadRooms() = act(busy = false) {
+        val (code, body) = io { Core.api("GET", "/rooms") }
+        if (code != 200) throw Core.Error(body.toString())
+        _rooms.value = (body as JSONArray).objects().map {
+            Room(it.getString("name"), it.optString("description"), it.optInt("message_count"), it.optBoolean("encrypted"))
+        }
+    }
+
+    fun openRoom(name: String?) {
+        room = name
+        _messages.value = emptyList()
+        if (name != null) loadMessages()
+    }
+
+    fun loadMessages() = act(busy = false) {
+        val r = room ?: return@act
+        val (code, body) = io { Core.api("GET", "/rooms/${enc(r)}/messages") }
+        if (code != 200) throw Core.Error(body.toString())
+        _messages.value = (body as JSONArray).objects().map {
+            Message(it.optString("id"), it.optString("author"), it.optString("body"), it.optString("sent_at"), it.optBoolean("unreadable"))
+        }
+    }
+
+    fun post(text: String) = act(busy = false) {
+        val r = room ?: return@act
+        val (code, body) = io { Core.api("POST", "/rooms/${enc(r)}/messages", JSONObject().put("body", text)) }
+        if (code >= 300) throw Core.Error(body.toString())
+        loadMessages()
+    }
+
+    // --- settings
+
+    suspend fun logs(): String = io { Core.op("logs") as? String ?: "" }
+
+    fun panic() = act {
+        val (code, body) = io { Core.api("POST", "/panic") }
+        if (code >= 300) throw Core.Error(body.toString())
+        notify("Revoked. This phone's keys are being destroyed.")
+        delay(6000)
+        disconnect()
+        reload()
+    }
+
+    private fun parseStatus(o: JSONObject) = Status(
+        name = o.optString("name"),
+        meshIp = o.optString("mesh_ip"),
+        roles = o.optJSONArray("roles").strings(),
+        mode = o.optString("mode"),
+        lastSync = o.optString("last_sync").ifEmpty { null },
+        lastError = o.optString("last_error").ifEmpty { null },
+        cutOff = o.optString("cut_off").ifEmpty { null },
+        peers = o.optJSONArray("peers").objects().map {
+            Peer(it.optString("name"), it.optString("mesh_ip"), it.optString("endpoint"), it.optBoolean("online"), it.optBoolean("relayed"),
+                it.optLong("rx_bytes"), it.optLong("tx_bytes"), it.optString("last_handshake").ifEmpty { null })
+        },
+        hasChat = o.optBoolean("has_chat"),
+        hasAdmin = o.optBoolean("has_admin"),
+    )
+}
+
+private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }
+fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }

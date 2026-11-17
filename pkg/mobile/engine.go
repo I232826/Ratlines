@@ -1,0 +1,582 @@
+// Package mobile is the Ratlines agent as a library, for the Android app.
+//
+// The app drives it through one function, Engine.Call, taking and
+// returning JSON — a single, small surface for the JNI bridge
+// (cmd/ratlines-android). Connecting is two steps, because Android's
+// VpnService needs the device's mesh address before it creates the
+// TUN device:
+//
+//	prepare  → join the network (coordinator or decentralized) and
+//	           return this device's mesh address and prefix
+//	start    → with the TUN fd from VpnService: run WireGuard and the node
+//
+// Everything else the app shows — status, devices, chat, admin, panic —
+// goes through "api", which runs the same agent API the desktop app
+// talks to over the control socket, in-process.
+package mobile
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"ratlines/pkg/agent"
+	"ratlines/pkg/cert"
+	"ratlines/pkg/coord"
+	"ratlines/pkg/enroll"
+	"ratlines/pkg/identity"
+	"ratlines/pkg/mesh"
+	"ratlines/pkg/node"
+	"ratlines/pkg/relay"
+)
+
+// Config is what the app stores about how this device joins.
+type Config struct {
+	Name        string           `json:"name"`
+	Coordinator string           `json:"coordinator,omitempty"`
+	Token       string           `json:"token,omitempty"`
+	P2P         *agent.P2PConfig `json:"p2p,omitempty"`
+	// NoRelay turns off relaying through the coordinator/libp2p.
+	NoRelay bool `json:"no_relay,omitempty"`
+
+	stateFile string // tests: a static network state file
+}
+
+const configFile = "mobile.json"
+
+// Engine is one device's agent. Safe for concurrent use.
+type Engine struct {
+	dir    string
+	logs   *ring
+	logger *slog.Logger
+
+	mu       sync.Mutex
+	sess     *session
+	enroll   context.CancelFunc
+	pending  map[string]enroll.StartResponse // enrollments started, by server+name
+	lastErr  string
+	panicked bool
+}
+
+type session struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	cfg      Config
+	id       *identity.Identity
+	src      coord.Source
+	closeSrc func() error
+	rt       *agent.P2PRuntime
+	meshIP   string
+	cidr     int
+	started  bool
+	dev      *mesh.TUNDevice
+	node     *node.Node
+	fwd      *relay.Forwarder
+	api      http.Handler
+	done     chan struct{}
+}
+
+// New returns an engine keeping its identity and settings in dir (the
+// app's private files directory).
+func New(dir string) (*Engine, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	logs := newRing(500)
+	e := &Engine{dir: dir, logs: logs, pending: map[string]enroll.StartResponse{}}
+	e.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	return e, nil
+}
+
+// Request is one call from the app.
+type Request struct {
+	Op string `json:"op"`
+
+	FD     int             `json:"fd,omitempty"`
+	Config *Config         `json:"config,omitempty"`
+	Cert   json.RawMessage `json:"cert,omitempty"`
+	Server string          `json:"server,omitempty"`
+	Name   string          `json:"name,omitempty"`
+	Roles  []string        `json:"roles,omitempty"`
+	Method string          `json:"method,omitempty"`
+	Path   string          `json:"path,omitempty"`
+	Body   json.RawMessage `json:"body,omitempty"`
+}
+
+// Response is the answer: Error set, or Result.
+type Response struct {
+	Error  string `json:"error,omitempty"`
+	Result any    `json:"result,omitempty"`
+}
+
+// Call runs one request given as JSON and answers in JSON. Some ops
+// block (prepare, enroll.wait); the app calls them off its UI thread.
+func (e *Engine) Call(req []byte) []byte {
+	var r Request
+	var res any
+	err := json.Unmarshal(req, &r)
+	if err == nil {
+		res, err = e.do(r)
+	}
+	var out Response
+	if err != nil {
+		out.Error = err.Error()
+	} else {
+		out.Result = res
+	}
+	b, _ := json.Marshal(out)
+	return b
+}
+
+func (e *Engine) do(r Request) (any, error) {
+	switch r.Op {
+	case "config.get":
+		return e.config()
+	case "config.set":
+		if r.Config == nil {
+			return nil, errors.New("no config")
+		}
+		return nil, e.saveConfig(*r.Config)
+	case "keys":
+		return e.keys()
+	case "cert.import":
+		return e.importCert(r.Cert)
+	case "enroll.begin":
+		return e.enrollBegin(r.Server, r.Name, r.Roles)
+	case "enroll.wait":
+		return e.enrollWait(r.Server, r.Name)
+	case "enroll.cancel":
+		e.mu.Lock()
+		if e.enroll != nil {
+			e.enroll()
+		}
+		e.mu.Unlock()
+		return nil, nil
+	case "prepare":
+		return e.prepare()
+	case "start":
+		return nil, e.start(r.FD)
+	case "stop":
+		e.Stop()
+		return nil, nil
+	case "state":
+		return e.state(), nil
+	case "api":
+		return e.api(r.Method, r.Path, r.Body)
+	case "logs":
+		return e.logs.String(), nil
+	}
+	return nil, fmt.Errorf("unknown op %q", r.Op)
+}
+
+// --- settings and identity
+
+// cfgOverride replaces the stored config in tests (for unexported fields).
+var cfgOverride *Config
+
+func (e *Engine) config() (Config, error) {
+	if cfgOverride != nil {
+		return *cfgOverride, nil
+	}
+	var c Config
+	raw, err := os.ReadFile(filepath.Join(e.dir, configFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		return c, err
+	}
+	return c, json.Unmarshal(raw, &c)
+}
+
+func (e *Engine) saveConfig(c Config) error {
+	c.Name = strings.TrimSpace(c.Name)
+	c.Coordinator = strings.TrimRight(strings.TrimSpace(c.Coordinator), "/")
+	raw, _ := json.MarshalIndent(c, "", "  ")
+	return os.WriteFile(filepath.Join(e.dir, configFile), raw, 0o600)
+}
+
+// Keys is this device's public identity, and its certificate if any.
+type Keys struct {
+	WireGuardKey string            `json:"wireguard_key"`
+	SigningKey   string            `json:"signing_key"`
+	Cert         *cert.Certificate `json:"cert,omitempty"`
+}
+
+func (e *Engine) keys() (Keys, error) {
+	id, err := identity.LoadOrCreate(e.dir)
+	if err != nil {
+		return Keys{}, err
+	}
+	si, err := cert.LoadOrCreateSigningIdentity(e.dir)
+	if err != nil {
+		return Keys{}, err
+	}
+	k := Keys{WireGuardKey: id.PublicKey.String(), SigningKey: si.PublicKeyHex()}
+	if raw, err := os.ReadFile(filepath.Join(e.dir, "device.cert")); err == nil {
+		var c cert.Certificate
+		if json.Unmarshal(raw, &c) == nil {
+			k.Cert = &c
+		}
+	}
+	return k, nil
+}
+
+// importCert stores a certificate an owner signed for this device, after
+// checking that it certifies this device's own keys.
+func (e *Engine) importCert(raw json.RawMessage) (*cert.Certificate, error) {
+	var c cert.Certificate
+	if err := json.Unmarshal(raw, &c); err != nil || c.Name == "" {
+		return nil, errors.New("that isn't a Ratlines device certificate")
+	}
+	k, err := e.keys()
+	if err != nil {
+		return nil, err
+	}
+	if c.PublicKey != k.WireGuardKey || c.SigningKey != k.SigningKey {
+		return nil, errors.New("this certificate is for another device (its keys don't match this phone's)")
+	}
+	if c.Expired() {
+		return nil, errors.New("this certificate has expired")
+	}
+	out, _ := json.MarshalIndent(c, "", "  ")
+	if err := os.WriteFile(filepath.Join(e.dir, "device.cert"), out, 0o600); err != nil {
+		return nil, err
+	}
+	cfg, _ := e.config()
+	if cfg.Name != c.Name {
+		cfg.Name = c.Name
+		_ = e.saveConfig(cfg)
+	}
+	return &c, nil
+}
+
+// --- enrollment (sign in with GitHub/Google/Microsoft)
+
+func (e *Engine) enrollBegin(server, name string, roles []string) (enroll.StartResponse, error) {
+	if server == "" || strings.TrimSpace(name) == "" {
+		return enroll.StartResponse{}, errors.New("enrolling needs the server's address and a name for this device")
+	}
+	k, err := e.keys()
+	if err != nil {
+		return enroll.StartResponse{}, err
+	}
+	st, err := enroll.Begin(context.Background(), server, enroll.StartRequest{Name: strings.TrimSpace(name), WireGuardKey: k.WireGuardKey, SigningKey: k.SigningKey, Roles: roles})
+	if err != nil {
+		return st, err
+	}
+	// Kept for enroll.wait; the poll token never leaves the engine.
+	e.mu.Lock()
+	e.pending[server+"\x00"+name] = st
+	e.mu.Unlock()
+	st.PollToken = ""
+	return st, nil
+}
+
+func (e *Engine) enrollWait(server, name string) (*cert.Certificate, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	e.mu.Lock()
+	st, ok := e.pending[server+"\x00"+name]
+	if e.enroll != nil {
+		e.enroll()
+	}
+	e.enroll = cancel
+	e.mu.Unlock()
+	defer cancel()
+	if !ok {
+		return nil, errors.New("no enrollment in progress")
+	}
+	res, err := enroll.Wait(ctx, server, st, nil)
+	e.mu.Lock()
+	delete(e.pending, server+"\x00"+name)
+	e.mu.Unlock()
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, errors.New("cancelled")
+		}
+		return nil, err
+	}
+	raw, _ := json.Marshal(res.Cert)
+	c, err := e.importCert(raw)
+	if err != nil {
+		return nil, err
+	}
+	cfg, _ := e.config()
+	if cfg.Coordinator == "" && cfg.P2P == nil {
+		// The enrollment server is the coordinator (ratlines-coord
+		// -enroll-config); a standalone one is configured by hand.
+		cfg.Coordinator = strings.TrimRight(server, "/")
+	}
+	cfg.Name = c.Name
+	return c, e.saveConfig(cfg)
+}
+
+// --- connecting
+
+// Prepared is what VpnService needs to set up the TUN device.
+type Prepared struct {
+	Name   string `json:"name"`
+	Mode   string `json:"mode"`
+	MeshIP string `json:"mesh_ip"`
+	Prefix int    `json:"prefix"`
+	// Route is the mesh network to route into the VPN (only it: the
+	// rest of the phone's traffic, WireGuard's own included, stays out).
+	Route string `json:"route"`
+	MTU   int    `json:"mtu"`
+}
+
+const meshPrefix = 24
+
+func (e *Engine) prepare() (Prepared, error) {
+	e.Stop()
+	cfg, err := e.config()
+	if err != nil {
+		return Prepared{}, err
+	}
+	if cfg.Name == "" {
+		return Prepared{}, errors.New("this device has no name yet: enroll it or import its certificate")
+	}
+	id, err := identity.LoadOrCreate(e.dir)
+	if err != nil {
+		return Prepared{}, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	src, closeSrc, rt, err := agent.BuildSource(ctx, agent.SourceOptions{
+		StatePath: cfg.stateFile, Coordinator: cfg.Coordinator, P2P: cfg.P2P, Name: cfg.Name, Token: cfg.Token,
+		StateDir: e.dir, Iface: "tun", Bluetooth: "off", ID: id,
+	}, e.logger)
+	if err != nil {
+		cancel()
+		return Prepared{}, err
+	}
+	s := &session{ctx: ctx, cancel: cancel, cfg: cfg, id: id, src: src, closeSrc: closeSrc, rt: rt, cidr: meshPrefix, done: make(chan struct{})}
+	cleanup := func() {
+		cancel()
+		if closeSrc != nil {
+			closeSrc()
+		}
+	}
+
+	// In decentralized mode the address is local config; with a
+	// coordinator, ask it (allowing a moment for p2p to settle).
+	fctx, fcancel := context.WithTimeout(ctx, 30*time.Second)
+	defer fcancel()
+	var me coord.Device
+	for {
+		state, err := src.Fetch(fctx)
+		if err == nil {
+			var ok bool
+			if me, ok = state.Device(cfg.Name); ok {
+				if state.IsRevoked(me.PublicKey) {
+					cleanup()
+					return Prepared{}, errors.New("this device has been revoked; it has to be enrolled again")
+				}
+				break
+			}
+			err = fmt.Errorf("the network doesn't know a device called %q (yet)", cfg.Name)
+		}
+		select {
+		case <-fctx.Done():
+			cleanup()
+			return Prepared{}, err
+		case <-time.After(time.Second):
+		}
+	}
+	ip := net.ParseIP(me.MeshIP)
+	if ip == nil || ip.To4() == nil {
+		cleanup()
+		return Prepared{}, fmt.Errorf("bad mesh address %q", me.MeshIP)
+	}
+	s.meshIP = me.MeshIP
+	route := &net.IPNet{IP: ip.To4().Mask(net.CIDRMask(meshPrefix, 32)), Mask: net.CIDRMask(meshPrefix, 32)}
+	e.mu.Lock()
+	e.sess, e.lastErr = s, ""
+	e.mu.Unlock()
+	mode := "coordinator"
+	if rt != nil {
+		mode = "p2p"
+	}
+	e.logger.Info("prepared", "device", cfg.Name, "mode", mode, "mesh_ip", me.MeshIP)
+	return Prepared{Name: cfg.Name, Mode: mode, MeshIP: me.MeshIP, Prefix: meshPrefix, Route: route.String(), MTU: mesh.DefaultMTU}, nil
+}
+
+// start runs WireGuard on the TUN fd VpnService created.
+func (e *Engine) start(fd int) error {
+	dev, err := mesh.NewTUNDeviceFromFD(fd)
+	if err != nil {
+		return err
+	}
+	return e.startWith(dev)
+}
+
+func (e *Engine) startWith(dev *mesh.TUNDevice) error {
+	e.mu.Lock()
+	s := e.sess
+	e.mu.Unlock()
+	if s == nil || s.started {
+		dev.Close()
+		return errors.New("prepare first")
+	}
+	port, err := agent.LoadOrCreateListenPort(e.dir)
+	if err != nil {
+		dev.Close()
+		return err
+	}
+	s.dev = dev
+	s.node = node.New(node.Config{
+		DeviceName: s.cfg.Name, InterfaceName: "tun", ListenPort: port, MeshCIDR: s.cidr,
+		SyncInterval: 15 * time.Second, Filter: dev.Filter(),
+	}, s.id, s.src, dev.Link("tun"), dev.Configurator(), e.logger)
+	if !s.cfg.NoRelay {
+		if tr := agent.RelayTransport(s.ctx, s.src, e.logger); tr != nil {
+			s.fwd = relay.NewForwarder(port, tr, s.node.IsPeer, e.logger)
+			s.node.SetRelay(s.fwd)
+		}
+	}
+	api := agent.NewAPI(s.node, s.src, s.rt)
+	api.AfterPanic = func() { e.afterPanic(api.Mode) }
+	s.api = api.Handler()
+	s.started = true
+	go func() {
+		defer close(s.done)
+		if err := s.node.Run(s.ctx); err != nil && s.ctx.Err() == nil {
+			e.logger.Error("stopped", "err", err)
+			e.mu.Lock()
+			e.lastErr = err.Error()
+			e.mu.Unlock()
+		}
+	}()
+	e.logger.Info("connected", "device", s.cfg.Name, "listen_port", port)
+	return nil
+}
+
+func (e *Engine) afterPanic(mode string) {
+	if mode == "p2p" {
+		time.Sleep(agent.PanicSpreadTime) // let the self-revocation spread
+	}
+	e.logger.Warn("PANIC: revoked; wiping keys")
+	e.Stop()
+	agent.Wipe(e.dir, e.logger)
+	_ = os.Remove(filepath.Join(e.dir, configFile))
+	e.mu.Lock()
+	e.panicked = true
+	e.mu.Unlock()
+}
+
+// Stop disconnects (the app then closes its TUN fd / VpnService).
+func (e *Engine) Stop() {
+	e.mu.Lock()
+	s := e.sess
+	e.sess = nil
+	e.mu.Unlock()
+	if s == nil {
+		return
+	}
+	s.cancel()
+	if s.started {
+		select {
+		case <-s.done:
+		case <-time.After(5 * time.Second):
+		}
+		if s.fwd != nil {
+			s.fwd.Close()
+		}
+		s.node.Close()
+	}
+	if s.closeSrc != nil {
+		s.closeSrc()
+	}
+	e.logger.Info("disconnected")
+}
+
+// State is whether the engine is connected.
+type State struct {
+	Prepared  bool   `json:"prepared"`
+	Running   bool   `json:"running"`
+	LastError string `json:"last_error,omitempty"`
+	Panicked  bool   `json:"panicked,omitempty"`
+}
+
+func (e *Engine) state() State {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := State{LastError: e.lastErr, Panicked: e.panicked}
+	if e.sess != nil {
+		st.Prepared, st.Running = true, e.sess.started
+	}
+	return st
+}
+
+// APIResponse is the agent API's answer.
+type APIResponse struct {
+	Status int             `json:"status"`
+	Body   json.RawMessage `json:"body,omitempty"`
+	Text   string          `json:"text,omitempty"`
+}
+
+func (e *Engine) api(method, path string, body json.RawMessage) (APIResponse, error) {
+	e.mu.Lock()
+	var h http.Handler
+	if e.sess != nil {
+		h = e.sess.api
+	}
+	e.mu.Unlock()
+	if h == nil {
+		return APIResponse{}, errors.New("not connected")
+	}
+	if method == "" {
+		method = http.MethodGet
+	}
+	req := httptest.NewRequest(method, "http://agent"+path, bytes.NewReader(body))
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	out := APIResponse{Status: w.Code}
+	if b := w.Body.Bytes(); json.Valid(b) && len(b) > 0 {
+		out.Body = b
+	} else {
+		out.Text = strings.TrimSpace(string(b))
+	}
+	return out, nil
+}
+
+// --- logs: the last lines, for the app's log screen
+
+type ring struct {
+	mu    sync.Mutex
+	lines []string
+	max   int
+}
+
+func newRing(max int) *ring { return &ring{max: max} }
+
+func (r *ring) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	for _, l := range strings.Split(strings.TrimRight(string(p), "\n"), "\n") {
+		r.lines = append(r.lines, l)
+	}
+	if over := len(r.lines) - r.max; over > 0 {
+		r.lines = r.lines[over:]
+	}
+	r.mu.Unlock()
+	return len(p), nil
+}
+
+func (r *ring) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.Join(r.lines, "\n")
+}

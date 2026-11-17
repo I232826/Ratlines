@@ -1,0 +1,99 @@
+package org.ratlines.app.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.ratlines.app.RatVM
+
+/** First run: get this phone a certificate, by signing in or from an owner. */
+@Composable
+fun SetupScreen(vm: RatVM) {
+    val id by vm.identity.collectAsState()
+    val enrolling by vm.enrolling.collectAsState()
+    val busy by vm.busy.collectAsState()
+    val ctx = LocalContext.current
+    val clip = LocalClipboardManager.current
+    var server by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf(android.os.Build.MODEL.lowercase().replace(' ', '-')) }
+    var cert by rememberSaveable { mutableStateOf("") }
+    var coord by rememberSaveable { mutableStateOf("") }
+
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SwarmMark(40.dp)
+            Column {
+                Text("ratlines", fontFamily = Fonts.Display, fontWeight = FontWeight.Bold, fontSize = 28.sp)
+                Eyebrow("safe not secret")
+            }
+        }
+        Text("Join a network", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
+        Dim("This phone has its own keys already. It needs a certificate from the network's owner: sign in, or get one signed by hand.")
+
+        BfCard {
+            Text("Sign in", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
+            val e = enrolling
+            if (e == null) {
+                Dim("With GitHub, Google or Microsoft, at your network's enrollment server.")
+                Field(server, { server = it }, "Server, e.g. https://coord.example.org")
+                Field(name, { name = it }, "This phone's name")
+                Primary("Sign in", { vm.enrollBegin(server, name) }, enabled = !busy && server.isNotBlank() && name.isNotBlank())
+            } else {
+                Dim("Open the link, sign in, and approve only if the page shows this code:")
+                Text(e.code, fontFamily = Fonts.Mono, fontWeight = FontWeight.Bold, fontSize = 30.sp, letterSpacing = 4.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Primary("Open sign-in page", { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(e.url))) })
+                    Secondary("Cancel", { vm.enrollCancel() })
+                }
+                Dim("Waiting for approval…")
+            }
+        }
+
+        BfCard {
+            Text("With a certificate", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
+            Dim("Give an owner these two keys; they sign a certificate (ratlines-agent -sign-cert) and you paste it below.")
+            Eyebrow("WireGuard key")
+            SelectionContainer { Text(id.wgKey, fontFamily = Fonts.Mono, fontSize = 12.sp) }
+            Eyebrow("Signing key")
+            SelectionContainer { Text(id.signingKey, fontFamily = Fonts.Mono, fontSize = 12.sp) }
+            Secondary("Copy both", {
+                clip.setText(AnnotatedString("-for-key ${id.wgKey} -for-signing-key ${id.signingKey}"))
+                vm.notify("Copied")
+            })
+            Spacer(Modifier.height(4.dp))
+            Field(coord, { coord = it }, "Coordinator address (optional)")
+            Field(cert, { cert = it }, "Certificate (JSON)", singleLine = false, minLines = 4, mono = true)
+            Primary("Use this certificate", { vm.importCert(cert, coord) }, enabled = !busy && cert.isNotBlank())
+        }
+        Dim("For a decentralized network (no coordinator), set its config in Settings after importing the certificate.")
+    }
+}
