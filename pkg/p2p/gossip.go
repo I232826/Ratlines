@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
+	"strconv"
 	"sync"
 	"time"
 
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
 	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
@@ -53,6 +57,15 @@ type Record struct {
 	// nodes remember them and dial them directly, so the network stays
 	// connected when the bootstrap node goes away.
 	P2PAddrs []string `json:"p2p_addrs,omitempty"`
+	// ListenPort is the device's WireGuard port and LocalEndpoints its
+	// LAN addresses. Without -advertise, peers combine the port with the
+	// IP they see this device's libp2p connection come from (its NAT's
+	// public IP) to form the endpoint they dial.
+	ListenPort     int      `json:"listen_port,omitempty"`
+	LocalEndpoints []string `json:"local_endpoints,omitempty"`
+	// Relay marks an always-on node (a DHT server) that forwards
+	// WireGuard packets between members that can't connect directly.
+	Relay bool `json:"relay,omitempty"`
 }
 
 // Device converts a record into coordination state.
@@ -63,6 +76,8 @@ func (r Record) Device() coord.Device {
 		MeshIP:    r.MeshIP,
 		Endpoint:  r.Endpoint,
 		Roles:     r.Roles,
+
+		LocalEndpoints: r.LocalEndpoints,
 	}
 }
 
@@ -107,8 +122,11 @@ type Gossip struct {
 	observingSince time.Time
 	lastHeardAny   time.Time
 	pushNow        chan struct{}
-	revoked        *revocation.Store
-	revokers       []string // signing keys of peers whose certs grant CapRevoke
+
+	relayOnce sync.Once
+	wgRelay   *wgRelay
+	revoked   *revocation.Store
+	revokers  []string // signing keys of peers whose certs grant CapRevoke
 }
 
 // GossipConfig holds the certificate material for a gossip participant.
@@ -346,9 +364,16 @@ func (g *Gossip) SetEndpoint(endpoint string) {
 // endpoint the node wants to advertise and pushes an updated record out
 // immediately, rather than waiting for the next periodic publish.
 func (g *Gossip) Announce(ctx context.Context, a coord.Announcement) error {
+	g.mu.Lock()
 	if a.Endpoint != "" {
-		g.SetEndpoint(a.Endpoint)
+		g.self.Endpoint = a.Endpoint
 	}
+	g.self.ListenPort = a.ListenPort
+	if len(a.LocalEndpoints) > 8 {
+		a.LocalEndpoints = a.LocalEndpoints[:8]
+	}
+	g.self.LocalEndpoints = a.LocalEndpoints
+	g.mu.Unlock()
 	return g.Publish(ctx)
 }
 
@@ -461,9 +486,52 @@ func (g *Gossip) Fetch(_ context.Context) (coord.Network, error) {
 		if rec.Name != g.self.Name && rec.AnnouncedAt.Before(cutoff) {
 			continue
 		}
-		n.Devices = append(n.Devices, rec.Device())
+		d := rec.Device()
+		if d.Endpoint == "" && rec.Name != g.self.Name {
+			d.Endpoint = g.observedEndpoint(rec)
+		}
+		n.Devices = append(n.Devices, d)
 	}
 	return n, nil
+}
+
+// observedEndpoint derives a WireGuard endpoint for a device that didn't
+// advertise one: the IP our libp2p connection to it runs over (for a
+// device behind NAT, its NAT's public IP) plus its WireGuard port.
+// Relayed libp2p connections don't count — that IP is the relay's.
+func (g *Gossip) observedEndpoint(rec Record) string {
+	if rec.ListenPort <= 0 || rec.ListenPort > 65535 {
+		return ""
+	}
+	id, ok := peerIDOf(rec)
+	if !ok {
+		return ""
+	}
+	for _, c := range g.node.Host().Network().ConnsToPeer(id) {
+		if c.Stat().Limited {
+			continue
+		}
+		ip, err := manet.ToIP(c.RemoteMultiaddr())
+		if err != nil || ip.IsLoopback() {
+			continue
+		}
+		return net.JoinHostPort(ip.String(), strconv.Itoa(rec.ListenPort))
+	}
+	return ""
+}
+
+// peerIDOf extracts the libp2p peer ID a (verified) record advertises.
+func peerIDOf(rec Record) (peer.ID, bool) {
+	for _, s := range rec.P2PAddrs {
+		m, err := ma.NewMultiaddr(s)
+		if err != nil {
+			continue
+		}
+		if info, err := peer.AddrInfoFromP2pAddr(m); err == nil {
+			return info.ID, true
+		}
+	}
+	return "", false
 }
 
 // IsRevoked reports whether a WireGuard public key has been revoked by a

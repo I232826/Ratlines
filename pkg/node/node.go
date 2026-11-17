@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sync"
 	"time"
+
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"ratlines/pkg/coord"
 	"ratlines/pkg/identity"
@@ -50,6 +53,28 @@ type Node struct {
 	logger *slog.Logger
 
 	resolver *endpointResolver
+
+	// Relay fallback, optional (see SetRelay).
+	relay      relayer
+	relayState *relayState
+
+	peerMu   sync.RWMutex
+	peerKeys map[wgtypes.Key]bool // peers as of the last applied sync
+}
+
+// IsPeer reports whether k was one of this node's WireGuard peers at the
+// last sync. The relay forwarder uses it to drop packets from strangers.
+func (n *Node) IsPeer(k wgtypes.Key) bool {
+	n.peerMu.RLock()
+	defer n.peerMu.RUnlock()
+	return n.peerKeys[k]
+}
+
+// SetRelay enables relay fallback: peers that don't complete a handshake
+// on their direct path within RelayAfter are routed through r.
+func (n *Node) SetRelay(r relayer) {
+	n.relay = r
+	n.relayState = newRelayState()
 }
 
 // New constructs a Node. The caller owns closing it via Close.
@@ -173,6 +198,16 @@ func (n *Node) Sync(ctx context.Context) error {
 		return err
 	}
 
+	if n.relay != nil {
+		if cur, err := n.wg.Peers(n.cfg.InterfaceName); err == nil {
+			before := n.relayState.count()
+			peers = n.relayState.plan(peers, cur, time.Now(), n.relay)
+			if after := n.relayState.count(); after != before {
+				n.logger.Info("relay fallback", "relayed_peers", after)
+			}
+		}
+	}
+
 	err = n.wg.Apply(mesh.DeviceConfig{
 		InterfaceName: n.cfg.InterfaceName,
 		PrivateKey:    n.id.PrivateKey,
@@ -182,6 +217,13 @@ func (n *Node) Sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	keys := make(map[wgtypes.Key]bool, len(peers))
+	for _, p := range peers {
+		keys[p.PublicKey] = true
+	}
+	n.peerMu.Lock()
+	n.peerKeys = keys
+	n.peerMu.Unlock()
 
 	allowed := AllowedSources(state, n.cfg.DeviceName)
 	if err := n.filter.Apply(allowed); err != nil {

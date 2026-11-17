@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -25,6 +27,7 @@ import (
 	"ratlines/pkg/mesh"
 	"ratlines/pkg/node"
 	"ratlines/pkg/p2p"
+	"ratlines/pkg/relay"
 )
 
 func main() {
@@ -47,6 +50,7 @@ func main() {
 		panicNow  = flag.Bool("panic", false, "DURESS: revoke this device network-wide and destroy its keys (irreversible; the device must be re-enrolled)")
 		quarant   = flag.String("quarantine", "", "cut off the named device until restored (needs admin/revoke rights)")
 		restoreD  = flag.String("restore", "", "lift the named device's quarantine (needs admin/revoke rights)")
+		useRelay  = flag.Bool("relay", true, "fall back to relaying WireGuard through the coordinator (or, in decentralized mode, through libp2p) for peers that can't be reached directly")
 		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
@@ -176,6 +180,14 @@ func main() {
 	}, id, src, link, wg, logger)
 	defer n.Close()
 
+	if *useRelay {
+		if tr := relayTransport(ctx, src, logger); tr != nil {
+			fwd := relay.NewForwarder(listenPort, tr, n.IsPeer, logger)
+			defer fwd.Close()
+			n.SetRelay(fwd)
+		}
+	}
+
 	logger.Info("starting", "device", *name, "pubkey", id.PublicKey.String(), "iface", *iface)
 
 	if err := n.Run(ctx); err != nil && ctx.Err() == nil {
@@ -283,6 +295,26 @@ func loadOrCreateListenPort(dir string) (int, error) {
 		return 0, fmt.Errorf("save listen port: %w", err)
 	}
 	return p, nil
+}
+
+// relayTransport returns how relayed packets travel for this source: the
+// coordinator's relay endpoint, or (decentralized) libp2p streams.
+func relayTransport(ctx context.Context, src coord.Source, logger *slog.Logger) relay.Transport {
+	switch s := src.(type) {
+	case *coord.HTTPSource:
+		u := strings.TrimRight(s.BaseURL(), "/") + "/v1/relay?device=" + url.QueryEscape(s.DeviceName())
+		return relay.NewClient(ctx, func(ctx context.Context) (io.ReadWriteCloser, error) {
+			return relay.DialHTTP(ctx, u, s.Authorize)
+		}, logger)
+	case relayCapable:
+		return s.RelayTransport()
+	}
+	return nil
+}
+
+// relayCapable is a source that carries relayed packets itself (p2p).
+type relayCapable interface {
+	RelayTransport() relay.Transport
 }
 
 func fileExists(path string) bool {

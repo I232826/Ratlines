@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"ratlines/pkg/cert"
+	"ratlines/pkg/relay"
 )
 
 // Announcement is a node telling the coordinator where it can currently
@@ -135,6 +136,18 @@ func (h *HTTPSource) Fetch(ctx context.Context) (Network, error) {
 	return n, nil
 }
 
+// Authorize adds this source's credentials (token and/or device
+// signature) to a body-less request, e.g. the relay connection.
+func (h *HTTPSource) Authorize(req *http.Request) error {
+	return h.auth(req, nil)
+}
+
+// BaseURL is the coordinator address this source talks to.
+func (h *HTTPSource) BaseURL() string { return h.baseURL }
+
+// DeviceName is the device this source acts as.
+func (h *HTTPSource) DeviceName() string { return h.deviceName }
+
 // FetchAdmin retrieves the full, unfiltered network state. It needs
 // admin rights: the admin token, or device auth with CapAdmin.
 func (h *HTTPSource) FetchAdmin() (Network, error) {
@@ -221,6 +234,7 @@ type Server struct {
 	certs      map[string]*cert.Certificate
 
 	replays replayCache
+	relay   *relay.Hub
 
 	chat       *ChatState
 	sseClients map[chan Event]struct{}
@@ -246,6 +260,7 @@ func NewServer(n Network, token, statePath string) *Server {
 		s.loadChat()
 	}
 	s.initChat()
+	s.relay = relay.NewHub(s.relayAllowed, nil)
 	return s
 }
 
@@ -373,6 +388,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/network", s.handleNetwork)
 	mux.HandleFunc("/v1/announce", s.handleAnnounce)
 	mux.HandleFunc("/v1/panic", s.handlePanic)
+	mux.HandleFunc("/v1/relay", s.handleRelay)
 	mux.Handle("/v1/admin/", s.adminHandler())
 	mux.Handle("/v1/admin/rooms", s.chatHandler())
 	mux.Handle("/v1/admin/rooms/", s.chatHandler())

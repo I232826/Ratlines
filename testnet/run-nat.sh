@@ -29,7 +29,7 @@ WORK="$(mktemp -d ${RATLINES_WORK:+-p "$RATLINES_WORK"})"
 CTX="$WORK/ctx"
 IMAGE=ratlines-test:latest
 TOKEN=nat-token
-NODES="pc laptop phone"
+NODES="pc laptop phone tablet"
 P=rlnat
 
 PASS=0
@@ -50,10 +50,10 @@ cleanup() {
   fi
   echo
   echo "--- cleaning up ---"
-  for c in coord router-a router-b $NODES; do
+  for c in coord router-a router-b router-c $NODES; do
     docker rm -f "$P-$c" >/dev/null 2>&1 || true
   done
-  for n in wan lan-a lan-b; do docker network rm "$P-$n" >/dev/null 2>&1 || true; done
+  for n in wan lan-a lan-b lan-c; do docker network rm "$P-$n" >/dev/null 2>&1 || true; done
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -81,20 +81,22 @@ cp "$REPO_ROOT/testnet/Dockerfile" "$CTX/Dockerfile"
 docker build --network=host -q -t "$IMAGE" "$CTX" >/dev/null || exit 1
 
 echo "=== creating networks (all internal: nothing routes but the routers) ==="
-for n in wan lan-a lan-b; do docker network rm "$P-$n" >/dev/null 2>&1 || true; done
+for n in wan lan-a lan-b lan-c; do docker network rm "$P-$n" >/dev/null 2>&1 || true; done
 docker network create --internal --subnet 198.18.0.0/24 "$P-wan"  >/dev/null || exit 1
 docker network create --internal --subnet 10.10.1.0/24  "$P-lan-a" >/dev/null || exit 1
 docker network create --internal --subnet 10.10.2.0/24  "$P-lan-b" >/dev/null || exit 1
+docker network create --internal --subnet 10.10.3.0/24  "$P-lan-c" >/dev/null || exit 1
 
 echo "=== starting NAT routers ==="
-# start_router <name> <lan> <lan-ip> <wan-ip>
+# start_router <name> <lan> <lan-ip> <wan-ip> [masquerade-flags]
 start_router() {
   docker run -d --name "$P-$1" --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 \
     --network "$P-$2" --ip "$3" "$IMAGE" sleep infinity >/dev/null || exit 1
   docker network connect --ip "$4" "$P-wan" "$P-$1" || exit 1
   docker exec "$P-$1" sh -c '
     WAN=$(ip -o -4 addr show | awk "/198\.18\./{print \$2}")
-    iptables -t nat -A POSTROUTING -o "$WAN" -j MASQUERADE
+    iptables -t nat -A POSTROUTING -o "$WAN" -j MASQUERADE '"${5:-}"'
+
     iptables -A FORWARD -i "$WAN" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
     iptables -A FORWARD -i "$WAN" -j DROP
     # Like any home router, drop unsolicited traffic to the router itself.
@@ -107,6 +109,10 @@ start_router() {
 }
 start_router router-a lan-a 10.10.1.254 198.18.0.2
 start_router router-b lan-b 10.10.2.254 198.18.0.3
+# Symmetric NAT, like many mobile carriers: a fresh random public port per
+# connection, so the coordinator's endpoint guess is always wrong and
+# hole punching can't work. Only the relay can connect this one.
+start_router router-c lan-c 10.10.3.254 198.18.0.4 --random-fully
 
 echo "=== generating device identities ==="
 declare -A KEY
@@ -128,7 +134,8 @@ cat > "$WORK/network.json" <<JSON
   "devices": [
     {"name": "pc",     "public_key": "${KEY[pc]}",     "mesh_ip": "10.44.0.1", "roles": ["desktop"]},
     {"name": "laptop", "public_key": "${KEY[laptop]}", "mesh_ip": "10.44.0.2", "roles": ["desktop"]},
-    {"name": "phone",  "public_key": "${KEY[phone]}",  "mesh_ip": "10.44.0.3", "roles": ["mobile"]}
+    {"name": "phone",  "public_key": "${KEY[phone]}",  "mesh_ip": "10.44.0.3", "roles": ["mobile"]},
+    {"name": "tablet", "public_key": "${KEY[tablet]}", "mesh_ip": "10.44.0.4", "roles": ["mobile"]}
   ]
 }
 JSON
@@ -150,6 +157,7 @@ start_node() {
 start_node pc     lan-a 10.10.1.10 10.10.1.254
 start_node laptop lan-a 10.10.1.11 10.10.1.254
 start_node phone  lan-b 10.10.2.10 10.10.2.254
+start_node tablet lan-c 10.10.3.10 10.10.3.254
 
 echo
 echo "=== sanity: the NATs are real ==="
@@ -182,6 +190,14 @@ peer_ep() { docker exec "$P-$1" wg show rat0 endpoints | awk -v k="${KEY[$2]}" '
 check "pc talks to laptop on the LAN ($(peer_ep pc laptop))"        yes bash -c "[[ '$(peer_ep pc laptop)' == 10.10.1.11:* ]]"
 check "pc talks to phone at router-b ($(peer_ep pc phone))"         yes bash -c "[[ '$(peer_ep pc phone)' == 198.18.0.3:* ]]"
 check "phone talks to laptop at router-a ($(peer_ep phone laptop))" yes bash -c "[[ '$(peer_ep phone laptop)' == 198.18.0.2:* ]]"
+
+echo
+echo "=== symmetric NAT: only the relay gets through ==="
+eventually() { local n="$1"; shift; for _ in $(seq 1 "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; "$@"; }
+check "pc -> tablet (via the coordinator's relay)"     yes eventually 60 ping4 pc 10.44.0.4
+check "tablet -> phone (via the relay)"               yes eventually 30 ping4 tablet 10.44.0.3
+check "pc reaches the tablet through a loopback relay socket ($(peer_ep pc tablet))" yes bash -c "[[ '$(peer_ep pc tablet)' == 127.0.0.1:* || \$(docker exec $P-tablet wg show rat0 endpoints | awk -v k='${KEY[pc]}' '\$1==k{print \$2}') == 127.0.0.1:* ]]"
+check "pc <-> phone stayed direct (no relay needed)"  yes bash -c "[[ \$(docker exec $P-pc wg show rat0 endpoints | awk -v k='${KEY[phone]}' '\$1==k{print \$2}') == 198.18.0.3:* ]]"
 
 echo
 echo "=== tunnels survive further syncs ==="

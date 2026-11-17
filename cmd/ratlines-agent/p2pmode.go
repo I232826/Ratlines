@@ -153,6 +153,8 @@ func startP2P(
 		MeshIP:    cfg.MeshIP,
 		Endpoint:  advertise,
 		Roles:     cfg.Roles,
+		// Always-on nodes relay WireGuard for members behind hard NATs.
+		Relay: cfg.DHTServer,
 	}
 
 	gc := p2p.GossipConfig{

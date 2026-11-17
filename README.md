@@ -218,6 +218,12 @@ their LAN addresses.
 ./testnet/run-nat.sh
 ```
 
+`testnet/run-nat.sh` also has a third router doing symmetric NAT: the
+device behind it is only reachable through the coordinator's relay. And
+`testnet/run-p2p-nat.sh` repeats that without a coordinator or
+`-advertise`: endpoints come from the libp2p connections, and the
+symmetric-NAT device is relayed by the always-on node.
+
 `testnet/run-deadman.sh` cuts the grace to 15 s: a silent phone is
 quarantined and stays out when it comes back until an admin restores
 it, a silent guest is revoked for good, and a device running `-panic`
@@ -227,7 +233,7 @@ is revoked everywhere with its keys wiped.
 token: certified devices mesh, while a device with no certificate, or
 one signed by an untrusted key, gets nothing.
 
-All five require Docker usable by the current user, the `wireguard` kernel
+All of them require Docker usable by the current user, the `wireguard` kernel
 module, and `/dev/net/tun`. Set `RATLINES_WORK` to place scratch files
 off the root filesystem if space is tight.
 
@@ -245,13 +251,11 @@ automatically: see the dead-man's switch in ROLES.md.
 
 ## Known gaps
 
-- **WireGuard NAT traversal only in coordinator mode, and no relay.** With
-  a coordinator, nodes behind ordinary (port-preserving) NATs find and
-  hole-punch to each other without port forwards (see `run-nat.sh`).
-  Symmetric NATs, common on mobile carriers, need a relay, which doesn't
-  exist yet. In decentralized mode, WireGuard endpoints still come only
-  from `-advertise`; libp2p's own AutoNAT/DCUtR/relay cover the gossip
-  connections, not the WireGuard tunnels.
+- **NAT traversal relies on the relay for hard NATs.** Ordinary home
+  routers hole-punch directly; symmetric NATs (common on mobile carriers)
+  go through the relay — the coordinator, or an always-on node in
+  decentralized mode — which costs latency and that node's bandwidth.
+  Disable with `-relay=false`.
 - **Listen port is per device.** Without `-port`, each device picks a
   random UDP port on first start and keeps it (`listen-port` in the state
   dir). Pass `-port` for a fixed one, e.g. for a port forward.

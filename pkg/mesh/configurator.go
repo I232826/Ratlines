@@ -15,6 +15,9 @@ import (
 // logic.
 type Configurator interface {
 	Apply(cfg DeviceConfig) error
+	// Peers reports the interface's current peers, with handshake times
+	// and the endpoints WireGuard is actually using.
+	Peers(iface string) ([]wgtypes.Peer, error)
 	Close() error
 }
 
@@ -53,6 +56,14 @@ func (c *wgctrlConfigurator) Apply(cfg DeviceConfig) error {
 		return fmt.Errorf("mesh: configure device %q: %w", cfg.InterfaceName, err)
 	}
 	return nil
+}
+
+func (c *wgctrlConfigurator) Peers(iface string) ([]wgtypes.Peer, error) {
+	dev, err := c.client.Device(iface)
+	if err != nil {
+		return nil, err
+	}
+	return dev.Peers, nil
 }
 
 func (c *wgctrlConfigurator) Close() error {

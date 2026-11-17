@@ -122,9 +122,28 @@ not the WireGuard tunnels, which use their own UDP port. For those:
    last 3 minutes) keeps the endpoint WireGuard learned from its actual
    traffic; the coordinator's guess is only applied to idle peers.
 
-*Not yet built*: a relay for symmetric NATs (which remap ports per
-destination, so no guess is right), and endpoint discovery in fully
-decentralized mode.
+6. **Relay fallback.** A peer with no handshake on its direct path
+   within 25 s is moved to the relay. Kernel WireGuard can't wrap its own
+   packets, so the agent runs a forwarder: one loopback UDP socket per
+   relayed peer, which that peer's WireGuard endpoint points at; packets
+   are carried to the peer's agent and handed to its WireGuard from its
+   loopback socket for us. Only one side needs to choose the relay —
+   WireGuard on the other side roams to where the packets come from — and
+   if the peer ever reaches us directly, WireGuard roams back off the relay
+   by itself. The relay only sees WireGuard ciphertext.
+   - With a coordinator, the relay is the coordinator: one HTTP-upgraded
+     TCP connection per device (`/v1/relay`), which also works on networks
+     that block UDP.
+   - Without one, packets ride libp2p streams: directly if the two have a
+     libp2p connection, otherwise through an always-on node (DHT servers
+     advertise `relay` in their record). libp2p's own circuit relay is not
+     used: it caps relayed connections at 128 KiB / 2 minutes.
+   - Either way the relay forwards only between members whose roles give
+     them a tunnel, and neither is cut off.
+7. **Decentralized discovery.** Without `-advertise`, a node's record
+   carries its WireGuard port and LAN addresses, and peers dial the IP
+   their libp2p connection to it runs over (its NAT's public IP) plus that
+   port — the same hole punching as with a coordinator.
 
 ## 4. Roles & capabilities
 
