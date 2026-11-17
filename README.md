@@ -153,7 +153,26 @@ ratlines-agent -name my-laptop -p2p-config ./p2p.json
 The first node starts with an empty `bootstrap` list and
 `"dht_server": true`; it logs its own address for the others to use.
 Bootstrap peers only help nodes *find* the network — once a node has
-converged, the mesh keeps running if they go away.
+converged, the mesh keeps running if they go away. Every node's signed
+gossip record carries its libp2p addresses; nodes remember the members
+they've learned (`known-peers.json` in the state dir) and redial them on
+start and whenever a connection drops.
+
+**Chat without a server.** In this mode every node holds a replica of
+the chat and syncs it directly with its peers; a node that was offline
+catches up on reconnect. Use it through the running agent:
+
+```
+ratlines-agent -chat rooms
+ratlines-agent -chat read ask-the-network
+ratlines-agent -chat post ask-the-network "anyone seen the router?"
+ratlines-agent -chat room ops "Ops talk"     # create/update a room (admin)
+```
+
+The same roles apply as on the coordinator (see ROLES.md): a device only
+ever *receives* rooms it may read, not just hides them. Posting needs
+`chat_post` in the role, which policies written before chat existed
+won't have.
 
 Both `policy` and `trust_anchors` are deliberately local config on
 every node, never gossiped: policy decides who may reach whom, and
@@ -179,8 +198,10 @@ reach, and that revoking a device drops it from its peers' tunnels.
 ```
 
 `testnet/run-p2p.sh` does the same with no coordinator: nodes discover
-each other over libp2p and gossip, and the bootstrap node is killed
-partway through to confirm the mesh survives losing it.
+each other over libp2p and gossip, chat replicates between nodes (and
+never reaches the guest), a node that was offline catches up, and the
+bootstrap node is killed partway through to confirm the mesh and chat
+survive losing it.
 
 ```
 ./testnet/run-p2p.sh

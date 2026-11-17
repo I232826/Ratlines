@@ -180,9 +180,29 @@ credentials. The coordinator then enforces channel access, the room's
 read/post/manage lists and the chat capabilities per device
 (`pkg/coord/deviceauth.go`, `pkg/coord/chat.go`).
 
-*Not yet built*: decentralized messaging via CRDT, per-channel
-encryption, key rotation on membership changes, and a chat client in
-the agent (devices can use the API, but nothing on a device calls it).
+**Decentralized chat (built, `pkg/chat`, `pkg/p2p/chatsync.go`).** In
+p2p mode the chat is a CRDT: a grow-only set of signed operations —
+messages (immutable, ID prefixed with the author so nobody can overwrite
+anyone else's), delete tombstones (delete wins) and room settings
+(last-writer-wins). Replicas merge by union, so the same operations give
+the same chat in any arrival order. Arrival checks are only the
+order-independent ones (owner → cert → op signature chain, author is the
+signer, certified capabilities); room lists and revocation are applied
+when building a view, so they can never make replicas disagree.
+
+Sync is pairwise anti-entropy over a direct libp2p stream, not pubsub:
+pubsub would deliver rooms to anyone who subscribes, and only to nodes
+online at that moment. Each side proves its device identity (cert plus a
+signature binding it to both libp2p peer IDs), then the two swap
+fingerprints and exactly the operations the other lacks — only from
+rooms the other may read. This is a simpler design than go-ds-crdt
+(which §3 planned), chosen because append-only chat needs no general
+key-value CRDT and this adds no dependencies.
+
+*Not yet built*: per-channel encryption at rest and key rotation;
+bridging the coordinator's chat into the same CRDT (coordinator-mode
+chat is still the coordinator's own store); the admin web UI for p2p
+chat; message size beyond text.
 
 Voice/video calls are out of scope for v1.
 

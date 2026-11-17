@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"ratlines/pkg/cert"
@@ -113,6 +114,7 @@ func (t Tombstone) Verify(anchors cert.TrustAnchors, revokers []string) error {
 // Store tracks verified tombstones. It is safe for concurrent use from
 // the gossip read loop and the sync loop.
 type Store struct {
+	mu         sync.RWMutex
 	tombstones map[string]Tombstone // by revoked key
 }
 
@@ -123,6 +125,8 @@ func NewStore() *Store {
 
 // Add records a verified tombstone. Returns true if it was new.
 func (s *Store) Add(t Tombstone) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if _, exists := s.tombstones[t.RevokedKey]; exists {
 		return false
 	}
@@ -132,12 +136,16 @@ func (s *Store) Add(t Tombstone) bool {
 
 // IsRevoked reports whether the key has a tombstone.
 func (s *Store) IsRevoked(publicKey string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	_, ok := s.tombstones[publicKey]
 	return ok
 }
 
 // All returns every tombstone for republishing in gossip.
 func (s *Store) All() []Tombstone {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	out := make([]Tombstone, 0, len(s.tombstones))
 	for _, t := range s.tombstones {
 		out = append(out, t)
@@ -147,6 +155,8 @@ func (s *Store) All() []Tombstone {
 
 // Keys returns the revoked public keys.
 func (s *Store) Keys() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	out := make([]string, 0, len(s.tombstones))
 	for k := range s.tombstones {
 		out = append(out, k)

@@ -42,13 +42,17 @@ const RecordTTL = 3 * republishInterval
 // authorized the device AND that the record was published by that
 // specific device — not replayed by someone else.
 type Record struct {
-	Name        string                  `json:"name"`
-	PublicKey   string                  `json:"public_key"`
-	MeshIP      string                  `json:"mesh_ip"`
-	Endpoint    string                  `json:"endpoint,omitempty"`
-	Roles       []string                `json:"roles"`
-	Tombstones  []revocation.Tombstone  `json:"tombstones,omitempty"`
-	AnnouncedAt time.Time               `json:"announced_at"`
+	Name        string                 `json:"name"`
+	PublicKey   string                 `json:"public_key"`
+	MeshIP      string                 `json:"mesh_ip"`
+	Endpoint    string                 `json:"endpoint,omitempty"`
+	Roles       []string               `json:"roles"`
+	Tombstones  []revocation.Tombstone `json:"tombstones,omitempty"`
+	AnnouncedAt time.Time              `json:"announced_at"`
+	// P2PAddrs are this device's libp2p addresses (with /p2p/ID). Other
+	// nodes remember them and dial them directly, so the network stays
+	// connected when the bootstrap node goes away.
+	P2PAddrs []string `json:"p2p_addrs,omitempty"`
 }
 
 // Device converts a record into coordination state.
@@ -86,6 +90,7 @@ type Gossip struct {
 	topic  *pubsub.Topic
 	sub    *pubsub.Subscription
 	hostID peer.ID
+	node   *Node
 
 	mu       sync.RWMutex
 	records  map[string]Record // by device name
@@ -140,6 +145,7 @@ func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, g
 		topic:      topic,
 		sub:        sub,
 		hostID:     n.ID(),
+		node:       n,
 		records:    make(map[string]Record),
 		revoked:    revocation.NewStore(),
 	}
@@ -227,6 +233,10 @@ func (g *Gossip) readLoop(ctx context.Context) {
 			g.revoked.Add(ts)
 		}
 		g.mu.Unlock()
+
+		// The record is verified; remember where this device can be
+		// dialed so we can reach it without going through anyone else.
+		g.node.Remember(rec.P2PAddrs)
 	}
 }
 
@@ -268,6 +278,7 @@ func (g *Gossip) Publish(ctx context.Context) error {
 	g.mu.Lock()
 	g.self.AnnouncedAt = time.Now().UTC()
 	g.self.Tombstones = g.revoked.All()
+	g.self.P2PAddrs = g.node.Addrs()
 	rec := g.self
 	g.records[rec.Name] = rec
 	g.mu.Unlock()
@@ -337,6 +348,12 @@ func (g *Gossip) Fetch(_ context.Context) (coord.Network, error) {
 		n.Devices = append(n.Devices, rec.Device())
 	}
 	return n, nil
+}
+
+// IsRevoked reports whether a WireGuard public key has been revoked by a
+// verified tombstone.
+func (g *Gossip) IsRevoked(publicKey string) bool {
+	return g.revoked.IsRevoked(publicKey)
 }
 
 // addRevoker registers a signing key as authorized to sign tombstones.

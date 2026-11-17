@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"time"
 
 	"ratlines/pkg/cert"
+	"ratlines/pkg/chat"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/identity"
 	"ratlines/pkg/p2p"
@@ -163,6 +165,34 @@ func startP2P(
 		return nil, nil, err
 	}
 
+	// Chat: this node's replica, synced directly with peers, and the
+	// local API the -chat CLI talks to.
+	store, err := chat.NewStore(chat.Validator{Anchors: anchors, Policy: cfg.Policy}, filepath.Join(stateDir, "chat.json"))
+	if err != nil {
+		_ = gossip.Close()
+		_ = host.Close()
+		return nil, nil, err
+	}
+	chatSync := p2p.NewChatSync(ctx, host, store, p2p.ChatSyncConfig{
+		DeviceCert: deviceCert,
+		Signer:     signer,
+		Anchors:    anchors,
+		Policy:     cfg.Policy,
+		Revoked:    gossip.IsRevoked,
+	}, logger)
+	local := &chat.Local{
+		Store:   store,
+		Self:    chat.ViewerFor(cfg.Policy, deviceCert.Roles),
+		Name:    deviceName,
+		Publish: chatSync.Publish,
+		Revoked: gossip.IsRevoked,
+	}
+	if err := local.Serve(ctx, chatSocketPath(stateDir)); err != nil {
+		logger.Warn("chat: local API unavailable", "err", err)
+	} else {
+		logger.Info("chat ready", "socket", chatSocketPath(stateDir), "ops", store.Len())
+	}
+
 	closeAll := func() error {
 		err := gossip.Close()
 		if hostErr := host.Close(); err == nil {
@@ -171,4 +201,9 @@ func startP2P(
 		return err
 	}
 	return gossip, closeAll, nil
+}
+
+// chatSocketPath is where the agent serves the local chat API.
+func chatSocketPath(stateDir string) string {
+	return filepath.Join(stateDir, "chat.sock")
 }

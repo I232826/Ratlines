@@ -39,6 +39,7 @@ type Node struct {
 	host   host.Host
 	dht    *dht.IpfsDHT
 	logger *slog.Logger
+	book   *peerBook
 }
 
 // NewNode starts a libp2p host.
@@ -115,8 +116,9 @@ func NewNode(ctx context.Context, cfg Config, logger *slog.Logger) (*Node, error
 		return nil, fmt.Errorf("p2p: bootstrap dht: %w", err)
 	}
 
-	n := &Node{host: h, dht: kad, logger: logger}
+	n := &Node{host: h, dht: kad, logger: logger, book: loadPeerBook(cfg.StateDir)}
 	n.connectBootstrap(ctx, bootstrap)
+	go n.reconnectLoop(ctx)
 
 	logger.Info("p2p host started", "peer_id", h.ID().String(), "addrs", h.Addrs())
 	return n, nil

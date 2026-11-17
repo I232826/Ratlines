@@ -37,11 +37,11 @@ ok()  { echo "  PASS: $1"; PASS=$((PASS+1)); }
 bad() { echo "  FAIL: $1"; FAIL=$((FAIL+1)); }
 
 check() {
-  local desc="$1" expect="$2"; shift 2
-  if "$@" >/dev/null 2>&1; then
-    if [[ "$expect" == yes ]]; then ok "$desc"; else bad "$desc (expected failure, but it succeeded)"; fi
+  local desc="$1" expect="$2" out; shift 2
+  if out=$("$@" 2>&1); then
+    if [[ "$expect" == yes ]]; then ok "$desc"; else bad "$desc (expected failure, but it succeeded)"; echo "$out" | tail -3 | sed 's/^/      /'; fi
   else
-    if [[ "$expect" == no ]]; then ok "$desc"; else bad "$desc (expected success, but it failed)"; fi
+    if [[ "$expect" == no ]]; then ok "$desc"; else bad "$desc (expected success, but it failed)"; echo "$out" | tail -3 | sed 's/^/      /'; fi
   fi
 }
 
@@ -96,10 +96,10 @@ done
 # The policy is local config on every node, never gossiped.
 POLICY='{
     "roles": [
-      {"name": "owner",   "rules": [{"to": ["*"]}], "capabilities": ["storage_node","revoke","admin"], "channels": ["*"]},
-      {"name": "server",  "rules": [{"to": ["server","desktop","mobile"]}], "capabilities": ["storage_node"], "channels": ["*"]},
-      {"name": "desktop", "rules": [{"to": ["server","desktop","mobile"]}], "capabilities": ["storage_node"], "channels": ["*"]},
-      {"name": "mobile",  "rules": [{"to": ["server","desktop","mobile"]}], "channels": ["*"]},
+      {"name": "owner",   "rules": [{"to": ["*"]}], "capabilities": ["storage_node","revoke","admin","chat_post","chat_manage"], "channels": ["*"]},
+      {"name": "server",  "rules": [{"to": ["server","desktop","mobile"]}], "capabilities": ["storage_node","chat_post"], "channels": ["*"]},
+      {"name": "desktop", "rules": [{"to": ["server","desktop","mobile"]}], "capabilities": ["storage_node","chat_post"], "channels": ["*"]},
+      {"name": "mobile",  "rules": [{"to": ["server","desktop","mobile"]}], "capabilities": ["chat_post"], "channels": ["*"]},
       {"name": "guest",   "rules": [{"to": ["server"]}]}
     ]
   }'
@@ -195,12 +195,41 @@ grep -q "${KEY[pc]}" <<<"$GUEST_PEERS" \
   || ok "guest never received the desktop's key over gossip"
 
 echo
+echo "=== chat replicates between nodes, with no server ==="
+chatcmd() { docker exec "ratlines-$1" ratlines-agent -state-dir /state -chat "${@:2}"; }
+# saw <node> <room> <text>: wait up to 25s for <text> to show up
+saw() {
+  for _ in $(seq 1 25); do
+    chatcmd "$1" read "$2" 2>/dev/null | grep -qF "$3" && return 0
+    sleep 1
+  done
+  return 1
+}
+check "pc posts to ask-the-network"        yes chatcmd pc post ask-the-network "hello from pc"
+check "phone receives it"                  yes saw phone ask-the-network "hello from pc"
+check "srv receives it"                    yes saw srv ask-the-network "hello from pc"
+check "guest (no channels) can't read it"  no  saw visitor ask-the-network "hello from pc"
+check "guest can't post"                   no  chatcmd visitor post ask-the-network "spam"
+GUEST_CHAT=$(docker exec ratlines-visitor sh -c 'cat /state/chat.json 2>/dev/null')
+[[ "$GUEST_CHAT" != *"hello from pc"* ]] && ok "guest's replica never received the message" || bad "guest's replica holds the message"
+
+echo
+echo "=== an offline node catches up on reconnect ==="
+docker stop ratlines-phone >/dev/null
+check "pc posts while phone is offline"    yes chatcmd pc post ask-the-network "while you were away"
+docker start ratlines-phone >/dev/null
+check "phone catches up after restarting"  yes saw phone ask-the-network "while you were away"
+check "phone kept the earlier message too" yes saw phone ask-the-network "hello from pc"
+
+echo
 echo "=== surviving loss of the bootstrap node ==="
 # srv is the DHT server and the peer everyone bootstrapped through.
 # Killing it must not break tunnels between the remaining nodes.
 docker rm -f ratlines-srv >/dev/null 2>&1
 sleep 15
 check "pc -> phone after bootstrap node died" yes ping4 pc 10.44.0.3
+check "chat still flows after bootstrap died" yes chatcmd phone post ask-the-network "still here"
+check "pc receives it without the bootstrap"  yes saw pc ask-the-network "still here"
 
 echo
 echo "======================================="

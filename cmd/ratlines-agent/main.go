@@ -44,6 +44,7 @@ func main() {
 		cidr      = flag.Int("cidr", 24, "prefix length for this device's mesh address")
 		interval  = flag.Duration("sync-interval", 15*time.Second, "how often to re-sync network state")
 		showKey   = flag.Bool("show-key", false, "print this device's public key and exit")
+		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
 		signCert      = flag.Bool("sign-cert", false, "sign a device certificate (owner operation)")
@@ -70,6 +71,14 @@ func main() {
 	dir, err := resolveStateDir(*stateDir)
 	if err != nil {
 		fatal(logger, err)
+	}
+
+	if *chatCmd {
+		if err := runChat(dir, flag.Args()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	if *genSigningKey {
