@@ -39,6 +39,7 @@ not built.
 | `pkg/node` | Runtime tying the above together |
 | `pkg/cert` | Ed25519 signing identities and per-device certificates |
 | `pkg/p2p` | libp2p host, NAT traversal, and gossip-backed network state |
+| `pkg/backup` | Identity backup and recovery: passphrase-encrypted, or k-of-n shares |
 | `pkg/agentapi` | The agent's local control API (unix socket) used by the app and CLI |
 | `desktop/` | The Linux desktop app (GTK 4 / libadwaita) |
 | `pkg/store`, `pkg/revocation` | Placeholders — CRDT store and tombstone gossip |
@@ -374,6 +375,38 @@ starts a small network in Docker — coordinator, cloud with MariaDB and
 two storage nodes, a server, a phone and "laptop", whose socket is
 mounted onto this machine — and prints how to run the app against it.
 `testnet/dev-desktop.sh down` removes it.
+
+## Backing up an identity
+
+A device's identity is its keys, its certificate and its chat replica,
+in its state directory. Lose the disk and the device has to be enrolled
+again. That's fine for most devices, but not for an **owner**: the owner's
+signing key is the network's trust anchor. Back it up.
+
+```
+ratlines-agent -state-dir OWNER_DIR -backup owner.rlb                       # one file, encrypted with a passphrase
+ratlines-agent -state-dir OWNER_DIR -backup owner -backup-shares 2/3        # owner.1-of-3 … owner.3-of-3
+ratlines-agent -state-dir OWNER_DIR -recover owner.rlb                      # asks for the passphrase
+ratlines-agent -state-dir OWNER_DIR -recover owner.1-of-3 owner.3-of-3      # any 2 of the 3
+```
+
+- **Passphrase backups** use Argon2id (64 MiB, 3 passes) and
+  XChaCha20-Poly1305. The passphrase comes from
+  `RATLINES_BACKUP_PASSPHRASE`, or is asked for on the terminal.
+- **Shares** use Shamir's secret sharing: give each share to a different
+  device or person. Any K of them recover the identity, so up to N−K can
+  be lost. Fewer than K reveal nothing about it. A damaged share is
+  detected; with a spare share, recovery still works.
+- Backups and shares are text files: print them, or keep them in a
+  password manager. They never overwrite an existing file.
+  `-recover` won't replace an identity already in the state directory
+  without `-overwrite`.
+- A backup is a full copy of the device. If the device is stolen, revoke
+  it; don't restore the backup onto a new machine. Revocation follows the
+  keys, so a recovered identity that was revoked stays revoked: enroll
+  again instead.
+- The desktop app doesn't make backups: the agent's keys are root's, and
+  the app runs as you.
 
 ## When a device is lost or stolen
 

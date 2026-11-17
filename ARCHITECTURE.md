@@ -82,6 +82,26 @@ Android devices store their private key in hardware-backed storage
 (Android Keystore / StrongBox) so a stolen or rooted phone doesn't
 trivially yield the raw key file.
 
+### Identity backup and recovery (built)
+
+`pkg/backup`, via `ratlines-agent -backup` / `-recover`. A backup bundles
+the state directory's identity files (signing key, WireGuard key,
+certificate, libp2p host key, listen port, chat replica, known peers).
+It comes in two forms:
+
+- **Passphrase:** Argon2id → XChaCha20-Poly1305, with the KDF parameters
+  in the authenticated header.
+- **k-of-n shares:** Shamir over GF(2^8), byte-wise, with constant-time
+  field arithmetic. Each share carries the set ID, k, n, its index and
+  the SHA-256 of the bundle, so mixed sets and damaged shares are caught.
+  With spare shares, the other k-subsets are tried.
+
+What matters most is the owner key: losing it means no new certificates
+and no revocations. Several owners, and a backup of each, cover that.
+For ordinary devices, re-enrolling is usually better than restoring. Not
+built yet: keeping shares on mesh devices with a guardian-approved
+release, so recovery needs no files carried around by hand.
+
 ## 3. Coordination: hybrid centralized / decentralized
 
 Two peers need to learn each other's public key, allowed-IPs, and current
@@ -412,7 +432,6 @@ must never be uploaded to a web server.
 - Concrete storage-layer integration (MinIO vs. Tahoe-LAFS decision).
 - Detailed mobile app UX.
 - Key rotation policy specifics.
-- Identity backup/export/recovery flow.
 - Bluetooth gossip transport: devices with Bluetooth gossip network state
   over BLE when IP connectivity is gone, with handling for partial
   partitions (some nodes reachable only over BLE) and reconnect/merge

@@ -60,6 +60,10 @@ func main() {
 		storeAddr = flag.String("storage-listen", "", "address the storage node listens on; use this device's mesh IP, e.g. 10.44.0.5:7070")
 		ctlSocket = flag.String("control-socket", "", "where the agent serves its local control API, for the desktop app and -chat/-panic (default: agent.sock in the state dir)")
 		ctlOwner  = flag.String("control-owner", "", "user (name or uid) who may use the control socket; the agent runs as root, the desktop app as you")
+		backupTo  = flag.String("backup", "", "back up this device's identity (keys, certificate, chat) to this file, encrypted with a passphrase (RATLINES_BACKUP_PASSPHRASE or asked for); for an owner, this is the network's trust anchor")
+		backupK   = flag.String("backup-shares", "", "with -backup: instead split it into N share files, any K of which recover it, e.g. 2/3 (no passphrase)")
+		recoverID = flag.Bool("recover", false, "restore an identity into the state dir: -recover BACKUP, or -recover SHARE SHARE... (with at least K shares)")
+		overwrite = flag.Bool("overwrite", false, "with -recover: replace an identity already in the state dir")
 		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
@@ -87,6 +91,19 @@ func main() {
 	dir, err := resolveStateDir(*stateDir)
 	if err != nil {
 		fatal(logger, err)
+	}
+
+	if *backupTo != "" || *recoverID {
+		if *recoverID {
+			err = runRecover(dir, flag.Args(), *overwrite)
+		} else {
+			err = runBackup(dir, *backupTo, *backupK)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	if *chatCmd {
