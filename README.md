@@ -402,6 +402,10 @@ android/build-core.sh                 # Go engine → app/src/main/jniLibs (need
 cd android && ./gradlew assembleDebug
 ```
 
+- **Staying connected:** if you were connected, the app reconnects
+  after a reboot, an app update, or whenever its process starts again.
+  It keeps retrying with backoff while there's no network. Android's
+  Always-on VPN also works, and also restarts it after a crash.
 - **Keys:** sealed on disk under a key held by the Android Keystore
   (StrongBox where available). Settings shows which; Panic and "Start
   over" destroy it.
@@ -515,8 +519,9 @@ automatically: see the dead-man's switch in ROLES.md.
   dir). Pass `-port` for a fixed one, e.g. for a port forward.
 - **Bluetooth needs pairing between desktops** (see "When IP fails").
   It isn't wired into coordinator mode, and not on Android yet.
-- **Android:** no automatic reconnect after reboot (always-on VPN) yet,
-  and no Bluetooth.
+- **Android:** after a crash the app reconnects when it's opened again;
+  fully unattended recovery needs Always-on VPN turned on in Android's
+  settings.
 - **Revocation has no priority path** — tombstones are signed and
   verified, but propagation is at normal gossip speed rather than
   fast-pathed through always-on nodes.

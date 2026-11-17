@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -31,6 +32,8 @@ class RatlinesVpn : VpnService() {
         data object Connecting : State
         data class On(val name: String, val meshIp: String, val mode: String) : State
         data class Failed(val message: String) : State
+        /** Couldn't connect; trying again by itself. */
+        data class Waiting(val message: String, val retryInSeconds: Int) : State
     }
 
     companion object {
@@ -57,10 +60,16 @@ class RatlinesVpn : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                Prefs.setWantConnected(this, false)
                 disconnect()
                 return START_NOT_STICKY
             }
-            else -> connect()
+            // ACTION_START from the app, "android.net.VpnService" from Always-on
+            // VPN, or null when Android restarts us after the process died.
+            else -> {
+                Prefs.setWantConnected(this, true)
+                connect()
+            }
         }
         return START_STICKY
     }
@@ -70,6 +79,31 @@ class RatlinesVpn : VpnService() {
         if (job?.isActive == true) return
         _state.value = State.Connecting
         job = scope.launch {
+            var wait = 5
+            while (true) {
+                val err = attempt() ?: return@launch
+                if (!Prefs.autoReconnect(this@RatlinesVpn) || !Prefs.wantConnected(this@RatlinesVpn) || isFatal(err)) {
+                    _state.value = State.Failed(err)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return@launch
+                }
+                // No network yet (just booted), coordinator down…: keep trying.
+                _state.value = State.Waiting(err, wait)
+                foreground("Not connected yet", "Trying again in ${wait}s · $err")
+                delay(wait * 1000L)
+                wait = (wait * 2).coerceAtMost(300)
+                _state.value = State.Connecting
+                foreground(getString(R.string.app_name), "Connecting…")
+            }
+        }
+    }
+
+    /** Errors that retrying won't fix. */
+    private fun isFatal(err: String) = listOf("revoked", "no name", "enroll", "certificate", "sealed", "permission").any { err.contains(it, ignoreCase = true) }
+
+    /** One try; null on success, else the error. */
+    private suspend fun attempt(): String? {
             try {
                 Core.ensure(this@RatlinesVpn)
                 val p = Core.op("prepare") as JSONObject
@@ -89,13 +123,13 @@ class RatlinesVpn : VpnService() {
                 val on = State.On(p.getString("name"), ip, p.getString("mode"))
                 _state.value = on
                 foreground("Connected as ${on.name}", "$ip · ${if (on.mode == "p2p") "decentralized" else "coordinator"}")
+                return null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 runCatching { Core.op("stop") }
-                _state.value = State.Failed(e.message ?: e.toString())
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                return e.message ?: e.toString()
             }
-        }
     }
 
     private fun disconnect() {
@@ -109,7 +143,9 @@ class RatlinesVpn : VpnService() {
     }
 
     override fun onRevoke() {
-        // Another VPN took over, or the user switched us off in Settings.
+        // Another VPN took over, or the user switched us off in Settings:
+        // don't fight it by reconnecting.
+        Prefs.setWantConnected(this, false)
         disconnect()
     }
 

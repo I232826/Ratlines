@@ -56,6 +56,11 @@ fun MeshScreen(vm: RatVM, onConnect: () -> Unit) {
                         }
                         Secondary("Disconnect", { vm.disconnect() })
                     }
+                    is RatlinesVpn.State.Waiting -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) { Dot(null); Spacer(Modifier.width(8.dp)); Text("Not connected yet") }
+                        Dim("${v.message} — trying again by itself.")
+                        Secondary("Stop trying", { vm.disconnect() })
+                    }
                     RatlinesVpn.State.Connecting -> {
                         Row(verticalAlignment = Alignment.CenterVertically) { Dot(null); Spacer(Modifier.width(8.dp)); Text("Connecting…") }
                         Secondary("Cancel", { vm.disconnect() })

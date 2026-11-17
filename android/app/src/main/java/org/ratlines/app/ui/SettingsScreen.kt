@@ -9,6 +9,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +40,7 @@ fun SettingsScreen(vm: RatVM) {
     var reset by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val p = LocalPalette.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
 
     Column(
         Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
@@ -59,6 +64,20 @@ fun SettingsScreen(vm: RatVM) {
             Field(p2p, { p2p = it }, "…or a decentralized config (JSON)", singleLine = false, minLines = 3, mono = true)
             Secondary("Use decentralized mode", { vm.saveJoin("", p2p) }, enabled = p2p.isNotBlank())
             Dim(if (id.decentralized) "Now: decentralized" else "Now: ${id.coordinator.ifEmpty { "nothing set" }}")
+        }
+        BfCard {
+            Text("Staying connected", style = MaterialTheme.typography.titleLarge)
+            var auto by remember { mutableStateOf(org.ratlines.app.Prefs.autoReconnect(ctx)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Reconnect automatically")
+                    Dim("After a restart or an app update, and when the network comes back — if you were connected.")
+                }
+                Switch(auto, { auto = it; org.ratlines.app.Prefs.setAutoReconnect(ctx, it) },
+                    colors = SwitchDefaults.colors(checkedTrackColor = p.accent, checkedThumbColor = p.onAccent, uncheckedBorderColor = p.line))
+            }
+            Dim("If the app itself crashes, Android doesn't restart it until you open it again — unless Always-on VPN is on for Ratlines in Android's VPN settings. Then Android restarts it right away, and at boot.")
+            Secondary("Open Android's VPN settings", { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) })
         }
         BfCard {
             Text("Log", style = MaterialTheme.typography.titleLarge)
