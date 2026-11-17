@@ -60,6 +60,12 @@ type Node struct {
 
 	peerMu   sync.RWMutex
 	peerKeys map[wgtypes.Key]bool // peers as of the last applied sync
+
+	stMu     sync.RWMutex
+	last     coord.Network // network state as of the last fetch
+	lastSync time.Time     // last fully successful sync
+	lastErr  string        // why the last sync failed, if it did
+	meshIP   string
 }
 
 // IsPeer reports whether k was one of this node's WireGuard peers at the
@@ -102,6 +108,7 @@ func (n *Node) Run(ctx context.Context) error {
 		// A failed first sync is not fatal — the coordinator may not be
 		// up yet, and the retry loop will keep trying.
 		n.logger.Warn("initial sync failed", "err", err)
+		n.setErr(err)
 	}
 
 	ticker := time.NewTicker(n.cfg.SyncInterval)
@@ -113,6 +120,7 @@ func (n *Node) Run(ctx context.Context) error {
 		case <-ticker.C:
 			if err := n.Sync(ctx); err != nil {
 				n.logger.Warn("sync failed", "err", err)
+				n.setErr(err)
 			}
 		}
 	}
@@ -161,6 +169,9 @@ func (n *Node) Sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	n.stMu.Lock()
+	n.last = state
+	n.stMu.Unlock()
 
 	// First pass collects the endpoints of the peers we'll actually
 	// have; they are then resolved concurrently with a timeout each, so
@@ -231,7 +242,97 @@ func (n *Node) Sync(ctx context.Context) error {
 	}
 
 	n.logger.Info("synced", "peers", len(peers), "allowed_sources", len(allowed))
+	n.stMu.Lock()
+	n.lastSync, n.lastErr = time.Now(), ""
+	n.stMu.Unlock()
 	return nil
+}
+
+func (n *Node) setErr(err error) {
+	n.stMu.Lock()
+	n.lastErr = err.Error()
+	n.stMu.Unlock()
+}
+
+// PeerStatus is one WireGuard peer as this node sees it.
+type PeerStatus struct {
+	Name          string    `json:"name"`
+	MeshIP        string    `json:"mesh_ip"`
+	PublicKey     string    `json:"public_key"`
+	Endpoint      string    `json:"endpoint,omitempty"`
+	Relayed       bool      `json:"relayed"`
+	LastHandshake time.Time `json:"last_handshake,omitzero"`
+	Online        bool      `json:"online"` // handshake within the live-session window
+	RxBytes       int64     `json:"rx_bytes"`
+	TxBytes       int64     `json:"tx_bytes"`
+}
+
+// Status is a snapshot of this node for local UIs.
+type Status struct {
+	Name       string       `json:"name"`
+	MeshIP     string       `json:"mesh_ip"`
+	PublicKey  string       `json:"public_key"`
+	Interface  string       `json:"interface"`
+	WireGuard  string       `json:"wireguard"` // "kernel" or "wireguard-go"
+	ListenPort int          `json:"listen_port"`
+	Roles      []string     `json:"roles"`
+	LastSync   time.Time    `json:"last_sync,omitzero"`
+	LastError  string       `json:"last_error,omitempty"`
+	CutOff     string       `json:"cut_off,omitempty"` // "revoked" or "quarantined"
+	Peers      []PeerStatus `json:"peers"`
+}
+
+// Status reports this node's current state: identity, sync health, and
+// every WireGuard peer with its handshake and whether it's relayed.
+func (n *Node) Status() Status {
+	n.stMu.RLock()
+	state, lastSync, lastErr := n.last, n.lastSync, n.lastErr
+	n.stMu.RUnlock()
+
+	st := Status{Name: n.cfg.DeviceName, PublicKey: n.id.PublicKey.String(), Interface: n.cfg.InterfaceName,
+		ListenPort: n.cfg.ListenPort, LastSync: lastSync, LastError: lastErr, WireGuard: "kernel", Peers: []PeerStatus{}}
+	if n.link != nil && n.link.Userspace() {
+		st.WireGuard = "wireguard-go"
+	}
+	if me, ok := state.Device(n.cfg.DeviceName); ok {
+		st.MeshIP, st.Roles = me.MeshIP, me.Roles
+		switch {
+		case state.IsRevoked(me.PublicKey):
+			st.CutOff = "revoked"
+		case state.IsQuarantined(me.PublicKey):
+			st.CutOff = "quarantined"
+		}
+	}
+	byKey := map[string]coord.Device{}
+	for _, d := range state.Devices {
+		byKey[d.PublicKey] = d
+	}
+	cur, err := n.wg.Peers(n.cfg.InterfaceName)
+	if err != nil {
+		return st
+	}
+	now := time.Now()
+	for _, p := range cur {
+		d := byKey[p.PublicKey.String()]
+		ps := PeerStatus{Name: d.Name, MeshIP: d.MeshIP, PublicKey: p.PublicKey.String(),
+			LastHandshake: p.LastHandshakeTime, RxBytes: p.ReceiveBytes, TxBytes: p.TransmitBytes}
+		if p.Endpoint != nil {
+			ps.Endpoint = p.Endpoint.String()
+		}
+		if n.relay != nil {
+			ps.Relayed = n.relay.IsRelayEndpoint(p.Endpoint)
+		}
+		ps.Online = !p.LastHandshakeTime.IsZero() && now.Sub(p.LastHandshakeTime) < mesh.LiveSessionWindow
+		st.Peers = append(st.Peers, ps)
+	}
+	return st
+}
+
+// Network returns the network state as of the last fetch.
+func (n *Node) Network() coord.Network {
+	n.stMu.RLock()
+	defer n.stMu.RUnlock()
+	return n.last
 }
 
 // endpoint is an explicit address other nodes should use to reach this

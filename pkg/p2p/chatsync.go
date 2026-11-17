@@ -163,6 +163,9 @@ func (c *ChatSync) grantKeys() {
 	}
 }
 
+// Name is this device's name (the author of what it publishes).
+func (c *ChatSync) Name() string { return c.cfg.DeviceCert.Name }
+
 // Kick schedules a sync round with every peer now.
 func (c *ChatSync) Kick() {
 	select {

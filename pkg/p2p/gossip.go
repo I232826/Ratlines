@@ -393,6 +393,16 @@ func (g *Gossip) Revoke(publicKey, reason string) error {
 	return nil
 }
 
+// RevokeChecked is Revoke for user-facing callers: it refuses unless
+// this device's roles grant revoke or admin (peers would reject the
+// tombstone anyway; this says so up front).
+func (g *Gossip) RevokeChecked(publicKey, reason string) error {
+	if !g.canRevoke() {
+		return fmt.Errorf("p2p: this device's roles don't grant revoke or admin")
+	}
+	return g.Revoke(publicKey, reason)
+}
+
 // publishSoon wakes the announce loop to republish immediately.
 func (g *Gossip) publishSoon() {
 	select {

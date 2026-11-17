@@ -1,0 +1,301 @@
+// Package agentapi is the running agent's local control API: what the
+// desktop app (and the -chat / -panic commands) talk to, the same in
+// coordinator and decentralized mode. It's served on a Unix socket that
+// only its owner can open (mode 0600; -control-owner hands it to the
+// desktop user, since the agent itself runs as root).
+//
+//	GET    /status                       this device, sync health, peers
+//	GET    /devices                      the network as this device sees it
+//	GET    /rooms                        chat rooms this device can read
+//	GET    /rooms/{room}/messages
+//	POST   /rooms/{room}/messages        {"body": "..."}
+//	DELETE /rooms/{room}/messages/{id}
+//	PUT    /rooms/{room}                 {"description": "..."}  create/update
+//	POST   /panic                        revoke this device and wipe its keys
+//	POST   /devices/{name}/quarantine | restore | revoke
+//	*      /admin/...                    coordinator admin API (coordinator mode)
+package agentapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/user"
+	"strconv"
+	"time"
+
+	"ratlines/pkg/node"
+)
+
+// Room is a chat room, the same shape in both modes.
+type Room struct {
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	MessageCount int    `json:"message_count"`
+	Encrypted    bool   `json:"encrypted"`
+}
+
+// Message is a chat message, the same shape in both modes.
+type Message struct {
+	ID         string    `json:"id"`
+	Author     string    `json:"author"`
+	Body       string    `json:"body"`
+	SentAt     time.Time `json:"sent_at"`
+	Encrypted  bool      `json:"encrypted,omitempty"`
+	Unreadable bool      `json:"unreadable,omitempty"`
+}
+
+// Device is one device in the network as this device sees it.
+type Device struct {
+	Name        string   `json:"name"`
+	MeshIP      string   `json:"mesh_ip"`
+	Roles       []string `json:"roles"`
+	PublicKey   string   `json:"public_key"`
+	Endpoint    string   `json:"endpoint,omitempty"`
+	Self        bool     `json:"self,omitempty"`
+	Revoked     bool     `json:"revoked,omitempty"`
+	Quarantined bool     `json:"quarantined,omitempty"`
+}
+
+// Chat is the chat backend: the local replica (decentralized) or the
+// coordinator (coordinator mode).
+type Chat interface {
+	Rooms(ctx context.Context) ([]Room, error)
+	Messages(ctx context.Context, room string) ([]Message, error)
+	Post(ctx context.Context, room, body string) error
+	Delete(ctx context.Context, room, id string) error
+	SetRoom(ctx context.Context, room, description string) error
+}
+
+// Safety is panic / quarantine / restore / revoke.
+type Safety interface {
+	// Panic revokes this device; the caller then wipes and exits.
+	Panic(ctx context.Context) error
+	Quarantine(ctx context.Context, name string) error
+	Restore(ctx context.Context, name string) error
+	Revoke(ctx context.Context, name string) error
+}
+
+// ErrNotFound and ErrForbidden map to 404 and 403.
+var (
+	ErrNotFound  = errors.New("not found")
+	ErrForbidden = errors.New("not allowed")
+)
+
+// Server holds the agent's pieces.
+type Server struct {
+	Mode       string // "coordinator", "p2p" or "static"
+	Node       *node.Node
+	Chat       Chat         // nil: no chat in this mode
+	Safety     Safety       // nil: not available
+	Admin      http.Handler // nil: no admin API (decentralized mode)
+	AfterPanic func()       // wipe keys, remove the interface, exit
+}
+
+// Handler routes the API.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		st := s.Node.Status()
+		writeJSON(w, http.StatusOK, struct {
+			node.Status
+			Mode     string `json:"mode"`
+			HasChat  bool   `json:"has_chat"`
+			HasAdmin bool   `json:"has_admin"`
+		}{st, s.Mode, s.Chat != nil, s.Admin != nil})
+	})
+	mux.HandleFunc("GET /devices", func(w http.ResponseWriter, r *http.Request) {
+		n := s.Node.Network()
+		self := s.Node.Status().Name
+		out := []Device{}
+		for _, d := range n.Devices {
+			out = append(out, Device{Name: d.Name, MeshIP: d.MeshIP, Roles: d.Roles, PublicKey: d.PublicKey, Endpoint: d.Endpoint,
+				Self: d.Name == self, Revoked: n.IsRevoked(d.PublicKey), Quarantined: n.IsQuarantined(d.PublicKey)})
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+
+	chat := func(h func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if s.Chat == nil {
+				http.Error(w, "chat isn't available in this mode", http.StatusNotImplemented)
+				return
+			}
+			h(w, r)
+		}
+	}
+	mux.HandleFunc("GET /rooms", chat(func(w http.ResponseWriter, r *http.Request) {
+		rooms, err := s.Chat.Rooms(r.Context())
+		reply(w, rooms, err)
+	}))
+	mux.HandleFunc("GET /rooms/{room}/messages", chat(func(w http.ResponseWriter, r *http.Request) {
+		msgs, err := s.Chat.Messages(r.Context(), r.PathValue("room"))
+		reply(w, msgs, err)
+	}))
+	mux.HandleFunc("POST /rooms/{room}/messages", chat(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Body string `json:"body"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil || req.Body == "" {
+			http.Error(w, "body required", http.StatusBadRequest)
+			return
+		}
+		reply(w, nil, s.Chat.Post(r.Context(), r.PathValue("room"), req.Body))
+	}))
+	mux.HandleFunc("DELETE /rooms/{room}/messages/{id...}", chat(func(w http.ResponseWriter, r *http.Request) {
+		reply(w, nil, s.Chat.Delete(r.Context(), r.PathValue("room"), r.PathValue("id")))
+	}))
+	mux.HandleFunc("PUT /rooms/{room}", chat(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Description string `json:"description"`
+		}
+		json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
+		reply(w, nil, s.Chat.SetRoom(r.Context(), r.PathValue("room"), req.Description))
+	}))
+
+	safety := func(do func(ctx context.Context, name string) error) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if s.Safety == nil {
+				http.Error(w, "not available in this mode", http.StatusNotImplemented)
+				return
+			}
+			reply(w, nil, do(r.Context(), r.PathValue("name")))
+		}
+	}
+	mux.HandleFunc("POST /devices/{name}/quarantine", safety(func(ctx context.Context, n string) error { return s.Safety.Quarantine(ctx, n) }))
+	mux.HandleFunc("POST /devices/{name}/restore", safety(func(ctx context.Context, n string) error { return s.Safety.Restore(ctx, n) }))
+	mux.HandleFunc("POST /devices/{name}/revoke", safety(func(ctx context.Context, n string) error { return s.Safety.Revoke(ctx, n) }))
+	mux.HandleFunc("POST /panic", func(w http.ResponseWriter, r *http.Request) {
+		if s.Safety == nil {
+			http.Error(w, "not available in this mode", http.StatusNotImplemented)
+			return
+		}
+		if err := s.Safety.Panic(r.Context()); err != nil {
+			http.Error(w, "panic failed: "+err.Error()+" (keys NOT wiped)", http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintln(w, "revoked; wiping keys and shutting down")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		if s.AfterPanic != nil {
+			go s.AfterPanic()
+		}
+	})
+
+	mux.HandleFunc("/admin/", func(w http.ResponseWriter, r *http.Request) {
+		if s.Admin == nil {
+			http.Error(w, "admin needs a coordinator", http.StatusNotImplemented)
+			return
+		}
+		s.Admin.ServeHTTP(w, r)
+	})
+	return mux
+}
+
+func reply(w http.ResponseWriter, v any, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		http.Error(w, err.Error(), http.StatusNotFound)
+	case errors.Is(err, ErrForbidden):
+		http.Error(w, err.Error(), http.StatusForbidden)
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusBadGateway)
+	case v == nil:
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		writeJSON(w, http.StatusOK, v)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+// Serve listens on the Unix socket at path (mode 0600) until ctx ends.
+// owner, if set (a user name or numeric uid), is given the socket: the
+// agent runs as root, the desktop app as that user.
+func Serve(ctx context.Context, h http.Handler, path, owner string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("agentapi: remove stale socket: %w", err)
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return fmt.Errorf("agentapi: listen on %s: %w", path, err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		ln.Close()
+		return err
+	}
+	if owner != "" {
+		uid, gid, err := lookupOwner(owner)
+		if err != nil {
+			ln.Close()
+			return err
+		}
+		if err := os.Lchown(path, uid, gid); err != nil {
+			ln.Close()
+			return fmt.Errorf("agentapi: hand the socket to %s: %w", owner, err)
+		}
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		srv.Close()
+		os.Remove(path)
+	}()
+	go srv.Serve(ln)
+	return nil
+}
+
+func lookupOwner(owner string) (int, int, error) {
+	if uid, err := strconv.Atoi(owner); err == nil {
+		gid := uid
+		if u, err := user.LookupId(owner); err == nil {
+			gid, _ = strconv.Atoi(u.Gid)
+		}
+		return uid, gid, nil
+	}
+	u, err := user.Lookup(owner)
+	if err != nil {
+		return 0, 0, fmt.Errorf("agentapi: no user %q", owner)
+	}
+	uid, _ := strconv.Atoi(u.Uid)
+	gid, _ := strconv.Atoi(u.Gid)
+	return uid, gid, nil
+}
+
+// Client returns an HTTP client for the socket; use URLs like
+// "http://agent/status".
+func Client(path string) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", path)
+		},
+	}, Timeout: 30 * time.Second}
+}
+
+// ReadError turns a non-2xx response into an error with its message.
+func ReadError(resp *http.Response) error {
+	if resp.StatusCode < 300 {
+		return nil
+	}
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+	return fmt.Errorf("%s", trimSpace(string(msg)))
+}
+
+func trimSpace(s string) string {
+	for len(s) > 0 && (s[len(s)-1] == '\n' || s[len(s)-1] == ' ') {
+		s = s[:len(s)-1]
+	}
+	return s
+}

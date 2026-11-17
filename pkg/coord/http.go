@@ -136,6 +136,26 @@ func (h *HTTPSource) Fetch(ctx context.Context) (Network, error) {
 	return n, nil
 }
 
+// Request sends an authenticated request to the coordinator (path
+// includes /v1/... and any query) and returns the response.
+func (h *HTTPSource) Request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, h.baseURL+path, rd)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if err := h.auth(req, body); err != nil {
+		return nil, err
+	}
+	return h.client.Do(req)
+}
+
 // Authorize adds this source's credentials (token and/or device
 // signature) to a body-less request, e.g. the relay connection.
 func (h *HTTPSource) Authorize(req *http.Request) error {

@@ -3,21 +3,20 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"ratlines/pkg/agentapi"
 	"ratlines/pkg/cert"
-	"ratlines/pkg/chat"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/mesh"
-	"ratlines/pkg/p2p"
 )
 
 // Safety actions: panic (a device revokes itself and destroys its keys),
@@ -30,47 +29,6 @@ var secretFiles = []string{"private.key", "signing.key", "device.cert", "p2p_hos
 // panicSpreadTime is how long a panicking p2p node keeps running after
 // publishing its self-revocation, so it reaches peers before it goes.
 const panicSpreadTime = 4 * time.Second
-
-// mountSafetyAPI adds the safety endpoints to the agent's local socket
-// in decentralized mode.
-func mountSafetyAPI(mux *http.ServeMux, g *p2p.Gossip, stateDir, iface string, logger *slog.Logger) {
-	mux.HandleFunc("POST /panic", func(w http.ResponseWriter, r *http.Request) {
-		if err := g.RevokeSelf("panic: revoked by the device itself"); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		logger.Warn("PANIC: self-revocation published; wiping keys and shutting down")
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprintf(w, "revocation published; wiping keys in %s\n", panicSpreadTime)
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		go func() {
-			time.Sleep(panicSpreadTime)
-			wipe(stateDir, logger)
-			if err := mesh.NewLink(iface).Delete(); err != nil {
-				logger.Warn("could not remove the WireGuard interface", "err", err)
-			}
-			os.Exit(0)
-		}()
-	})
-	byName := func(do func(key string) error) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			key, ok := g.KeyFor(r.PathValue("name"))
-			if !ok {
-				http.Error(w, "no device by that name in this node's view", http.StatusNotFound)
-				return
-			}
-			if err := do(key); err != nil {
-				http.Error(w, err.Error(), http.StatusForbidden)
-				return
-			}
-			w.WriteHeader(http.StatusOK)
-		}
-	}
-	mux.HandleFunc("POST /quarantine/{name}", byName(func(k string) error { return g.Quarantine(k, "quarantined by an admin") }))
-	mux.HandleFunc("POST /restore/{name}", byName(g.Restore))
-}
 
 // wipe destroys this device's secrets: overwritten, then removed.
 func wipe(stateDir string, logger *slog.Logger) {
@@ -94,26 +52,32 @@ func wipe(stateDir string, logger *slog.Logger) {
 // runSafety handles -panic, -quarantine and -restore from the command
 // line. With -coordinator it talks to the coordinator directly, signing
 // as this device; otherwise it asks the running decentralized agent.
-func runSafety(o sourceOpts, panicNow bool, quarantine, restore string, logger *slog.Logger) error {
-	if o.coordinator == "" {
-		c := chat.Client(chatSocketPath(o.stateDir))
-		switch {
-		case panicNow:
-			out, err := localPost(c, "/panic")
-			if err != nil {
-				return err
-			}
-			fmt.Print(out)
-			return nil
-		case quarantine != "":
-			_, err := localPost(c, "/quarantine/"+quarantine)
-			return err
-		default:
-			_, err := localPost(c, "/restore/"+restore)
+func runSafety(o sourceOpts, socket string, panicNow bool, quarantine, restore string, logger *slog.Logger) error {
+	// The running agent first (either mode): it can also wipe its keys,
+	// drop the interface and stop.
+	c := agentapi.Client(socket)
+	path := "/panic"
+	switch {
+	case quarantine != "":
+		path = "/devices/" + url.PathEscape(quarantine) + "/quarantine"
+	case restore != "":
+		path = "/devices/" + url.PathEscape(restore) + "/restore"
+	}
+	resp, err := c.Post("http://agent"+path, "application/json", nil)
+	if err == nil {
+		defer resp.Body.Close()
+		if err := agentapi.ReadError(resp); err != nil {
 			return err
 		}
+		out, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		fmt.Print(string(out))
+		return nil
+	}
+	if o.coordinator == "" {
+		return fmt.Errorf("can't reach the running agent (%s); with a coordinator, pass -coordinator to go to it directly", socket)
 	}
 
+	// No running agent: talk to the coordinator directly, as this device.
 	src, signerCert, signer, err := signedClient(o)
 	if err != nil {
 		return err
@@ -125,9 +89,9 @@ func runSafety(o sourceOpts, panicNow bool, quarantine, restore string, logger *
 		}
 		wipe(o.stateDir, logger)
 		if err := mesh.NewLink(o.iface).Delete(); err != nil {
-			logger.Warn("could not remove the WireGuard interface (stop the agent to drop its key from memory)", "err", err)
+			logger.Warn("could not remove the WireGuard interface", "err", err)
 		}
-		fmt.Println("revoked by the coordinator; keys wiped. Stop the agent if it is still running.")
+		fmt.Println("revoked by the coordinator; keys wiped.")
 		return nil
 	default:
 		name, path := quarantine, "/v1/admin/quarantine"
@@ -198,17 +162,4 @@ func coordPost(base, path string, body any, c cert.Certificate, signer *cert.Sig
 		return fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(msg)))
 	}
 	return nil
-}
-
-func localPost(c *http.Client, path string) (string, error) {
-	resp, err := c.Post("http://agent"+path, "application/json", nil)
-	if err != nil {
-		return "", errors.New("can't reach the running agent's socket (is it running with -p2p-config? with a coordinator, pass -coordinator)")
-	}
-	defer resp.Body.Close()
-	out, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("%s", strings.TrimSpace(string(out)))
-	}
-	return string(out), nil
 }

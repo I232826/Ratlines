@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -187,19 +186,12 @@ func startP2P(
 		Policy:     cfg.Policy,
 		Revoked:    gossip.IsCutOff,
 	}, logger)
-	local := &chat.Local{
-		Store:   store,
-		Self:    chat.ViewerFor(cfg.Policy, deviceCert.Roles),
-		Name:    deviceName,
-		Publish: chatSync.Publish,
-		Revoked: gossip.IsCutOff,
-		Extra:   func(mux *http.ServeMux) { mountSafetyAPI(mux, gossip, stateDir, iface, logger) },
-	}
 	go gossip.RunWatchdog(ctx, 0)
-	if err := local.Serve(ctx, chatSocketPath(stateDir)); err != nil {
-		logger.Warn("chat: local API unavailable", "err", err)
-	} else {
-		logger.Info("chat ready", "socket", chatSocketPath(stateDir), "ops", store.Len())
+	logger.Info("chat ready", "ops", store.Len())
+	// The agent API (built once the node exists) serves these.
+	p2pRT = &p2pRuntime{
+		gossip: gossip,
+		chat:   p2pChat{store: store, sync: chatSync, self: chat.ViewerFor(cfg.Policy, deviceCert.Roles), revoked: gossip.IsCutOff},
 	}
 
 	closeAll := func() error {
@@ -212,7 +204,10 @@ func startP2P(
 	return gossip, closeAll, nil
 }
 
-// chatSocketPath is where the agent serves the local chat API.
-func chatSocketPath(stateDir string) string {
-	return filepath.Join(stateDir, "chat.sock")
+// p2pRuntime is what decentralized mode hands to the agent API.
+type p2pRuntime struct {
+	gossip *p2p.Gossip
+	chat   p2pChat
 }
+
+var p2pRT *p2pRuntime

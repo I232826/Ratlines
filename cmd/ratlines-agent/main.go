@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"ratlines/pkg/agentapi"
 	"ratlines/pkg/blobstore"
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
@@ -57,6 +58,8 @@ func main() {
 		enrollURL = flag.String("enroll", "", "enroll this device by signing in with GitHub/Google/Microsoft at this enrollment server (with -name; optional -for-roles)")
 		storeDir  = flag.String("storage-dir", "", "make this device a cloud storage node, keeping encrypted chunks in this directory")
 		storeAddr = flag.String("storage-listen", "", "address the storage node listens on; use this device's mesh IP, e.g. 10.44.0.5:7070")
+		ctlSocket = flag.String("control-socket", "", "where the agent serves its local control API, for the desktop app and -chat/-panic (default: agent.sock in the state dir)")
+		ctlOwner  = flag.String("control-owner", "", "user (name or uid) who may use the control socket; the agent runs as root, the desktop app as you")
 		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
@@ -87,7 +90,7 @@ func main() {
 	}
 
 	if *chatCmd {
-		if err := runChat(dir, flag.Args()); err != nil {
+		if err := runChat(controlSocket(dir, *ctlSocket), flag.Args()); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -103,7 +106,7 @@ func main() {
 	}
 
 	if *panicNow || *quarant != "" || *restoreD != "" {
-		err := runSafety(sourceOpts{coordinator: *server, certFile: *certFile, stateDir: dir, iface: *iface}, *panicNow, *quarant, *restoreD, logger)
+		err := runSafety(sourceOpts{coordinator: *server, certFile: *certFile, stateDir: dir, iface: *iface}, controlSocket(dir, *ctlSocket), *panicNow, *quarant, *restoreD, logger)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -206,6 +209,32 @@ func main() {
 		if err := startStorageNode(ctx, *storeDir, *storeAddr, logger); err != nil {
 			fatal(logger, err)
 		}
+	}
+
+	api := &agentapi.Server{Node: n, Mode: "static"}
+	switch s := src.(type) {
+	case *coord.HTTPSource:
+		api.Mode, api.Chat, api.Safety, api.Admin = "coordinator", coordChat{s}, coordSafety{s}, coordAdmin{s}
+	default:
+		if p2pRT != nil {
+			api.Mode, api.Chat, api.Safety = "p2p", p2pRT.chat, p2pSafety{p2pRT.gossip}
+		}
+	}
+	api.AfterPanic = func() {
+		if api.Mode == "p2p" {
+			time.Sleep(panicSpreadTime) // let the self-revocation reach peers
+		}
+		logger.Warn("PANIC: revoked; wiping keys and shutting down")
+		wipe(dir, logger)
+		if err := link.Delete(); err != nil {
+			logger.Warn("could not remove the WireGuard interface", "err", err)
+		}
+		os.Exit(0)
+	}
+	if err := agentapi.Serve(ctx, api.Handler(), controlSocket(dir, *ctlSocket), *ctlOwner); err != nil {
+		logger.Warn("control API unavailable", "err", err)
+	} else {
+		logger.Info("control API", "socket", controlSocket(dir, *ctlSocket), "mode", api.Mode)
 	}
 
 	logger.Info("starting", "device", *name, "pubkey", id.PublicKey.String(), "iface", *iface)
@@ -380,6 +409,14 @@ func startStorageNode(ctx context.Context, dir, addr string, logger *slog.Logger
 		}
 	}()
 	return nil
+}
+
+// controlSocket is where the agent API lives.
+func controlSocket(stateDir, flagValue string) string {
+	if flagValue != "" {
+		return flagValue
+	}
+	return filepath.Join(stateDir, "agent.sock")
 }
 
 func fileExists(path string) bool {
