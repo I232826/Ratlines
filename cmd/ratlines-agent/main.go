@@ -51,6 +51,7 @@ func main() {
 		quarant   = flag.String("quarantine", "", "cut off the named device until restored (needs admin/revoke rights)")
 		restoreD  = flag.String("restore", "", "lift the named device's quarantine (needs admin/revoke rights)")
 		useRelay  = flag.Bool("relay", true, "fall back to relaying WireGuard through the coordinator (or, in decentralized mode, through libp2p) for peers that can't be reached directly")
+		enrollURL = flag.String("enroll", "", "enroll this device by signing in with GitHub/Google/Microsoft at this enrollment server (with -name; optional -for-roles)")
 		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
@@ -82,6 +83,14 @@ func main() {
 
 	if *chatCmd {
 		if err := runChat(dir, flag.Args()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *enrollURL != "" {
+		if err := runEnroll(*enrollURL, *name, dir, *forRoles); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

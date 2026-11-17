@@ -224,6 +224,10 @@ device behind it is only reachable through the coordinator's relay. And
 `-advertise`: endpoints come from the libp2p connections, and the
 symmetric-NAT device is relayed by the always-on node.
 
+`testnet/run-enroll.sh` enrolls a device against a fake GitHub: it signs
+in, confirms the code, gets a certificate and mesh IP, and joins the mesh
+with no token; an identity that isn't allowed gets nothing.
+
 `testnet/run-deadman.sh` cuts the grace to 15 s: a silent phone is
 quarantined and stays out when it comes back until an admin restores
 it, a silent guest is revoked for good, and a device running `-panic`
@@ -236,6 +240,58 @@ one signed by an untrusted key, gets nothing.
 All of them require Docker usable by the current user, the `wireguard` kernel
 module, and `/dev/net/tun`. Set `RATLINES_WORK` to place scratch files
 off the root filesystem if space is tight.
+
+## Enrolling devices by signing in
+
+Instead of signing certificates by hand, devices can enroll by signing in
+with GitHub, Google or Microsoft:
+
+```
+ratlines-agent -enroll https://coord.example.org -name my-laptop
+```
+
+The device makes its keys (they never leave it), prints a link and a
+code, and waits. Open the link on any device, sign in, check the code
+matches, and approve. The device gets a 30-day certificate with the
+roles its owner is allowed; with a coordinator it's also registered and
+given a free mesh IP.
+
+**Server side.** With a coordinator, add `-enroll-config enroll.json`
+to `ratlines-coord`; without one, run `ratlines-enroll -config
+enroll.json -tls-cert … -tls-key …`.
+
+```json
+{
+  "public_url": "https://coord.example.org",
+  "providers": {
+    "github":    {"client_id": "…", "client_secret": "…"},
+    "google":    {"client_id": "…", "client_secret": "…", "issuer": "https://accounts.google.com"},
+    "microsoft": {"client_id": "…", "client_secret": "…", "issuer": "https://login.microsoftonline.com/common/v2.0"}
+  },
+  "signing_key_dir": "/var/lib/ratlines/enroll",
+  "mesh_cidr": "10.44.0.0/24",
+  "allow": [
+    {"identity": "github:your-login",              "roles": ["desktop", "mobile"]},
+    {"identity": "google:email:you@gmail.com",     "roles": ["mobile"]},
+    {"identity": "microsoft:sub:<account id>",     "roles": ["desktop"]}
+  ]
+}
+```
+
+- Register an OAuth app with each provider and set its redirect/callback
+  URL to `<public_url>/v1/enroll/callback`. Client secrets can come from
+  `RATLINES_GITHUB_CLIENT_SECRET` etc. instead of the file.
+- The server signs with its **own** owner key, logged at start: add it to
+  the coordinator's `-trust-anchors` (and every node's `trust_anchors` in
+  decentralized mode). Removing it later cuts off everything it issued
+  without touching your other owners.
+- Identities: `github:<login>`, `<provider>:email:<address>` (only for
+  emails the provider marks verified) or `<provider>:sub:<account id>`.
+  **Microsoft:** its email claim isn't guaranteed verified, so match
+  Microsoft users by `sub`. Anyone who signs in but isn't allowed is
+  shown the exact strings to add.
+- A name enrolled by one identity can only be re-enrolled by the same
+  identity; doing so revokes the device's old key.
 
 ## When a device is lost or stolen
 

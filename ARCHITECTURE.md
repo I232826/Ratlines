@@ -38,6 +38,23 @@ held) public key to that identity. After enrollment, the device's trust
 does not depend on any server staying online — it depends on that cert,
 which peers can verify directly against each other.
 
+### Login-based enrollment (built)
+
+`ratlines-agent -enroll URL -name NAME` (`pkg/enroll`), served by
+`ratlines-coord -enroll-config` or the standalone `ratlines-enroll`.
+Providers: GitHub (its OAuth API), and Google / Microsoft / others via
+generic OpenID Connect. It's a device-code style flow, so devices without
+a browser can enroll: the device prints a link and a short code; whoever
+opens the link signs in and must confirm the code matches before
+anything is issued (that confirmation is what stops someone getting you
+to approve *their* device). PKCE is used throughout; identity comes from
+the provider's user API / userinfo endpoint with the freshly issued
+access token. Emails count only when the provider says they're verified
+— Microsoft's aren't reliably, so Microsoft users are matched by account
+ID. The server signs 30-day certificates with its own, separately
+revocable owner key, and with a coordinator also registers the device
+(free mesh IP, `enrolled_by`).
+
 ### Offline enrollment (built)
 
 Before OIDC is wired, enrollment works offline via the CLI:

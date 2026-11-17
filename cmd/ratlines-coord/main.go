@@ -24,6 +24,7 @@ import (
 
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
+	"ratlines/pkg/enroll"
 	"ratlines/pkg/webui"
 )
 
@@ -35,6 +36,7 @@ func main() {
 		tlsCert   = flag.String("tls-cert", "", "path to TLS certificate file")
 		tlsKey    = flag.String("tls-key", "", "path to TLS private key file")
 		corsAllow = flag.String("cors-origin", "", "allowed CORS origin (empty = same-origin only)")
+		enrollCfg = flag.String("enroll-config", "", "enable login-based enrollment (GitHub/Google/Microsoft) with this config file")
 		watchdog  = flag.Duration("watchdog-interval", coord.DefaultWatchdogInterval, "how often to check the dead-man's switch (roles' heartbeat_grace)")
 		anchors   = flag.String("trust-anchors", "", "comma-separated owner signing keys (hex); enables per-device auth with signed requests")
 	)
@@ -73,6 +75,22 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/", srv.Handler())
 	mux.Handle("/ui/", http.StripPrefix("/ui", webui.Handler()))
+	if *enrollCfg != "" {
+		ecfg, err := enroll.LoadConfig(*enrollCfg)
+		if err != nil {
+			logger.Error("enrollment config", "err", err)
+			os.Exit(1)
+		}
+		es, err := enroll.New(context.Background(), ecfg, srv, logger)
+		if err != nil {
+			logger.Error("enrollment", "err", err)
+			os.Exit(1)
+		}
+		mux.Handle("/v1/enroll/", es.Handler())
+		logger.Info("login-based enrollment on",
+			"signing_key", es.SigningKey(),
+			"note", "add this key to -trust-anchors (and every node's trust anchors) so enrolled devices are trusted")
+	}
 
 	var handler http.Handler = mux
 	handler = coord.CORSMiddleware(*corsAllow, handler)

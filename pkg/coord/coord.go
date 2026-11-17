@@ -39,6 +39,10 @@ type Device struct {
 	LocalEndpoints []string `json:"local_endpoints,omitempty"`
 	// Roles this device holds; permissions are the union of them.
 	Roles []string `json:"roles"`
+	// EnrolledBy is the identity that enrolled this device through
+	// login-based enrollment (e.g. "github:anyrat"); only it may
+	// re-enroll the same name.
+	EnrolledBy string `json:"enrolled_by,omitempty"`
 }
 
 // Validate checks the device is well-formed enough to build config from.

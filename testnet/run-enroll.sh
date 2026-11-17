@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Login-based enrollment, end to end, against a fake GitHub (fakeidp).
+#
+#   laptop runs -enroll -> a "browser" signs in and confirms the code ->
+#   laptop gets a cert + mesh IP -> joins the mesh with no token at all.
+#   An identity that isn't allowed gets nothing.
+#
+# Requires: docker, the wireguard kernel module, a Go toolchain.
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORK="$(mktemp -d ${RATLINES_WORK:+-p "$RATLINES_WORK"})"
+CTX="$WORK/ctx"
+IMAGE=ratlines-test:latest
+NET=rlenroll
+P=rlenroll
+
+PASS=0
+FAIL=0
+cleanup() {
+  if [ "${FAIL:-0}" -gt 0 ]; then
+    echo; echo "--- diagnostics ---"
+    docker logs "$P-coord" 2>&1 | grep -iE "enroll|warn|error" | tail -6 | sed 's/^/  [coord] /'
+    for f in "$WORK"/*.out; do [ -f "$f" ] && sed "s|^|  [$(basename "$f")] |" "$f" | tail -8; done
+  fi
+  echo; echo "--- cleaning up ---"
+  for c in coord idp srv laptop mallory browser; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
+  docker network rm "$NET" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+ok()  { echo "  PASS: $1"; PASS=$((PASS+1)); }
+bad() { echo "  FAIL: $1"; FAIL=$((FAIL+1)); }
+check() {
+  local desc="$1" expect="$2" out; shift 2
+  if out=$("$@" 2>&1); then
+    if [[ "$expect" == yes ]]; then ok "$desc"; else bad "$desc (expected failure, but it succeeded)"; echo "$out" | tail -3 | sed 's/^/      /'; fi
+  else
+    if [[ "$expect" == no ]]; then ok "$desc"; else bad "$desc (expected success, but it failed)"; echo "$out" | tail -3 | sed 's/^/      /'; fi
+  fi
+}
+eventually() { local n="$1"; shift; for _ in $(seq 1 "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; "$@"; }
+agent() { docker run --rm --network none -v "$WORK/$1:/state" "$IMAGE" ratlines-agent -state-dir /state "${@:2}"; }
+# browser <login-url>: sign in with GitHub, confirm, print the final page
+browser() {
+  docker run --rm --network "$NET" "$IMAGE" sh -c '
+    page=$(curl -sL -c /tmp/j -b /tmp/j "$1/github")
+    id=$(echo "$page" | grep -o "name=\"id\" value=\"[^\"]*\"" | cut -d\" -f4)
+    tok=$(echo "$page" | grep -o "name=\"token\" value=\"[^\"]*\"" | cut -d\" -f4)
+    echo "$page" | grep -o "class=\"code\">[^<]*" | head -1
+    [ -n "$tok" ] || { echo "NO-CONFIRM-FORM"; echo "$page" | grep -o "<code>[^<]*"; exit 1; }
+    curl -s -X POST -d "id=$id" -d "token=$tok" "'"http://$P-coord:8080"'/v1/enroll/confirm" | grep -o "<h1>[^<]*"
+  ' sh "$1"
+}
+
+echo "=== building binaries and image ==="
+mkdir -p "$CTX/bin"
+( cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath -o "$CTX/bin/ratlines-agent" ./cmd/ratlines-agent ) || exit 1
+( cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath -o "$CTX/bin/ratlines-coord" ./cmd/ratlines-coord ) || exit 1
+( cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath -o "$CTX/bin/fakeidp" ./testnet/fakeidp ) || exit 1
+sed 's#COPY bin/ratlines-agent bin/ratlines-coord /usr/local/bin/#COPY bin/ratlines-agent bin/ratlines-coord bin/fakeidp /usr/local/bin/#' "$REPO_ROOT/testnet/Dockerfile" > "$CTX/Dockerfile"
+docker build --network=host -q -t "$IMAGE" "$CTX" >/dev/null || exit 1
+docker network rm "$NET" >/dev/null 2>&1 || true
+docker network create --subnet 172.31.80.0/24 "$NET" >/dev/null || exit 1
+
+echo "=== keys: the enrollment server's own owner key, and a manual srv ==="
+mkdir -p "$WORK/enrollkey" "$WORK/srv" "$WORK/laptop" "$WORK/mallory" "$WORK/owner"
+ENROLL_KEY=$(agent enrollkey -gen-signing-key) || exit 1
+OWNER=$(agent owner -gen-signing-key) || exit 1
+SRVKEY=$(agent srv -show-key) || exit 1
+SRVSIG=$(agent srv -gen-signing-key) || exit 1
+agent owner -sign-cert -for-name srv -for-key "$SRVKEY" -for-signing-key "$SRVSIG" -for-roles server > "$WORK/srv/device.cert" || exit 1
+
+cat > "$WORK/network.json" <<JSON
+{"policy": {"roles": [
+   {"name": "server",  "rules": [{"to": ["server","desktop"]}]},
+   {"name": "desktop", "rules": [{"to": ["server","desktop"]}]}]},
+ "devices": [{"name": "srv", "public_key": "$SRVKEY", "mesh_ip": "10.44.0.1", "roles": ["server"]}]}
+JSON
+cat > "$WORK/enroll.json" <<JSON
+{"public_url": "http://$P-coord:8080",
+ "providers": {"github": {"client_id": "test-client", "client_secret": "test-secret",
+                          "web_base": "http://$P-idp:9000", "api_base": "http://$P-idp:9000"}},
+ "signing_key_dir": "/work/enrollkey",
+ "mesh_cidr": "10.44.0.0/24",
+ "allow": [{"identity": "github:anyrat", "roles": ["desktop"]}]}
+JSON
+
+echo "=== fake GitHub, coordinator with enrollment, srv ==="
+docker run -d --name "$P-idp" --network "$NET" "$IMAGE" fakeidp -addr :9000 >/dev/null || exit 1
+docker run -d --name "$P-coord" --network "$NET" -v "$WORK:/work" "$IMAGE" \
+  ratlines-coord -addr :8080 -state /work/network.json -trust-anchors "$OWNER,$ENROLL_KEY" \
+  -enroll-config /work/enroll.json >/dev/null || exit 1
+sleep 1
+docker run -d --name "$P-srv" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/srv:/state" \
+  "$IMAGE" ratlines-agent -name srv -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 \
+  -advertise "$P-srv:51820" -sync-interval 2s >/dev/null || exit 1
+
+echo
+echo "=== laptop enrolls by signing in ==="
+docker run -d --name "$P-laptop" --network "$NET" -v "$WORK/laptop:/state" "$IMAGE" \
+  ratlines-agent -state-dir /state -enroll "http://$P-coord:8080" -name laptop >/dev/null || exit 1
+login_url() { docker logs "$P-laptop" 2>&1 | grep -o 'http://[^ ]*/v1/enroll/login/[0-9a-f]*' | head -1; }
+code() { docker logs "$P-laptop" 2>&1 | grep -o '[A-Z2-9]\{3\}-[A-Z2-9]\{3\}' | head -1; }
+check "the device prints a login link and code" yes eventually 10 bash -c "[ -n \"\$(docker logs $P-laptop 2>&1 | grep -o '/v1/enroll/login/')\" ]"
+URL=$(login_url); CODE=$(code)
+check "no certificate before anyone signs in" yes bash -c "[ ! -e '$WORK/laptop/device.cert' ]"
+browser "$URL" > "$WORK/browser.out" 2>&1
+check "the confirm page shows the device's code ($CODE)" yes grep -q "$CODE" "$WORK/browser.out"
+check "confirmation page says enrolled"     yes grep -q "laptop is enrolled" "$WORK/browser.out"
+check "laptop receives its certificate"     yes eventually 10 bash -c "[ -s '$WORK/laptop/device.cert' ]"
+# The cert is 0600, owned by the container's root: read it from a container.
+check "certificate grants desktop, issued by the enrollment key" yes bash -c "docker run --rm -v '$WORK/laptop:/state' $IMAGE cat /state/device.cert | jq -e '.roles == [\"desktop\"] and .issuer == \"$ENROLL_KEY\"'"
+check "coordinator registered laptop with a mesh IP" yes bash -c "jq -e '.devices[] | select(.name==\"laptop\" and .mesh_ip==\"10.44.0.2\" and .enrolled_by==\"github:anyrat\")' '$WORK/network.json'"
+docker logs "$P-laptop" > "$WORK/laptop-enroll.out" 2>&1
+
+echo
+echo "=== the enrolled laptop joins with no token ==="
+docker rm -f "$P-laptop" >/dev/null
+docker run -d --name "$P-laptop" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/laptop:/state" \
+  "$IMAGE" ratlines-agent -name laptop -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 \
+  -advertise "$P-laptop:51820" -sync-interval 2s >/dev/null || exit 1
+check "laptop -> srv over the mesh" yes eventually 20 docker exec "$P-laptop" ping -c 2 -W 2 10.44.0.1
+
+echo
+echo "=== an identity that isn't allowed gets nothing ==="
+docker exec "$P-idp" sh -c 'wget -q -O- --post-data= "http://localhost:9000/set-user?login=mallory"' >/dev/null 2>&1 \
+  || docker run --rm --network "$NET" "$IMAGE" curl -s -X POST "http://$P-idp:9000/set-user?login=mallory" >/dev/null
+docker run -d --name "$P-mallory" --network "$NET" -v "$WORK/mallory:/state" "$IMAGE" \
+  ratlines-agent -state-dir /state -enroll "http://$P-coord:8080" -name sneaky >/dev/null || exit 1
+check "mallory's device gets a link" yes eventually 10 bash -c "[ -n \"\$(docker logs $P-mallory 2>&1 | grep -o '/v1/enroll/login/')\" ]"
+MURL=$(docker logs "$P-mallory" 2>&1 | grep -o 'http://[^ ]*/v1/enroll/login/[0-9a-f]*' | head -1)
+browser "$MURL" > "$WORK/mallory.out" 2>&1
+check "no confirm form for an identity that isn't allowed" yes grep -q "NO-CONFIRM-FORM" "$WORK/mallory.out"
+check "the refusal names the identity an admin could allow" yes grep -q "github:mallory" "$WORK/mallory.out"
+check "no certificate for mallory" yes bash -c "sleep 3; [ ! -e '$WORK/mallory/device.cert' ]"
+check "not registered" yes bash -c "! jq -e '.devices[] | select(.name==\"sneaky\")' '$WORK/network.json'"
+
+echo
+echo "======================================="
+echo " passed: $PASS   failed: $FAIL"
+echo "======================================="
+[ "$FAIL" -eq 0 ]
