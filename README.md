@@ -402,6 +402,9 @@ android/build-core.sh                 # Go engine → app/src/main/jniLibs (need
 cd android && ./gradlew assembleDebug
 ```
 
+- **Keys:** sealed on disk under a key held by the Android Keystore
+  (StrongBox where available). Settings shows which; Panic and "Start
+  over" destroy it.
 - **Joining:** sign in at the network's enrollment server
   (GitHub/Google/Microsoft), or show an owner the phone's two keys and
   paste the certificate they sign.

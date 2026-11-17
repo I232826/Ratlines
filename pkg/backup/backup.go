@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"ratlines/pkg/secretfile"
 	"sort"
 	"strings"
 	"time"
@@ -59,7 +60,8 @@ type Bundle struct {
 func Collect(stateDir string) (*Bundle, error) {
 	b := &Bundle{Version: 1, Created: time.Now().UTC().Truncate(time.Second), Files: map[string][]byte{}}
 	for _, name := range Files {
-		raw, err := os.ReadFile(filepath.Join(stateDir, name))
+		// Key files are read unsealed (the backup is protected its own way).
+		raw, err := secretfile.Read(filepath.Join(stateDir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}

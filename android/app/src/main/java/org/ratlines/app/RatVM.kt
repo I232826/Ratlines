@@ -101,8 +101,18 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Set when this phone's sealed keys can't be opened (Keystore key gone). */
+    private val _locked = MutableStateFlow(false)
+    val locked: StateFlow<Boolean> = _locked.asStateFlow()
+
     suspend fun reload() {
-        val keys = io { Core.op("keys") as JSONObject }
+        val keys = try {
+            io { Core.op("keys") as JSONObject }
+        } catch (e: Core.Error) {
+            if (e.message?.contains("sealed") == true) { _locked.value = true; return }
+            throw e
+        }
+        _locked.value = false
         val cfg = io { Core.op("config.get") as? JSONObject } ?: JSONObject()
         val cert = keys.optJSONObject("cert")
         _identity.value = Identity(
@@ -230,8 +240,27 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         notify("Revoked. This phone's keys are being destroyed.")
         delay(6000)
         disconnect()
+        destroyVault()
+    }
+
+    /** Starts over with a new identity: the old keys become unreadable. */
+    fun reset() = act {
+        disconnect()
+        io { Core.op("reset") }
+        destroyVault()
+    }
+
+    private suspend fun destroyVault() {
+        io {
+            Vault.destroy(getApplication())
+            val key = Vault.dataKey(getApplication())
+            Core.op("unlock") { put("key", android.util.Base64.encodeToString(key, android.util.Base64.NO_WRAP)) }
+            key.fill(0)
+        }
         reload()
     }
+
+    val strongBox: Boolean get() = Vault.strongBox()
 
     private fun parseStatus(o: JSONObject) = Status(
         name = o.optString("name"),

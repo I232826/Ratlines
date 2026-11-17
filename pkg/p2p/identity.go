@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"ratlines/pkg/secretfile"
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 )
@@ -26,7 +27,7 @@ const hostKeyFile = "p2p_host.key"
 func LoadOrCreateHostKey(dir string) (crypto.PrivKey, error) {
 	path := filepath.Join(dir, hostKeyFile)
 
-	raw, err := os.ReadFile(path)
+	raw, err := secretfile.Read(path)
 	switch {
 	case err == nil:
 		key, err := crypto.UnmarshalPrivateKey(raw)
@@ -49,7 +50,7 @@ func LoadOrCreateHostKey(dir string) (crypto.PrivKey, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("p2p: create state dir: %w", err)
 	}
-	if err := os.WriteFile(path, out, 0o600); err != nil {
+	if err := secretfile.Write(path, out, 0o600); err != nil {
 		return nil, fmt.Errorf("p2p: write host key: %w", err)
 	}
 	return priv, nil

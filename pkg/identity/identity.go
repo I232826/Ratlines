@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"ratlines/pkg/secretfile"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
@@ -31,7 +32,7 @@ func New() (*Identity, error) {
 
 // Load reads an Identity previously written by Save from dir.
 func Load(dir string) (*Identity, error) {
-	raw, err := os.ReadFile(privateKeyPath(dir))
+	raw, err := secretfile.Read(privateKeyPath(dir))
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +73,7 @@ func (id *Identity) Save(dir string) error {
 		return fmt.Errorf("identity: create dir: %w", err)
 	}
 	path := privateKeyPath(dir)
-	if err := os.WriteFile(path, []byte(id.PrivateKey.String()), 0o600); err != nil {
+	if err := secretfile.Write(path, []byte(id.PrivateKey.String()), 0o600); err != nil {
 		return fmt.Errorf("identity: write private key: %w", err)
 	}
 	return nil

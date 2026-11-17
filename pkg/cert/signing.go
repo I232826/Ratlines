@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"ratlines/pkg/secretfile"
 )
 
 const signingKeyFile = "signing.key"
@@ -31,7 +32,7 @@ func NewSigningIdentity() (*SigningIdentity, error) {
 
 // LoadSigningIdentity reads a signing key previously saved by Save.
 func LoadSigningIdentity(dir string) (*SigningIdentity, error) {
-	raw, err := os.ReadFile(signingKeyPath(dir))
+	raw, err := secretfile.Read(signingKeyPath(dir))
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +76,7 @@ func (si *SigningIdentity) Save(dir string) error {
 		return fmt.Errorf("cert: create dir: %w", err)
 	}
 	encoded := hex.EncodeToString(si.Private.Seed())
-	return os.WriteFile(signingKeyPath(dir), []byte(encoded), 0o600)
+	return secretfile.Write(signingKeyPath(dir), []byte(encoded), 0o600)
 }
 
 // PublicKeyHex returns the public key as a hex string, used as the

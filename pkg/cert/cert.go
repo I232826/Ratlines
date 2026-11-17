@@ -27,11 +27,11 @@ type Certificate struct {
 	Name       string   `json:"name"`
 	PublicKey  string   `json:"public_key"`  // WireGuard public key (base64)
 	SigningKey string   `json:"signing_key"` // device's own Ed25519 public key (hex)
-	Roles     []string `json:"roles"`
-	IssuedAt  int64    `json:"issued_at"`  // unix seconds
-	ExpiresAt int64    `json:"expires_at"` // unix seconds; 0 = no expiry
-	Issuer    string   `json:"issuer"`     // issuer's Ed25519 public key (hex)
-	Signature string   `json:"signature"`  // Ed25519 signature over the payload (hex)
+	Roles      []string `json:"roles"`
+	IssuedAt   int64    `json:"issued_at"`  // unix seconds
+	ExpiresAt  int64    `json:"expires_at"` // unix seconds; 0 = no expiry
+	Issuer     string   `json:"issuer"`     // issuer's Ed25519 public key (hex)
+	Signature  string   `json:"signature"`  // Ed25519 signature over the payload (hex)
 }
 
 // certPayload is the canonical form that gets signed — everything in a
@@ -40,21 +40,21 @@ type certPayload struct {
 	Name       string   `json:"name"`
 	PublicKey  string   `json:"public_key"`
 	SigningKey string   `json:"signing_key"`
-	Roles     []string `json:"roles"`
-	IssuedAt  int64    `json:"issued_at"`
-	ExpiresAt int64    `json:"expires_at"`
-	Issuer    string   `json:"issuer"`
+	Roles      []string `json:"roles"`
+	IssuedAt   int64    `json:"issued_at"`
+	ExpiresAt  int64    `json:"expires_at"`
+	Issuer     string   `json:"issuer"`
 }
 
 func (c Certificate) payload() certPayload {
 	return certPayload{
-		Name:      c.Name,
-		PublicKey: c.PublicKey,
+		Name:       c.Name,
+		PublicKey:  c.PublicKey,
 		SigningKey: c.SigningKey,
-		Roles:     c.Roles,
-		IssuedAt:  c.IssuedAt,
-		ExpiresAt: c.ExpiresAt,
-		Issuer:    c.Issuer,
+		Roles:      c.Roles,
+		IssuedAt:   c.IssuedAt,
+		ExpiresAt:  c.ExpiresAt,
+		Issuer:     c.Issuer,
 	}
 }
 
@@ -80,9 +80,9 @@ func SignCertificate(
 		Name:       name,
 		PublicKey:  wgPubKey,
 		SigningKey: deviceSigningKey,
-		Roles:     roles,
-		IssuedAt:  now.Unix(),
-		Issuer:    issuer.PublicKeyHex(),
+		Roles:      roles,
+		IssuedAt:   now.Unix(),
+		Issuer:     issuer.PublicKeyHex(),
 	}
 	if !expiresAt.IsZero() {
 		c.ExpiresAt = expiresAt.Unix()

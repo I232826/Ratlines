@@ -39,6 +39,7 @@ import (
 	"ratlines/pkg/mesh"
 	"ratlines/pkg/node"
 	"ratlines/pkg/relay"
+	"ratlines/pkg/secretfile"
 )
 
 // Config is what the app stores about how this device joins.
@@ -112,6 +113,7 @@ type Request struct {
 	Method string          `json:"method,omitempty"`
 	Path   string          `json:"path,omitempty"`
 	Body   json.RawMessage `json:"body,omitempty"`
+	Key    []byte          `json:"key,omitempty"` // unlock: base64
 }
 
 // Response is the answer: Error set, or Result.
@@ -141,6 +143,20 @@ func (e *Engine) Call(req []byte) []byte {
 
 func (e *Engine) do(r Request) (any, error) {
 	switch r.Op {
+	case "unlock":
+		// The data key that seals this device's private keys on disk,
+		// unwrapped by the app from the Android Keystore.
+		return secretfile.Sealing(), secretfile.SetKey(r.Key)
+	case "reset":
+		// This device's keys can't be opened (or the user wants a new
+		// identity): forget everything and start over.
+		e.Stop()
+		agent.Wipe(e.dir, e.logger)
+		_ = os.Remove(filepath.Join(e.dir, configFile))
+		e.mu.Lock()
+		e.panicked = false
+		e.mu.Unlock()
+		return nil, nil
 	case "config.get":
 		return e.config()
 	case "config.set":

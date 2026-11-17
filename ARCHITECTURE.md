@@ -78,12 +78,17 @@ The certificate is checked at two levels in the gossip layer:
   device's Ed25519 key (bound in the cert), proving the publisher is
   the cert holder — not someone replaying another device's cert.
 
-The design calls for Android devices to keep their private key in
-hardware-backed storage (Android Keystore / StrongBox), so a stolen or
-rooted phone doesn't trivially yield the raw key file. *Not done yet:*
-the app keeps its keys in its private files directory (sandboxed, but
-not hardware-backed). WireGuard needs the raw key, so this means
-encrypting the key file with a Keystore key.
+On Android the private keys are sealed at rest (`pkg/secretfile`):
+the WireGuard, signing and libp2p keys are stored encrypted
+(XChaCha20-Poly1305, bound to the file name) under a random data key.
+That data key is kept on disk only wrapped by a non-exportable AES key
+in the Android Keystore, in StrongBox where the phone has it. A copy of
+the app's files is useless without that phone's secure hardware.
+Panic and "Start over" destroy the Keystore key, which makes every copy
+unreadable at once. If the Keystore key goes missing (for example, app
+data restored on another phone), the app says so and offers to start
+over. On Linux, where the agent runs as root, key files stay plain
+(mode 0600).
 
 ### Android (built)
 

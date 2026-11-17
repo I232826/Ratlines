@@ -33,6 +33,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import org.ratlines.app.ui.ChatScreen
+import org.ratlines.app.ui.LockedScreen
 import org.ratlines.app.ui.DevicesScreen
 import org.ratlines.app.ui.LocalPalette
 import org.ratlines.app.ui.MeshScreen
@@ -69,12 +70,15 @@ class MainActivity : ComponentActivity() {
             RatlinesTheme {
                 val p = LocalPalette.current
                 val id by vm.identity.collectAsState()
+                val locked by vm.locked.collectAsState()
                 val toast by vm.toast.collectAsState()
                 LaunchedEffect(toast) {
                     toast?.let { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show(); vm.notify(null) }
                 }
                 Box(Modifier.fillMaxSize().background(p.bg)) {
-                    if (id.wgKey.isNotEmpty() && id.certName == null) {
+                    if (locked) {
+                        LockedScreen(vm)
+                    } else if (id.wgKey.isNotEmpty() && id.certName == null) {
                         SetupScreen(vm)
                     } else if (id.wgKey.isNotEmpty()) {
                         var tab by rememberSaveable { mutableIntStateOf(0) }

@@ -33,6 +33,7 @@ fun SettingsScreen(vm: RatVM) {
     var p2p by remember { mutableStateOf("") }
     var logs by remember { mutableStateOf<String?>(null) }
     var panic by remember { mutableStateOf(false) }
+    var reset by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val p = LocalPalette.current
 
@@ -48,6 +49,7 @@ fun SettingsScreen(vm: RatVM) {
             if (id.certExpires > 0) Fact("Valid until", java.text.DateFormat.getDateInstance().format(java.util.Date(id.certExpires * 1000)))
             Eyebrow("WireGuard key")
             SelectionContainer { Text(id.wgKey, fontFamily = Fonts.Mono, fontSize = 12.sp) }
+            Fact("Keys sealed by", remember { if (vm.strongBox) "StrongBox (secure chip)" else "Android Keystore" })
         }
         BfCard {
             Text("Network", style = MaterialTheme.typography.titleLarge)
@@ -71,7 +73,17 @@ fun SettingsScreen(vm: RatVM) {
             Dim("Panic revokes this phone across the whole network and destroys its keys, certificate and chat. It can't be undone: the phone has to be enrolled again.")
             Secondary("Panic: revoke this phone…", { panic = true }, danger = true, enabled = vpn is RatlinesVpn.State.On)
             if (vpn !is RatlinesVpn.State.On) Dim("Connect first, so the revocation reaches the network.")
+            Secondary("Start over with new keys…", { reset = true }, danger = true)
         }
+    }
+    if (reset) {
+        AlertDialog(
+            onDismissRequest = { reset = false },
+            title = { Text("Start over?") },
+            text = { Text("This phone forgets its keys and certificate and gets new ones; it has to join the network again. Unlike Panic, the network isn't told — revoke the old identity from an admin device.") },
+            confirmButton = { Secondary("Start over", { reset = false; vm.reset() }, danger = true) },
+            dismissButton = { Secondary("Cancel", { reset = false }) },
+        )
     }
     if (panic) {
         var typed by remember { mutableStateOf("") }

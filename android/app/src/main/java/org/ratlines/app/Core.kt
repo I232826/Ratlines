@@ -22,6 +22,10 @@ object Core {
         if (!ready) synchronized(this) {
             if (!ready) {
                 init(ctx.applicationContext.filesDir.absolutePath.toByteArray())
+                // Seal the private keys with the Keystore before anything reads them.
+                val key = Vault.dataKey(ctx.applicationContext)
+                op("unlock") { put("key", android.util.Base64.encodeToString(key, android.util.Base64.NO_WRAP)) }
+                key.fill(0)
                 ready = true
             }
         }
