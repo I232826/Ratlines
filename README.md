@@ -39,6 +39,8 @@ not built.
 | `pkg/node` | Runtime tying the above together |
 | `pkg/cert` | Ed25519 signing identities and per-device certificates |
 | `pkg/p2p` | libp2p host, NAT traversal, and gossip-backed network state |
+| `pkg/agentapi` | The agent's local control API (unix socket) used by the app and CLI |
+| `desktop/` | The Linux desktop app (GTK 4 / libadwaita) |
 | `pkg/store`, `pkg/revocation` | Placeholders — CRDT store and tombstone gossip |
 
 ## Running a node
@@ -337,6 +339,42 @@ first start too — **back it up**: without it no file can be decrypted.
 Listen on the mesh (or add `tls_cert`/`tls_key`) so passwords don't
 cross a network in the clear.
 
+## The desktop app
+
+`desktop/ratlines-app` is the Ratlines app for Linux: your mesh and its
+peers, devices (with quarantine/restore/revoke for admins), chat, your
+files in the cloud, the network's roles and revocations, and a panic
+button — in the Burrowfolk look, following the system's light/dark
+setting.
+
+```
+desktop/install.sh            # into ~/.local: app, launcher, icon, fonts
+desktop/install.sh uninstall
+```
+
+It needs Python 3 with GTK 4 and libadwaita bindings (Fedora:
+`python3-gobject gtk4 libadwaita`; Debian/Ubuntu: `python3-gi
+gir1.2-gtk-4.0 gir1.2-adw-1`).
+
+The app talks to the agent running on the same machine over the agent's
+control socket. The agent runs as root, so hand the socket to your user:
+
+```
+ratlines-agent ... -control-socket /run/ratlines/agent.sock -control-owner $USER
+```
+
+The socket is mode 0600; only that user (and root) can use it. The app
+looks for `/run/ratlines/agent.sock`, then
+`~/.local/state/ratlines/agent.sock`; set another path in Settings or
+with `RATLINES_SOCKET`. Files go straight to the cloud server set in
+Settings (the session cookie is kept in `~/.config/ratlines`, mode 0600).
+
+To work on the app without real devices, `testnet/dev-desktop.sh up`
+starts a small network in Docker — coordinator, cloud with MariaDB and
+two storage nodes, a server, a phone and "laptop", whose socket is
+mounted onto this machine — and prints how to run the app against it.
+`testnet/dev-desktop.sh down` removes it.
+
 ## When a device is lost or stolen
 
 ```
@@ -345,8 +383,9 @@ ratlines-agent -quarantine NAME       # cut a device off until restored (admin)
 ratlines-agent -restore NAME          # lift a quarantine (admin)
 ```
 
-Add `-coordinator URL` when using a coordinator; without it they go
-through the running decentralized agent. Roles can also do this
+These go through the running agent (either mode). If the agent isn't
+running, add `-coordinator URL` to go to the coordinator directly. The
+desktop app has the same actions on its Devices and Settings pages. Roles can also do this
 automatically: see the dead-man's switch in ROLES.md.
 
 ## Known gaps

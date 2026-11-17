@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ratlines
+Comment=Your mesh, devices, chat and files
+Exec=ratlines-app
+Icon=org.ratlines.Ratlines
+Terminal=false
+Categories=Network;GTK;
+Keywords=wireguard;mesh;vpn;chat;cloud;
+StartupWMClass=org.ratlines.Ratlines

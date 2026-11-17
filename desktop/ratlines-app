@@ -1,0 +1,1257 @@
+#!/usr/bin/env python3
+# Ratlines — the desktop app.
+"""Ratlines on the desktop: your mesh, devices, chat, files and admin in one
+window, in the Burrowfolk look (cream by day, ink by night).
+
+It talks to the Ratlines agent running on this machine over the agent's
+control socket (start the agent with -control-owner $USER so this app may
+use it), and to a Ratlines cloud server over HTTP(S) for files."""
+
+import http.client
+import http.cookies
+import json
+import math
+import os
+import socket
+import ssl
+import threading
+import time
+import urllib.parse
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+
+APP_ID = "org.ratlines.Ratlines"
+POLL_SECONDS = 4
+
+
+# ── settings ─────────────────────────────────────────────────────────────
+
+
+def config_dir():
+    d = os.path.join(GLib.get_user_config_dir(), "ratlines")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+class Settings:
+    DEFAULTS = {"socket": "", "cloud_url": "", "appearance": 0}
+
+    def __init__(self):
+        self.path = os.path.join(config_dir(), "app.json")
+        self.data = dict(self.DEFAULTS)
+        try:
+            with open(self.path) as f:
+                self.data.update(json.load(f))
+        except (OSError, ValueError):
+            pass
+
+    def __getitem__(self, k):
+        return self.data.get(k, self.DEFAULTS.get(k))
+
+    def __setitem__(self, k, v):
+        self.data[k] = v
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.data, f, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, self.path)
+
+    def socket_path(self):
+        if os.environ.get("RATLINES_SOCKET"):
+            return os.environ["RATLINES_SOCKET"]
+        if self["socket"]:
+            return self["socket"]
+        for p in ("/run/ratlines/agent.sock", os.path.expanduser("~/.local/state/ratlines/agent.sock")):
+            if os.path.exists(p):
+                return p
+        return "/run/ratlines/agent.sock"
+
+
+SETTINGS = None
+
+
+# ── talking to the agent and the cloud ───────────────────────────────────
+
+
+class ApiError(Exception):
+    def __init__(self, msg, status=0):
+        super().__init__(msg)
+        self.status = status
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout=30):
+        super().__init__("agent", timeout=timeout)
+        self.unix_path = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        s.connect(self.unix_path)
+        self.sock = s
+
+
+def agent(method, path, body=None):
+    """One request to the agent's control API; returns parsed JSON (or None)."""
+    sock = SETTINGS.socket_path()
+    conn = UnixHTTPConnection(sock)
+    try:
+        payload = json.dumps(body).encode() if body is not None else None
+        try:
+            conn.request(method, path, body=payload, headers={"Content-Type": "application/json"} if payload else {})
+        except FileNotFoundError:
+            raise ApiError(f"The Ratlines agent isn't running (no socket at {sock}).") from None
+        except PermissionError:
+            raise ApiError(f"Not allowed to use {sock}. Start the agent with -control-owner {os.environ.get('USER', 'you')}.") from None
+        except OSError as e:
+            raise ApiError(f"Can't reach the agent: {e}") from None
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status >= 300:
+            raise ApiError(raw.decode(errors="replace").strip() or resp.reason, resp.status)
+        if not raw:
+            return None
+        if "json" in (resp.getheader("Content-Type") or ""):
+            return json.loads(raw)
+        return raw.decode(errors="replace")
+    finally:
+        conn.close()
+
+
+class Cloud:
+    """The cloud server: a session cookie, kept in the config dir (0600)."""
+
+    def __init__(self):
+        self.cookie_path = os.path.join(config_dir(), "cloud-session")
+        try:
+            with open(self.cookie_path) as f:
+                self.cookie = f.read().strip()
+        except OSError:
+            self.cookie = ""
+
+    def _conn(self, timeout=60):
+        url = SETTINGS["cloud_url"]
+        if not url:
+            raise ApiError("Set the cloud address first.")
+        u = urllib.parse.urlparse(url)
+        if u.scheme == "https":
+            return http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=ssl.create_default_context())
+        return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+
+    def _headers(self, extra=None):
+        h = {"X-Ratlines": "1"}
+        if self.cookie:
+            h["Cookie"] = self.cookie
+        h.update(extra or {})
+        return h
+
+    def request(self, method, path, body=None, headers=None):
+        conn = self._conn()
+        try:
+            try:
+                conn.request(method, path, body=body, headers=self._headers(headers))
+                resp = conn.getresponse()
+                raw = resp.read()
+            except OSError as e:
+                raise ApiError(f"Can't reach the cloud: {e}") from None
+            self._remember(resp)
+            if resp.status >= 300:
+                raise ApiError(raw.decode(errors="replace").strip() or resp.reason, resp.status)
+            return json.loads(raw) if raw and "json" in (resp.getheader("Content-Type") or "") else None
+        finally:
+            conn.close()
+
+    def _remember(self, resp):
+        for h in resp.headers.get_all("Set-Cookie") or []:
+            c = http.cookies.SimpleCookie(h)
+            if "ratlines_cloud" in c:
+                v = c["ratlines_cloud"].value
+                self.cookie = f"ratlines_cloud={v}" if v else ""
+                with open(os.open(self.cookie_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                    f.write(self.cookie)
+
+    def login(self, name, password):
+        return self.request("POST", "/api/login", json.dumps({"name": name, "password": password}), {"Content-Type": "application/json"})
+
+    def logout(self):
+        try:
+            self.request("POST", "/api/logout")
+        finally:
+            self.cookie = ""
+            try:
+                os.remove(self.cookie_path)
+            except OSError:
+                pass
+
+    def upload(self, path, progress):
+        name = os.path.basename(path)
+        size = os.path.getsize(path)
+        conn = self._conn(timeout=600)
+        try:
+            conn.putrequest("POST", "/api/files?name=" + urllib.parse.quote(name))
+            for k, v in self._headers({"Content-Length": str(size), "Content-Type": "application/octet-stream"}).items():
+                conn.putheader(k, v)
+            conn.endheaders()
+            sent = 0
+            with open(path, "rb") as f:
+                while chunk := f.read(1 << 20):
+                    conn.send(chunk)
+                    sent += len(chunk)
+                    progress(sent / max(size, 1))
+            resp = conn.getresponse()
+            raw = resp.read()
+            if resp.status >= 300:
+                raise ApiError(raw.decode(errors="replace").strip() or resp.reason, resp.status)
+        except OSError as e:
+            raise ApiError(f"Upload failed: {e}") from None
+        finally:
+            conn.close()
+
+    def download(self, file_id, size, dest, progress):
+        conn = self._conn(timeout=600)
+        tmp = dest + ".part"
+        try:
+            conn.request("GET", f"/api/files/{file_id}", headers=self._headers())
+            resp = conn.getresponse()
+            if resp.status >= 300:
+                raise ApiError(resp.read().decode(errors="replace").strip() or resp.reason, resp.status)
+            got = 0
+            with open(tmp, "wb") as f:
+                while chunk := resp.read(1 << 20):
+                    f.write(chunk)
+                    got += len(chunk)
+                    progress(got / max(size, 1))
+            if got != size:
+                raise ApiError("The download stopped early (a chunk was unavailable).")
+            os.replace(tmp, dest)
+        except OSError as e:
+            raise ApiError(f"Download failed: {e}") from None
+        finally:
+            conn.close()
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+
+CLOUD = None
+
+
+def run(fn, done=None, failed=None):
+    """Runs fn in a thread; done(result) / failed(message) on the UI thread."""
+
+    def work():
+        try:
+            result = fn()
+        except ApiError as e:
+            if failed:
+                GLib.idle_add(failed, str(e), e.status)
+            return
+        except Exception as e:  # keep the UI alive on anything unexpected
+            if failed:
+                GLib.idle_add(failed, f"Unexpected error: {e}", 0)
+            return
+        if done:
+            GLib.idle_add(done, result)
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+# ── small helpers ────────────────────────────────────────────────────────
+
+
+def size_text(n):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def pretty_dur(go):
+    """A Go duration ("168h0m0s") as people say it ("7 days")."""
+    secs = 0.0
+    num = ""
+    for ch in str(go):
+        if ch.isdigit() or ch == ".":
+            num += ch
+        elif ch in "hms" and num:
+            secs += float(num) * {"h": 3600, "m": 60, "s": 1}[ch]
+            num = ""
+    for unit, n in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if secs >= n and secs % n == 0:
+            v = int(secs // n)
+            return f"{v} {unit}" + ("s" if v != 1 else "")
+    return str(go)
+
+
+def ago(iso):
+    if not iso:
+        return "never"
+    try:
+        t = time.mktime(time.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+    except ValueError:
+        return iso
+    s = max(0, time.time() - t)
+    if s < 60:
+        return f"{int(s)}s ago"
+    if s < 3600:
+        return f"{int(s // 60)}m ago"
+    if s < 86400:
+        return f"{int(s // 3600)}h ago"
+    return f"{int(s // 86400)}d ago"
+
+
+def label(text="", css=(), xalign=0.0, wrap=False, selectable=False):
+    lbl = Gtk.Label(label=text, xalign=xalign)
+    if "chip" in css:
+        lbl.set_valign(Gtk.Align.CENTER)
+    for c in css:
+        lbl.add_css_class(c)
+    if wrap:
+        lbl.set_wrap(True)
+        lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    lbl.set_selectable(selectable)
+    return lbl
+
+
+def eyebrow(text):
+    return label(text.upper(), ("eyebrow",))
+
+
+def dot(kind):
+    """A status dot: 'on' (ink/cream), 'off' (red), 'idle' (muted)."""
+    d = Gtk.Box()
+    d.add_css_class("dot")
+    d.add_css_class(kind)
+    d.set_valign(Gtk.Align.CENTER)
+    return d
+
+
+def clear(box):
+    while child := box.get_first_child():
+        box.remove(child)
+
+
+class SwarmMark(Gtk.DrawingArea):
+    """The Burrowkin swarm ring: a dotted circle around a red centre."""
+
+    def __init__(self, size=34):
+        super().__init__()
+        self.set_content_width(size)
+        self.set_content_height(size)
+        self.set_draw_func(self.draw)
+
+    def draw(self, area, cr, w, h):
+        fg = area.get_color()
+        r = min(w, h) / 2 - 3
+        cr.set_source_rgba(fg.red, fg.green, fg.blue, 1)
+        n = 24
+        for i in range(n):
+            a = 2 * math.pi * i / n
+            cr.arc(w / 2 + r * math.cos(a), h / 2 + r * math.sin(a), max(1.4, w / 22), 0, 2 * math.pi)
+            cr.fill()
+        red = (0.784, 0.196, 0.122) if not Adw.StyleManager.get_default().get_dark() else (0.918, 0.353, 0.282)
+        cr.set_source_rgb(*red)
+        cr.arc(w / 2, h / 2, w / 9, 0, 2 * math.pi)
+        cr.fill()
+
+
+def page_scaffold(title, subtitle=None):
+    """A scrollable page: big title, optional line under it, content box."""
+    outer = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+    clamp = Adw.Clamp(maximum_size=920, tightening_threshold=700)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=28, margin_bottom=40, margin_start=24, margin_end=24)
+    box.append(label(title, ("page-title",)))
+    if subtitle:
+        box.append(label(subtitle, ("dim",), wrap=True))
+    clamp.set_child(box)
+    outer.set_child(clamp)
+    return outer, box
+
+
+def card():
+    c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    c.add_css_class("bf-card")
+    return c
+
+
+def pill_button(text, primary=False, danger=False):
+    b = Gtk.Button(label=text)
+    b.add_css_class("pill")
+    if primary:
+        b.add_css_class("bf-primary")
+    if danger:
+        b.add_css_class("bf-danger")
+    return b
+
+
+def notice(text, kind="info"):
+    lbl = label(text, ("notice", kind), wrap=True)
+    return lbl
+
+
+# ── pages ────────────────────────────────────────────────────────────────
+
+
+class Page:
+    title = ""
+    icon = ""
+
+    def __init__(self, win):
+        self.win = win
+
+    def refresh(self):
+        pass
+
+
+class OverviewPage(Page):
+    title, icon = "Overview", "go-home-symbolic"
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.widget, self.box = page_scaffold("Your mesh")
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.box.append(self.body)
+
+    def refresh(self):
+        run(lambda: agent("GET", "/status"), self.show, self.fail)
+
+    def fail(self, msg, _status):
+        clear(self.body)
+        self.body.append(notice(msg, "warn"))
+        self.body.append(label("Start the agent on this machine, for example:", ("dim",), wrap=True))
+        self.body.append(label("sudo ratlines-agent -name laptop -coordinator https://coord.example.org \\\n"
+                               f"  -control-socket /run/ratlines/agent.sock -control-owner {os.environ.get('USER', 'you')}",
+                               ("code",), wrap=True, selectable=True))
+        self.win.set_status(None)
+
+    def show(self, st):
+        self.win.set_status(st)
+        clear(self.body)
+        if st.get("cut_off"):
+            self.body.append(notice(f"This device is {st['cut_off']}. It has no tunnels until an admin "
+                                    + ("restores it." if st["cut_off"] == "quarantined" else "re-enrolls it."), "warn"))
+        elif st.get("last_error"):
+            self.body.append(notice("Last sync failed: " + st["last_error"], "warn"))
+
+        me = card()
+        head = Gtk.Box(spacing=12)
+        head.append(label(st.get("name", "?"), ("card-title",)))
+        for r in st.get("roles") or []:
+            head.append(label(r, ("chip",)))
+        me.append(head)
+        grid = Gtk.Grid(column_spacing=28, row_spacing=6)
+        facts = [
+            ("Mesh address", st.get("mesh_ip") or "—"),
+            ("Mode", {"coordinator": "Coordinator", "p2p": "Decentralized", "static": "Static file"}.get(st.get("mode"), st.get("mode", "?"))),
+            ("WireGuard", f"{st.get('wireguard', '?')} · port {st.get('listen_port', '?')}"),
+            ("Last sync", ago(st.get("last_sync"))),
+        ]
+        for i, (k, v) in enumerate(facts):
+            grid.attach(eyebrow(k), i % 2 * 2, i // 2, 1, 1)
+            grid.attach(label(v), i % 2 * 2 + 1, i // 2, 1, 1)
+        me.append(grid)
+        self.body.append(me)
+
+        peers = st.get("peers") or []
+        online = sum(1 for p in peers if p.get("online"))
+        self.body.append(label(f"Peers · {online} of {len(peers)} connected", ("section",)))
+        if not peers:
+            self.body.append(label("No peers yet. Devices appear here once your roles give you a tunnel to them.", ("dim",), wrap=True))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for p in sorted(peers, key=lambda p: (not p.get("online"), p.get("name") or "")):
+            row = Adw.ActionRow(title=GLib.markup_escape_text(p.get("name") or p["public_key"][:12]),
+                                subtitle=GLib.markup_escape_text(" · ".join(x for x in (p.get("mesh_ip"), p.get("endpoint")) if x)))
+            row.add_prefix(dot("on" if p.get("online") else "off"))
+            if p.get("relayed"):
+                row.add_suffix(label("relayed", ("chip",)))
+            row.add_suffix(label(("↓ " + size_text(p.get("rx_bytes", 0)) + "  ↑ " + size_text(p.get("tx_bytes", 0))) if p.get("online")
+                                 else ("last seen " + ago(p.get("last_handshake")) if p.get("last_handshake") else "never connected"), ("dim",)))
+            lst.append(row)
+        if peers:
+            self.body.append(lst)
+
+
+class DevicesPage(Page):
+    title, icon = "Devices", "computer-symbolic"
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.widget, self.box = page_scaffold("Devices", "Everything in the network this device can see. "
+                                                         "Admins can quarantine, restore or revoke from here.")
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.box.append(self.body)
+
+    def refresh(self):
+        has_admin = (self.win.status or {}).get("has_admin")
+
+        def load():
+            devs = agent("GET", "/devices")
+            admin = None
+            if has_admin:
+                try:
+                    admin = {d["name"]: d for d in agent("GET", "/admin/devices")}
+                except ApiError:
+                    admin = None  # not an admin device: plain view
+            return devs, admin
+
+        run(load, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+
+    def show(self, result):
+        devs, admin = result
+        if admin is not None:
+            # The whole network, quarantined and revoked devices included
+            # (this device's own synced view leaves those out).
+            me = (self.win.status or {}).get("name")
+            devs = [{"name": a["name"], "mesh_ip": a.get("mesh_ip"), "roles": a.get("roles"), "public_key": a.get("public_key"),
+                     "self": a["name"] == me, "revoked": a.get("revoked"), "quarantined": bool(a.get("quarantine"))} for a in admin.values()]
+        clear(self.body)
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for d in sorted(devs, key=lambda d: (not d.get("self"), d["name"])):
+            a = (admin or {}).get(d["name"], {})
+            subtitle = " · ".join(x for x in (d.get("mesh_ip"), ", ".join(d.get("roles") or [])) if x)
+            sw = a.get("dead_mans_switch")
+            if sw and sw.get("fires_at"):
+                subtitle += f" · {'revoke' if sw['action'] == 'hard_revoke' else 'quarantine'} if silent for {pretty_dur(sw['grace'])}"
+            row = Adw.ActionRow(title=GLib.markup_escape_text(d["name"] + ("  (this device)" if d.get("self") else "")),
+                                subtitle=GLib.markup_escape_text(subtitle))
+            state = "revoked" if d.get("revoked") or a.get("revoked") else "quarantined" if d.get("quarantined") or a.get("quarantine") else a.get("status")
+            row.add_prefix(dot("off" if state in ("revoked", "quarantined") else "on" if state in (None, "online") else "idle"))
+            if state in ("revoked", "quarantined"):
+                row.add_suffix(label(state, ("chip", "chip-red")))
+            elif state:
+                row.add_suffix(label(state, ("dim",)))
+            if admin is not None and not d.get("self") and state != "revoked":
+                row.add_suffix(self.actions(d["name"], state == "quarantined"))
+            lst.append(row)
+        self.body.append(lst)
+        if admin is None and (self.win.status or {}).get("mode") == "coordinator":
+            self.body.append(label("Admin actions show up here on a device with the admin role.", ("dim",)))
+
+    def actions(self, name, quarantined):
+        menu = Gio.Menu()
+        if quarantined:
+            menu.append("Restore", f"win.device-restore::{name}")
+        else:
+            menu.append("Quarantine", f"win.device-quarantine::{name}")
+        menu.append("Revoke for good", f"win.device-revoke::{name}")
+        b = Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu, valign=Gtk.Align.CENTER)
+        b.add_css_class("flat")
+        b.set_tooltip_text(f"Actions for {name}")
+        return b
+
+
+class ChatPage(Page):
+    title, icon = "Chat", "user-available-symbolic"
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.room = "ask-the-network"
+        root = Gtk.Box(spacing=0)
+        # Rooms column
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=28, margin_start=20, margin_end=12, margin_bottom=20)
+        side.set_size_request(230, -1)
+        top = Gtk.Box(spacing=8)
+        top.append(label("Rooms", ("page-title",)))
+        new = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER, halign=Gtk.Align.END, hexpand=True)
+        new.add_css_class("flat")
+        new.set_tooltip_text("New room")
+        new.connect("clicked", lambda *_: self.new_room())
+        top.append(new)
+        side.append(top)
+        self.rooms = Gtk.ListBox()
+        self.rooms.add_css_class("navigation-sidebar")
+        self.rooms.connect("row-selected", self.pick_room)
+        side.append(self.rooms)
+        root.append(side)
+        root.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        # Messages column
+        main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+        self.header = Gtk.Box(spacing=10, margin_top=28, margin_start=24, margin_end=24, margin_bottom=8)
+        self.room_title = label("", ("page-title",))
+        self.lock = Gtk.Image(icon_name="channel-secure-symbolic", valign=Gtk.Align.CENTER)
+        self.lock.set_tooltip_text("End-to-end encrypted: only the room's members can read it")
+        self.header.append(self.room_title)
+        self.header.append(self.lock)
+        main.append(self.header)
+        self.room_desc = label("", ("dim",), wrap=True)
+        self.room_desc.set_margin_start(24)
+        main.append(self.room_desc)
+        self.scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.msgs = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin_start=24, margin_end=24, margin_top=12, margin_bottom=12)
+        self.scroller.set_child(self.msgs)
+        main.append(self.scroller)
+        bar = Gtk.Box(spacing=8, margin_start=20, margin_end=20, margin_bottom=20, margin_top=4)
+        self.entry = Gtk.Entry(hexpand=True, placeholder_text="Write to the room…")
+        self.entry.add_css_class("bf-entry")
+        self.entry.connect("activate", lambda *_: self.send())
+        send = pill_button("Send", primary=True)
+        send.connect("clicked", lambda *_: self.send())
+        bar.append(self.entry)
+        bar.append(send)
+        main.append(bar)
+        root.append(main)
+        self.widget = root
+        self.last_ids = None
+
+    def refresh(self):
+        run(lambda: agent("GET", "/rooms"), self.show_rooms, self.fail)
+
+    def fail(self, msg, _status):
+        clear(self.msgs)
+        self.msgs.append(notice(msg, "warn"))
+
+    def show_rooms(self, rooms):
+        selected = self.room
+        self.rooms.set_selection_mode(Gtk.SelectionMode.NONE)
+        clear(self.rooms)
+        for r in rooms:
+            row = Gtk.ListBoxRow()
+            row.room = r
+            b = Gtk.Box(spacing=8, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+            b.append(label("# " + r["name"]))
+            cnt = label(str(r.get("message_count", 0)) if r.get("message_count") else "", ("dim",), xalign=1.0)
+            cnt.set_hexpand(True)
+            b.append(cnt)
+            row.set_child(b)
+            self.rooms.append(row)
+        self.rooms.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        i = 0
+        while row := self.rooms.get_row_at_index(i):
+            if row.room["name"] == selected:
+                self.rooms.select_row(row)
+                break
+            i += 1
+        else:
+            if self.rooms.get_row_at_index(0):
+                self.rooms.select_row(self.rooms.get_row_at_index(0))
+
+    def pick_room(self, _lb, row):
+        if row is None:
+            return
+        r = row.room
+        changed = r["name"] != self.room
+        self.room = r["name"]
+        self.room_title.set_label("# " + r["name"])
+        self.room_desc.set_label(r.get("description") or "")
+        self.room_desc.set_visible(bool(r.get("description")))
+        self.lock.set_visible(bool(r.get("encrypted")))
+        if changed:
+            self.last_ids = None
+        self.load_messages()
+
+    def load_messages(self):
+        room = self.room
+        run(lambda: agent("GET", f"/rooms/{urllib.parse.quote(room)}/messages"), lambda m: self.show_messages(room, m), self.fail)
+
+    def show_messages(self, room, msgs):
+        if room != self.room:
+            return
+        ids = [m["id"] for m in msgs]
+        if ids == self.last_ids:
+            return
+        self.last_ids = ids
+        clear(self.msgs)
+        if not msgs:
+            self.msgs.append(label("No messages yet. Say something.", ("dim",)))
+        me = (self.win.status or {}).get("name")
+        for m in msgs:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            head = Gtk.Box(spacing=8)
+            head.append(label(m.get("author", "?"), ("msg-author",) + (("msg-me",) if m.get("author") == me else ())))
+            head.append(label(ago(m.get("sent_at")), ("dim", "small")))
+            box.append(head)
+            if m.get("unreadable"):
+                box.append(label("Encrypted with a key this device hasn't been given yet.", ("dim", "italic"), wrap=True))
+            else:
+                box.append(label(m.get("body", ""), ("msg-body",), wrap=True, selectable=True))
+            self.msgs.append(box)
+        GLib.idle_add(lambda: self.scroller.get_vadjustment().set_value(self.scroller.get_vadjustment().get_upper()) and False)
+
+    def send(self):
+        text = self.entry.get_text().strip()
+        if not text:
+            return
+        self.entry.set_text("")
+        room = self.room
+        run(lambda: agent("POST", f"/rooms/{urllib.parse.quote(room)}/messages", {"body": text}),
+            lambda _r: self.load_messages(), lambda m, _s: (self.win.toast(m), self.entry.set_text(text)))
+
+    def new_room(self):
+        dlg = Adw.AlertDialog(heading="New room", body="Lower-case letters, digits and dashes.")
+        entry = Gtk.Entry(placeholder_text="room-name")
+        desc = Gtk.Entry(placeholder_text="What it's for (optional)")
+        b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        b.append(entry)
+        b.append(desc)
+        dlg.set_extra_child(b)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("create", "Create")
+        dlg.set_response_appearance("create", Adw.ResponseAppearance.SUGGESTED)
+
+        def chosen(_d, resp):
+            name = entry.get_text().strip().lower()
+            if resp != "create" or not name:
+                return
+            run(lambda: agent("PUT", f"/rooms/{urllib.parse.quote(name)}", {"description": desc.get_text().strip()}),
+                lambda _r: (setattr(self, "room", name), self.refresh()), lambda m, _s: self.win.toast(m))
+
+        dlg.connect("response", chosen)
+        dlg.present(self.win)
+
+
+class FilesPage(Page):
+    title, icon = "Files", "folder-symbolic"
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.widget, self.box = page_scaffold("Files", "Your files in the Ratlines cloud: encrypted, with every piece on more than one storage node.")
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.box.append(self.body)
+        self.busy = False
+
+    def refresh(self):
+        if self.busy:
+            return
+        if not SETTINGS["cloud_url"] or not CLOUD.cookie:
+            self.show_login()
+            return
+        run(lambda: (CLOUD.request("GET", "/api/files"), CLOUD.request("GET", "/api/nodes")), self.show_files, self.fail)
+
+    def fail(self, msg, status):
+        if status == 401:
+            CLOUD.cookie = ""
+            self.show_login("Signed out. Sign in again.")
+            return
+        clear(self.body)
+        self.body.append(notice(msg, "warn"))
+
+    def show_login(self, why=None):
+        clear(self.body)
+        c = card()
+        c.append(label("Sign in to your cloud", ("card-title",)))
+        if why:
+            c.append(notice(why, "warn"))
+        url = Gtk.Entry(text=SETTINGS["cloud_url"], placeholder_text="http://10.44.0.1:8444")
+        name = Gtk.Entry(placeholder_text="Name")
+        pw = Gtk.PasswordEntry(placeholder_text="Password", show_peek_icon=True)
+        for w in (url, name, pw):
+            w.add_css_class("bf-entry")
+        err = label("", ("error-text",), wrap=True)
+        go = pill_button("Sign in", primary=True)
+        go.set_halign(Gtk.Align.START)
+
+        def submit(*_):
+            SETTINGS["cloud_url"] = url.get_text().strip().rstrip("/")
+            err.set_label("")
+            run(lambda: CLOUD.login(name.get_text().strip(), pw.get_text()), lambda _r: self.refresh(),
+                lambda m, _s: err.set_label(m))
+
+        go.connect("clicked", submit)
+        pw.connect("activate", submit)
+        for w, t in ((url, "Cloud address"), (name, "Name"), (pw, "Password")):
+            c.append(eyebrow(t))
+            c.append(w)
+        c.append(err)
+        c.append(go)
+        self.body.append(c)
+
+    def show_files(self, result):
+        files, nodes = result
+        clear(self.body)
+        actions = Gtk.Box(spacing=8)
+        up = pill_button("Upload…", primary=True)
+        up.connect("clicked", lambda *_: self.pick_upload())
+        out = pill_button("Sign out")
+        out.connect("clicked", lambda *_: run(CLOUD.logout, lambda _r: self.show_login(), lambda m, _s: self.show_login()))
+        actions.append(up)
+        actions.append(out)
+        self.progress = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER, visible=False)
+        actions.append(self.progress)
+        self.body.append(actions)
+
+        if not files:
+            self.body.append(label("No files yet.", ("dim",)))
+        else:
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
+            for f in files:
+                row = Adw.ActionRow(title=GLib.markup_escape_text(f["name"]),
+                                    subtitle=GLib.markup_escape_text(f"{size_text(f['size'])} · added {ago(f.get('created'))}"))
+                dl = Gtk.Button(icon_name="folder-download-symbolic", valign=Gtk.Align.CENTER)
+                dl.add_css_class("flat")
+                dl.set_tooltip_text("Download")
+                dl.connect("clicked", lambda _b, f=f: self.pick_download(f))
+                rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER)
+                rm.add_css_class("flat")
+                rm.set_tooltip_text("Delete")
+                rm.connect("clicked", lambda _b, f=f: self.confirm_delete(f))
+                row.add_suffix(dl)
+                row.add_suffix(rm)
+                lst.append(row)
+            self.body.append(lst)
+
+        up_n = sum(1 for n in nodes.get("nodes", []) if n.get("up"))
+        strip = Gtk.Box(spacing=12)
+        strip.append(eyebrow(f"Storage · {up_n}/{len(nodes.get('nodes', []))} nodes up · {nodes.get('replicas')} copies of everything"))
+        self.body.append(strip)
+        nl = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=16, row_spacing=6, max_children_per_line=4)
+        for n in nodes.get("nodes", []):
+            b = Gtk.Box(spacing=6)
+            b.append(dot("on" if n.get("up") else "off"))
+            host = n["url"].split("//")[-1]
+            b.append(label(host + (f" · {size_text(n.get('free', 0))} free" if n.get("up") else " · down"), ("dim",)))
+            nl.append(b)
+        self.body.append(nl)
+
+    def set_progress(self, frac, text):
+        self.progress.set_visible(True)
+        self.progress.set_fraction(min(1.0, frac))
+        self.progress.set_text(text)
+        self.progress.set_show_text(True)
+        return False
+
+    def pick_upload(self):
+        dlg = Gtk.FileDialog(title="Upload to the Ratlines cloud")
+
+        def picked(d, res):
+            try:
+                f = d.open_finish(res)
+            except GLib.Error:
+                return
+            path = f.get_path()
+            self.busy = True
+            name = os.path.basename(path)
+            run(lambda: CLOUD.upload(path, lambda p: GLib.idle_add(self.set_progress, p, f"Uploading {name}")),
+                lambda _r: self.done(f"Uploaded {name}"), lambda m, _s: self.done(m))
+
+        dlg.open(self.win, None, picked)
+
+    def pick_download(self, f):
+        dlg = Gtk.FileDialog(title="Save", initial_name=f["name"])
+
+        def picked(d, res):
+            try:
+                dest = d.save_finish(res).get_path()
+            except GLib.Error:
+                return
+            self.busy = True
+            run(lambda: CLOUD.download(f["id"], f["size"], dest, lambda p: GLib.idle_add(self.set_progress, p, f"Downloading {f['name']}")),
+                lambda _r: self.done(f"Saved {os.path.basename(dest)}"), lambda m, _s: self.done(m))
+
+        dlg.save(self.win, None, picked)
+
+    def confirm_delete(self, f):
+        dlg = Adw.AlertDialog(heading=f"Delete {f['name']}?", body="It's removed from every storage node. This can't be undone.")
+        dlg.add_response("cancel", "Keep it")
+        dlg.add_response("delete", "Delete")
+        dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, r: r == "delete" and run(lambda: CLOUD.request("DELETE", f"/api/files/{f['id']}"),
+                                                                     lambda _r: (self.win.toast(f"Deleted {f['name']}"), self.refresh()),
+                                                                     lambda m, _s: self.win.toast(m)))
+        dlg.present(self.win)
+
+    def done(self, msg):
+        self.busy = False
+        self.win.toast(msg)
+        self.refresh()
+
+
+class AdminPage(Page):
+    title, icon = "Admin", "emblem-system-symbolic"
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.widget, self.box = page_scaffold("Admin", "The network's roles and revocations, from the coordinator.")
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.box.append(self.body)
+
+    def refresh(self):
+        st = self.win.status or {}
+        if not st.get("has_admin"):
+            clear(self.body)
+            self.body.append(notice("Admin needs a coordinator. In decentralized mode, roles live in each device's p2p.json, "
+                                    "and quarantine/revoke are on the Devices page.", "info"))
+            return
+        run(lambda: (agent("GET", "/admin/policy"), agent("GET", "/admin/revoked"), agent("GET", "/admin/devices")), self.show, self.fail)
+
+    def fail(self, msg, status):
+        clear(self.body)
+        self.body.append(notice("This device isn't an admin." if status in (401, 403) else msg, "warn"))
+
+    def show(self, result):
+        policy, revoked, devices = result
+        clear(self.body)
+        self.body.append(label("Roles", ("section",)))
+        counts = {}
+        for d in devices:
+            for r in d.get("roles") or []:
+                counts[r] = counts.get(r, 0) + 1
+        grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=2, min_children_per_line=1, column_spacing=12, row_spacing=12, homogeneous=True)
+        for role in policy.get("roles", []):
+            c = card()
+            h = Gtk.Box(spacing=8)
+            h.append(label(role["name"], ("card-title",)))
+            h.append(label(f"{counts.get(role['name'], 0)} devices", ("dim",)))
+            c.append(h)
+            reach = [t for rule in role.get("rules") or [] for t in rule.get("to") or []]
+            c.append(eyebrow("Reaches"))
+            c.append(label(", ".join(reach) or "nothing", wrap=True))
+            if role.get("capabilities"):
+                c.append(eyebrow("Can"))
+                c.append(label(", ".join(role["capabilities"]), wrap=True))
+            if role.get("heartbeat_grace"):
+                c.append(eyebrow("Dead-man's switch"))
+                c.append(label(f"{'revoke' if role.get('timeout_action') == 'hard_revoke' else 'quarantine'} after {pretty_dur(role['heartbeat_grace'])} of silence", wrap=True))
+            grid.append(c)
+        self.body.append(grid)
+
+        self.body.append(label(f"Revoked keys · {len(revoked)}", ("section",)))
+        if not revoked:
+            self.body.append(label("Nothing revoked.", ("dim",)))
+        else:
+            names = {d["public_key"]: d["name"] for d in devices}
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
+            for k in revoked:
+                row = Adw.ActionRow(title=GLib.markup_escape_text(names.get(k, "unknown device")), subtitle=GLib.markup_escape_text(k))
+                row.add_prefix(dot("off"))
+                lst.append(row)
+            self.body.append(lst)
+
+
+class SettingsPage(Page):
+    title, icon = "Settings", "preferences-system-symbolic"
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.widget, self.box = page_scaffold("Settings")
+        prefs = Adw.PreferencesGroup(title="Look")
+        appearance = Adw.ComboRow(title="Appearance", model=Gtk.StringList.new(["Like the system", "Cream · daylight", "Ink · basement"]))
+        appearance.set_selected(SETTINGS["appearance"])
+        appearance.connect("notify::selected", lambda r, _p: apply_appearance(r.get_selected(), save=True))
+        prefs.add(appearance)
+        self.box.append(prefs)
+
+        conn = Adw.PreferencesGroup(title="Connections")
+        self.sock = Adw.EntryRow(title="Agent control socket", text=SETTINGS["socket"] or SETTINGS.socket_path())
+        self.sock.set_show_apply_button(True)
+        self.sock.connect("apply", lambda r: (SETTINGS.__setitem__("socket", r.get_text().strip()), self.win.refresh_all()))
+        conn.add(self.sock)
+        self.cloud = Adw.EntryRow(title="Cloud address", text=SETTINGS["cloud_url"])
+        self.cloud.set_show_apply_button(True)
+        self.cloud.connect("apply", lambda r: SETTINGS.__setitem__("cloud_url", r.get_text().strip().rstrip("/")))
+        conn.add(self.cloud)
+        self.box.append(conn)
+
+        danger = card()
+        danger.add_css_class("danger-card")
+        danger.append(label("Lost control of this device?", ("card-title",)))
+        danger.append(label("Panic revokes this device across the whole network and destroys its keys, certificate and chat "
+                            "on this machine. Use it if the device is being taken from you. It can't be undone: the device "
+                            "has to be enrolled again.", wrap=True))
+        b = pill_button("Panic: revoke this device…", danger=True)
+        b.set_halign(Gtk.Align.START)
+        b.connect("clicked", lambda *_: self.panic())
+        danger.append(b)
+        self.box.append(danger)
+
+    def panic(self):
+        name = (self.win.status or {}).get("name")
+        if not name:
+            self.win.toast("The agent isn't reachable.")
+            return
+        dlg = Adw.AlertDialog(heading=f"Revoke {name} for good?",
+                              body=f"Type the device name ({name}) to confirm. Its keys are destroyed; it has to be re-enrolled.")
+        entry = Gtk.Entry(placeholder_text=name)
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("panic", "Revoke and wipe")
+        dlg.set_response_appearance("panic", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_response_enabled("panic", False)
+        entry.connect("changed", lambda e: dlg.set_response_enabled("panic", e.get_text().strip() == name))
+
+        def chosen(_d, r):
+            if r == "panic" and entry.get_text().strip() == name:
+                run(lambda: agent("POST", "/panic"), lambda _r: self.win.toast("Revoked. The agent is wiping its keys and stopping."),
+                    lambda m, _s: self.win.toast(m))
+
+        dlg.connect("response", chosen)
+        dlg.present(self.win)
+
+
+# ── window ───────────────────────────────────────────────────────────────
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Ratlines", default_width=1180, default_height=780)
+        self.set_size_request(380, 500)
+        self.status = None
+        self.toasts = Adw.ToastOverlay()
+
+        self.pages = [OverviewPage(self), DevicesPage(self), ChatPage(self), FilesPage(self), AdminPage(self), SettingsPage(self)]
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        for p in self.pages:
+            self.stack.add_named(p.widget, p.title)
+
+        # Sidebar: wordmark, connection pill, navigation.
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        brand = Gtk.Box(spacing=10, margin_top=18, margin_start=18, margin_end=12, margin_bottom=4)
+        brand.append(SwarmMark(30))
+        brand.append(label("ratlines", ("wordmark",)))
+        side.append(brand)
+        side.append(label("SAFE NOT SECRET", ("tagline",)))
+        self.pill = Gtk.Box(spacing=8, margin_start=16, margin_end=16, margin_top=10, margin_bottom=10)
+        self.pill.add_css_class("conn-pill")
+        self.pill_dot = dot("idle")
+        self.pill_text = label("Connecting…", ("small",), wrap=True)
+        self.pill.append(self.pill_dot)
+        self.pill.append(self.pill_text)
+        side.append(self.pill)
+        nav = Gtk.ListBox()
+        nav.add_css_class("navigation-sidebar")
+        for p in self.pages:
+            row = Gtk.ListBoxRow()
+            row.page = p
+            b = Gtk.Box(spacing=12, margin_top=8, margin_bottom=8, margin_start=8)
+            b.append(Gtk.Image(icon_name=p.icon))
+            b.append(label(p.title))
+            row.set_child(b)
+            nav.append(row)
+        nav.connect("row-selected", self.go)
+        side.append(nav)
+
+        split = Adw.NavigationSplitView(min_sidebar_width=220, max_sidebar_width=260)
+        split.set_sidebar(Adw.NavigationPage(title="Ratlines", child=side))
+        content = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.set_show_title(False)
+        content.add_top_bar(header)
+        content.set_content(self.stack)
+        split.set_content(Adw.NavigationPage(title="Ratlines", child=content))
+        self.split = split
+        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 640sp"))
+        bp.add_setter(split, "collapsed", True)
+        self.add_breakpoint(bp)
+
+        self.toasts.set_child(split)
+        self.set_content(self.toasts)
+        self.nav = nav
+        nav.select_row(nav.get_row_at_index(0))
+
+        for name, fn in (("device-quarantine", self.quarantine), ("device-restore", self.restore), ("device-revoke", self.revoke)):
+            a = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
+            a.connect("activate", lambda _a, v, fn=fn: fn(v.get_string()))
+            self.add_action(a)
+
+        self.poll()
+        GLib.timeout_add_seconds(POLL_SECONDS, self.poll)
+
+    def current(self):
+        row = self.nav.get_selected_row()
+        return row.page if row else self.pages[0]
+
+    def go(self, _nav, row):
+        if row is None:
+            return
+        self.stack.set_visible_child_name(row.page.title)
+        self.split.set_show_content(True)
+        row.page.refresh()
+
+    def poll(self):
+        # The status feeds the sidebar pill and tells pages what's available.
+        run(lambda: agent("GET", "/status"), self.set_status, lambda _m, _s: self.set_status(None))
+        page = self.current()
+        if isinstance(page, (OverviewPage, ChatPage)):
+            page.refresh() if isinstance(page, OverviewPage) else page.load_messages()
+        return True
+
+    def refresh_all(self):
+        self.poll()
+        self.current().refresh()
+
+    def set_status(self, st):
+        self.status = st
+        for c in ("on", "off", "idle"):
+            self.pill_dot.remove_css_class(c)
+        if not st:
+            self.pill_dot.add_css_class("off")
+            self.pill_text.set_label("Agent not reachable")
+        elif st.get("cut_off"):
+            self.pill_dot.add_css_class("off")
+            self.pill_text.set_label(f"{st['name']} · {st['cut_off']}")
+        else:
+            peers = st.get("peers") or []
+            up = sum(1 for p in peers if p.get("online"))
+            self.pill_dot.add_css_class("on" if not st.get("last_error") else "idle")
+            self.pill_text.set_label(f"{st['name']} · {up}/{len(peers)} peers")
+        return False
+
+    def confirm(self, heading, body, verb, fn):
+        dlg = Adw.AlertDialog(heading=heading, body=body)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", verb)
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, r: r == "go" and fn())
+        dlg.present(self)
+
+    def device_action(self, name, path, done):
+        run(lambda: agent("POST", f"/devices/{urllib.parse.quote(name)}/{path}"),
+            lambda _r: (self.toast(done), self.current().refresh()), lambda m, _s: self.toast(m))
+
+    def quarantine(self, name):
+        self.confirm(f"Quarantine {name}?", "It's cut off from every device until you restore it.", "Quarantine",
+                     lambda: self.device_action(name, "quarantine", f"{name} is quarantined"))
+
+    def restore(self, name):
+        self.confirm(f"Restore {name}?", "Only if you know where the device is: it gets its tunnels back.", "Restore",
+                     lambda: self.device_action(name, "restore", f"{name} is restored"))
+
+    def revoke(self, name):
+        self.confirm(f"Revoke {name} for good?", "Permanent. The device has to be enrolled again.", "Revoke",
+                     lambda: self.device_action(name, "revoke", f"{name} is revoked"))
+
+    def toast(self, text):
+        self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=4))
+        return False
+
+
+# ── Burrowfolk look ──────────────────────────────────────────────────────
+
+BURROWFOLK = {
+    # name: (cream · daylight, ink · basement)
+    "window-bg-color": ("#F2ECDF", "#141414"), "window-fg-color": ("#141414", "#F2ECDF"),
+    "view-bg-color": ("#F2ECDF", "#141414"), "view-fg-color": ("#141414", "#F2ECDF"),
+    "headerbar-bg-color": ("#F2ECDF", "#141414"), "headerbar-fg-color": ("#141414", "#F2ECDF"),
+    "headerbar-backdrop-color": ("#F2ECDF", "#141414"), "headerbar-shade-color": ("transparent", "transparent"),
+    "sidebar-bg-color": ("#ECE5D5", "#1C1B19"), "sidebar-fg-color": ("#141414", "#F2ECDF"),
+    "sidebar-backdrop-color": ("#ECE5D5", "#1C1B19"), "sidebar-border-color": ("#D6CCBA", "#34312C"),
+    "card-bg-color": ("#F8F4EB", "#1C1B19"), "card-fg-color": ("#141414", "#F2ECDF"), "card-shade-color": ("transparent", "transparent"),
+    "dialog-bg-color": ("#F8F4EB", "#1C1B19"), "dialog-fg-color": ("#141414", "#F2ECDF"),
+    "popover-bg-color": ("#F8F4EB", "#1C1B19"), "popover-fg-color": ("#141414", "#F2ECDF"),
+    "accent-bg-color": ("#141414", "#F2ECDF"), "accent-fg-color": ("#F2ECDF", "#141414"), "accent-color": ("#141414", "#F2ECDF"),
+    "destructive-bg-color": ("#C8321F", "#EA5A48"), "destructive-fg-color": ("#F2ECDF", "#141414"), "destructive-color": ("#C8321F", "#EA5A48"),
+    "success-color": ("#141414", "#F2ECDF"), "warning-color": ("#C8321F", "#EA5A48"), "error-color": ("#C8321F", "#EA5A48"),
+    "border-color": ("#D6CCBA", "#34312C"),
+}
+# Ours, beyond libadwaita's names.
+EXTRA = {"bf-muted": ("#5C564C", "#A8A196"), "bf-well": ("#E6DECD", "#2A2825"), "bf-red": ("#C8321F", "#EA5A48")}
+
+RULES = """
+window, dialog, popover { font-family: "Inter", sans-serif; }
+.page-title, .card-title, .wordmark, .section, .title-1, .title-2, .title-3, .heading, preferencesgroup .heading {
+  font-family: "Space Grotesk", sans-serif; font-weight: 700;
+}
+.page-title { font-size: 30px; letter-spacing: -0.02em; }
+.card-title { font-size: 19px; }
+.section { font-size: 16px; margin-top: 8px; }
+.wordmark { font-size: 24px; letter-spacing: -0.04em; }
+.tagline { font-family: "JetBrains Mono", monospace; font-size: 9px; letter-spacing: 0.25em; color: var(--bf-muted); margin-left: 58px; margin-top: -8px; }
+.eyebrow { font-family: "JetBrains Mono", monospace; font-size: 10.5px; letter-spacing: 0.08em; color: var(--bf-muted); }
+.dim { color: var(--bf-muted); }
+.small { font-size: 12px; }
+.italic { font-style: italic; }
+.code { font-family: "JetBrains Mono", monospace; font-size: 12px; background: var(--bf-well); padding: 10px 12px; border-radius: 12px; }
+.bf-card { background: var(--card-bg-color); border: 1.5px solid var(--border-color); border-radius: 22px; padding: 18px 20px; }
+.danger-card { border-color: var(--bf-red); }
+.boxed-list, list.boxed-list-separate > row { box-shadow: 0 0 0 1.5px var(--border-color); border-radius: 18px; }
+.chip { font-size: 11.5px; font-weight: 600; padding: 2px 10px; border-radius: 999px; border: 1.5px solid var(--border-color); }
+.chip-red { color: var(--bf-red); border-color: var(--bf-red); }
+.dot { min-width: 8px; min-height: 8px; border-radius: 999px; }
+.dot.on { background: var(--window-fg-color); }
+.dot.off { background: var(--bf-red); }
+.dot.idle { background: var(--bf-muted); }
+.conn-pill { border: 1.5px solid var(--border-color); border-radius: 999px; padding: 8px 14px; }
+.notice { padding: 12px 16px; border-radius: 16px; border: 1.5px solid var(--border-color); }
+.notice.warn { border-color: var(--bf-red); color: var(--bf-red); }
+.error-text { color: var(--bf-red); }
+button.pill { border-radius: 999px; padding: 8px 20px; font-weight: 600; min-height: 28px; background: transparent; box-shadow: inset 0 0 0 1.5px var(--window-fg-color); }
+button.pill.bf-primary { background: var(--window-fg-color); color: var(--window-bg-color); box-shadow: none; }
+button.pill.bf-danger { box-shadow: inset 0 0 0 1.5px var(--bf-red); color: var(--bf-red); }
+entry.bf-entry, passwordentry.bf-entry { border-radius: 14px; min-height: 40px; background: var(--card-bg-color); box-shadow: inset 0 0 0 1.5px var(--border-color); }
+.msg-author { font-weight: 700; }
+.msg-me { text-decoration: underline; }
+.msg-body { font-size: 14.5px; }
+headerbar { box-shadow: none; }
+.navigation-sidebar > row:selected { background: var(--window-fg-color); color: var(--window-bg-color); border-radius: 14px; }
+"""
+
+
+def burrowfolk_css(dark):
+    i = 1 if dark else 0
+    allc = {**BURROWFOLK, **EXTRA}
+    root = "".join(f"--{k}: {v[i]}; " for k, v in allc.items())
+    named = "".join(f"@define-color {k.replace('-color', '').replace('-', '_')}_color {v[i]};\n" for k, v in BURROWFOLK.items() if v[i] != "transparent")
+    return named + ":root { " + root + "}\n" + RULES
+
+
+_css = None
+
+
+def apply_burrowfolk():
+    global _css
+    display = Gdk.Display.get_default()
+    if not display or _css:
+        return
+    _css = Gtk.CssProvider()
+    style = Adw.StyleManager.get_default()
+
+    def load(*_):
+        _css.load_from_string(burrowfolk_css(style.get_dark()))
+
+    load()
+    style.connect("notify::dark", load)
+    Gtk.StyleContext.add_provider_for_display(display, _css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+
+SCHEMES = [Adw.ColorScheme.DEFAULT, Adw.ColorScheme.FORCE_LIGHT, Adw.ColorScheme.FORCE_DARK]
+
+
+def apply_appearance(i, save=False):
+    i = i if 0 <= i < len(SCHEMES) else 0
+    Adw.StyleManager.get_default().set_color_scheme(SCHEMES[i])
+    if save:
+        SETTINGS["appearance"] = i
+
+
+class App(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        apply_appearance(SETTINGS["appearance"])
+        apply_burrowfolk()
+        Gtk.Window.set_default_icon_name(APP_ID)
+        # Run from a checkout: use the fonts next to the app if the
+        # installed ones aren't there (install.sh puts them in ~/.local).
+        here = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fonts")
+        if os.path.isdir(here):
+            try:
+                from gi.repository import PangoCairo  # noqa: F401
+                fm = PangoCairo.FontMap.get_default()
+                for f in sorted(os.listdir(here)):
+                    if f.endswith(".ttf"):
+                        fm.add_font_file(os.path.join(here, f))
+            except (ImportError, AttributeError, GLib.Error):
+                pass
+
+    def do_activate(self):
+        (self.get_active_window() or Window(self)).present()
+
+
+def main():
+    global SETTINGS, CLOUD
+    SETTINGS = Settings()
+    CLOUD = Cloud()
+    return App().run(None)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

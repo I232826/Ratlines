@@ -326,6 +326,9 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request, p *princ
 		case !p.admin:
 			// A device always posts as itself; it can't pick a name.
 			req.Sender = p.device
+		case req.Sender == "" && p.device != "":
+			// An admin device still posts as itself unless it names someone.
+			req.Sender = p.device
 		case req.Sender == "":
 			req.Sender = "admin"
 		}
