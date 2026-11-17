@@ -24,6 +24,7 @@ data class Identity(
     val certExpires: Long = 0,
     val coordinator: String = "",
     val decentralized: Boolean = false,
+    val bluetooth: Boolean = false,
 )
 
 data class Peer(val name: String, val meshIp: String, val endpoint: String, val online: Boolean, val relayed: Boolean, val rx: Long, val tx: Long, val lastHandshake: String?)
@@ -123,6 +124,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
             certExpires = cert?.optLong("expires_at") ?: 0,
             coordinator = cfg.optString("coordinator"),
             decentralized = cfg.has("p2p"),
+            bluetooth = cfg.optBoolean("bluetooth"),
         )
     }
 
@@ -165,6 +167,13 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         } else {
             cfg.put("coordinator", coordinator.trim().trimEnd('/'))
         }
+        io { Core.op("config.set") { put("config", cfg) } }
+        reload()
+    }
+
+    fun setBluetooth(on: Boolean) = act(busy = false) {
+        val cfg = io { Core.op("config.get") as? JSONObject } ?: JSONObject()
+        cfg.put("bluetooth", on)
         io { Core.op("config.set") { put("config", cfg) } }
         reload()
     }

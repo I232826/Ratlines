@@ -55,6 +55,7 @@ class RatlinesVpn : VpnService() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val bt by lazy { BtBridge(this) }
     private var job: Job? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -120,6 +121,8 @@ class RatlinesVpn : VpnService() {
                 // Go owns the fd from here and closes it on stop.
                 val fd = pfd.detachFd()
                 Core.op("start") { put("fd", fd) }
+                val cfg = Core.op("config.get") as? JSONObject
+                if (p.getString("mode") == "p2p" && cfg?.optBoolean("bluetooth") == true && hasBtPermission()) bt.start()
                 val on = State.On(p.getString("name"), ip, p.getString("mode"))
                 _state.value = on
                 foreground("Connected as ${on.name}", "$ip · ${if (on.mode == "p2p") "decentralized" else "coordinator"}")
@@ -132,7 +135,11 @@ class RatlinesVpn : VpnService() {
             }
     }
 
+    private fun hasBtPermission() = Build.VERSION.SDK_INT < 31 ||
+        checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
     private fun disconnect() {
+        bt.stop()
         job?.cancel()
         scope.launch {
             runCatching { Core.op("stop") }

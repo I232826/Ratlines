@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"ratlines/pkg/agent"
+	"ratlines/pkg/bluetooth"
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/enroll"
@@ -50,6 +51,9 @@ type Config struct {
 	P2P         *agent.P2PConfig `json:"p2p,omitempty"`
 	// NoRelay turns off relaying through the coordinator/libp2p.
 	NoRelay bool `json:"no_relay,omitempty"`
+	// Bluetooth: gossip over Bluetooth when IP is gone (decentralized
+	// mode). The app does the Bluetooth part (ops bt.next / bt.fail).
+	Bluetooth bool `json:"bluetooth,omitempty"`
 
 	stateFile string // tests: a static network state file
 }
@@ -68,6 +72,7 @@ type Engine struct {
 	pending  map[string]enroll.StartResponse // enrollments started, by server+name
 	lastErr  string
 	panicked bool
+	bridge   *bluetooth.Bridge
 }
 
 type session struct {
@@ -114,6 +119,9 @@ type Request struct {
 	Path   string          `json:"path,omitempty"`
 	Body   json.RawMessage `json:"body,omitempty"`
 	Key    []byte          `json:"key,omitempty"` // unlock: base64
+	Token  string          `json:"token,omitempty"`
+	Wait   int             `json:"wait_ms,omitempty"`
+	Reason string          `json:"reason,omitempty"`
 }
 
 // Response is the answer: Error set, or Result.
@@ -156,6 +164,22 @@ func (e *Engine) do(r Request) (any, error) {
 		e.mu.Lock()
 		e.panicked = false
 		e.mu.Unlock()
+		return nil, nil
+	case "bt.next":
+		// The app's Bluetooth loop: the next connection Go wants, or null.
+		b, err := e.bt()
+		if err != nil {
+			return nil, err
+		}
+		wait := time.Duration(r.Wait) * time.Millisecond
+		if wait <= 0 || wait > time.Minute {
+			wait = 30 * time.Second
+		}
+		return b.Next(wait), nil
+	case "bt.fail":
+		if b, err := e.bt(); err == nil {
+			b.Fail(r.Token, r.Reason)
+		}
 		return nil, nil
 	case "config.get":
 		return e.config()
@@ -368,9 +392,15 @@ func (e *Engine) prepare() (Prepared, error) {
 		return Prepared{}, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	bt := "off"
+	if cfg.Bluetooth && cfg.P2P != nil {
+		if _, err := e.bt(); err == nil {
+			bt = "android"
+		}
+	}
 	src, closeSrc, rt, err := agent.BuildSource(ctx, agent.SourceOptions{
 		StatePath: cfg.stateFile, Coordinator: cfg.Coordinator, P2P: cfg.P2P, Name: cfg.Name, Token: cfg.Token,
-		StateDir: e.dir, Iface: "tun", Bluetooth: "off", ID: id,
+		StateDir: e.dir, Iface: "tun", Bluetooth: bt, ID: id,
 	}, e.logger)
 	if err != nil {
 		cancel()
@@ -567,6 +597,22 @@ func (e *Engine) api(method, path string, body json.RawMessage) (APIResponse, er
 		out.Text = strings.TrimSpace(string(b))
 	}
 	return out, nil
+}
+
+// bt is the Bluetooth bridge to the app, made on first use.
+func (e *Engine) bt() (*bluetooth.Bridge, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.bridge == nil {
+		b, err := bluetooth.NewBridge()
+		if err != nil {
+			return nil, err
+		}
+		b.SameUser = sameUser
+		e.bridge = b
+		bluetooth.Register("android", b)
+	}
+	return e.bridge, nil
 }
 
 // --- logs: the last lines, for the app's log screen

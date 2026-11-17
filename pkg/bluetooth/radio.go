@@ -41,6 +41,9 @@ func Open(spec string) (Radio, error) {
 	switch {
 	case spec == "" || spec == "off":
 		return nil, nil
+	case func() bool { _, ok := lookup(spec); return ok }():
+		r, _ := lookup(spec)
+		return r, nil
 	case spec == "auto":
 		r, err := openAdapter("")
 		if errors.Is(err, ErrNoAdapter) {

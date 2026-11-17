@@ -66,6 +66,25 @@ fun SettingsScreen(vm: RatVM) {
             Dim(if (id.decentralized) "Now: decentralized" else "Now: ${id.coordinator.ifEmpty { "nothing set" }}")
         }
         BfCard {
+            Text("Bluetooth", style = MaterialTheme.typography.titleLarge)
+            val askBt = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+                if (ok) vm.setBluetooth(true) else vm.notify("Without “Nearby devices”, Ratlines can't use Bluetooth")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Keep in touch over Bluetooth")
+                    Dim("When there's no internet, swap network state, revocations and chat with Ratlines devices in range. Decentralized networks only; applies on the next connect.")
+                }
+                Switch(id.bluetooth, { on ->
+                    if (on && android.os.Build.VERSION.SDK_INT >= 31 &&
+                        ctx.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) askBt.launch(android.Manifest.permission.BLUETOOTH_CONNECT) else vm.setBluetooth(on)
+                }, colors = SwitchDefaults.colors(checkedTrackColor = p.accent, checkedThumbColor = p.onAccent, uncheckedBorderColor = p.line))
+            }
+            if (!id.decentralized) Dim("This network has a coordinator, so Bluetooth isn't used.")
+            else Dim("This phone connects to nearby Linux devices; they can't call it. Pair them once if they're desktops.")
+        }
+        BfCard {
             Text("Staying connected", style = MaterialTheme.typography.titleLarge)
             var auto by remember { mutableStateOf(org.ratlines.app.Prefs.autoReconnect(ctx)) }
             Row(verticalAlignment = Alignment.CenterVertically) {

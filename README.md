@@ -418,8 +418,13 @@ cd android && ./gradlew assembleDebug
   engine filters packets inside its TUN device: other devices may start
   connections only if their roles allow it, and replies to the phone's
   own connections are let through.
-- **Bluetooth gossip** isn't on Android yet: apps can't open kernel
-  Bluetooth sockets, so it needs a bridge to Android's Bluetooth API.
+- **Bluetooth gossip** (decentralized networks, a switch in Settings):
+  the phone connects to nearby Linux devices on their fixed LE channel
+  through Android's Bluetooth API. Linux devices can't call the phone,
+  because Android can't listen on a fixed channel and keeps its address
+  private. The bridge into the Go engine is a local socket that only
+  this app can use, with a single-use token per connection.
+- **ABIs:** arm64-v8a (phones) and x86_64 (emulators).
 
 `testnet/dev-desktop.sh up` also publishes its coordinator on
 `127.0.0.1:8094`. With `adb reverse tcp:8094 tcp:8094`, a phone on USB
@@ -518,7 +523,8 @@ automatically: see the dead-man's switch in ROLES.md.
   random UDP port on first start and keeps it (`listen-port` in the state
   dir). Pass `-port` for a fixed one, e.g. for a port forward.
 - **Bluetooth needs pairing between desktops** (see "When IP fails").
-  It isn't wired into coordinator mode, and not on Android yet.
+  It isn't wired into coordinator mode. On Android it only dials out,
+  and hasn't been tried against a real Linux radio yet.
 - **Android:** after a crash the app reconnects when it's opened again;
   fully unattended recovery needs Always-on VPN turned on in Android's
   settings.

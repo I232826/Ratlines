@@ -118,9 +118,18 @@ func StartBluetooth(ctx context.Context, n *Node, g *Gossip, chat *ChatSync, rad
 	go func() { <-ctx.Done(); l.Close() }()
 	go b.accept(ctx, l)
 	go b.loop(ctx)
-	g.SetBTAddr(radio.Addr())
+	if radio.Addr() != "" {
+		g.SetBTAddr(radio.Addr())
+	}
 	logger.Info("bluetooth gossip on", "addr", radio.Addr())
 	return b, nil
+}
+
+// dialOnly: the radio can't be dialed (the Android bridge), so this side
+// always dials, whatever the tie-break says.
+func (b *BTSync) dialOnly() bool {
+	d, ok := b.radio.(interface{ DialOnly() bool })
+	return ok && d.DialOnly()
 }
 
 // Addr is this device's Bluetooth address.
@@ -177,7 +186,7 @@ func (b *BTSync) round(ctx context.Context) {
 		// with the lower peer ID dials. The other steps in only if that
 		// hasn't produced a sync for a while (its radio may be the one
 		// that can't page).
-		if b.node.ID() > p.ID {
+		if b.node.ID() > p.ID && !b.dialOnly() {
 			since := b.started
 			if b.last[p.Name].After(since) {
 				since = b.last[p.Name]

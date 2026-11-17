@@ -2,7 +2,10 @@ package p2p
 
 import (
 	"context"
+	"io"
+	"net"
 	"os"
+	"strings"
 	"slices"
 	"testing"
 	"time"
@@ -255,4 +258,121 @@ func TestBluetoothOverLE(t *testing.T) {
 	waitFor(t, "the revocation to cross LE", func() bool { return b.g.IsRevoked("key-gone") })
 	waitFor(t, "chat to cross LE", func() bool { return slices.Contains(a.cp.bodies(chat.DefaultRoom), "over the air") })
 	t.Logf("a (%s) and b (%s) synced over Bluetooth: %+v", a.bt.Addr(), b.bt.Addr(), a.bt.Peers())
+}
+
+// TestBluetoothBridge: the Android arrangement. The phone's radio is a
+// Bridge (dial-only, no address); a simulated app does the Bluetooth part
+// over the air and hands connections to Go through the bridge's socket.
+func TestBluetoothBridge(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spins up real libp2p hosts")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	psk, _ := GeneratePSK()
+	owner := newTestOwner(t)
+	air := bluetooth.NewAir()
+
+	bridge, err := bluetooth.NewBridge()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+	// The "app": take requests, dial over the air, splice into the bridge.
+	appRadio := air.Radio("phone-hw")
+	stray := 0
+	go func() {
+		for ctx.Err() == nil {
+			req := bridge.Next(200 * time.Millisecond)
+			if req == nil {
+				continue
+			}
+			bt, err := appRadio.Dial(ctx, req.Addr)
+			if err != nil {
+				bridge.Fail(req.Token, err.Error())
+				continue
+			}
+			local, err := net.Dial("unix", req.Socket)
+			if err != nil {
+				bt.Close()
+				bridge.Fail(req.Token, err.Error())
+				continue
+			}
+			local.Write([]byte(req.Token))
+			go func() { io.Copy(local, bt); local.Close() }()
+			go func() { io.Copy(bt, local); bt.Close() }()
+		}
+	}()
+	// Someone else on the device connecting with a made-up token gets nowhere.
+	if c, err := net.Dial("unix", "@"+strings.TrimPrefix(bridgeSocket(t, bridge), "@")); err == nil {
+		c.Write([]byte(strings.Repeat("0", 32)))
+		buf := make([]byte, 1)
+		c.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := c.Read(buf); err == nil {
+			stray++
+		}
+		c.Close()
+	}
+
+	// The phone (bridge) and a Linux device (air radio "bt-srv") in range.
+	srv := startBTPeer(t, ctx, air, psk, nil, owner, "a", "owner")
+	phone := startBTPeerWith(t, ctx, bridge, psk, owner, "b", "mobile")
+	air.Link("phone-hw", "bt-a")
+	knows(t, phone, srv)
+	knows(t, srv, phone)
+
+	if err := srv.g.Revoke("key-lost", "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := phone.cp.sync.Publish(chat.Op{Kind: chat.KindMessage, ID: chat.NewMessageID("b"), Room: chat.DefaultRoom, Body: "from the phone"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the revocation to reach the phone", func() bool { return phone.g.IsRevoked("key-lost") })
+	waitFor(t, "the phone's chat to reach the server", func() bool { return slices.Contains(srv.cp.bodies(chat.DefaultRoom), "from the phone") })
+	phone.g.mu.RLock()
+	addr := phone.g.self.BTAddr
+	phone.g.mu.RUnlock()
+	if addr != "" {
+		t.Fatalf("the phone advertised a Bluetooth address: %q", addr)
+	}
+	if stray != 0 {
+		t.Fatal("a connection with a made-up token was served")
+	}
+}
+
+func bridgeSocket(t *testing.T, b *bluetooth.Bridge) string {
+	t.Helper()
+	// Ask for a dial and read the socket from the request, then fail it.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	go b.Dial(ctx, "probe")
+	req := b.Next(time.Second)
+	if req == nil {
+		t.Fatal("no request")
+	}
+	b.Fail(req.Token, "probe")
+	return req.Socket
+}
+
+// startBTPeerWith is startBTPeer with a given radio.
+func startBTPeerWith(t *testing.T, ctx context.Context, radio bluetooth.Radio, psk string, owner testOwner, name, role string) btPeer {
+	t.Helper()
+	n := startNode(t, ctx, psk, nil)
+	dev := owner.issueDevice(t, name, "key-"+name, role)
+	policy := roles.DefaultPolicy()
+	g, err := NewGossip(ctx, n, rec(name, "key-"+name, map[string]string{"a": "10.44.0.1", "b": "10.44.0.2"}[name], role), policy, owner.gossipConfig(dev), quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { g.Close() })
+	store, _ := chat.NewStore(chat.Validator{Anchors: owner.anchors, Policy: policy}, "")
+	cs := NewChatSync(ctx, n, store, ChatSyncConfig{DeviceCert: dev.cert, Signer: dev.signer, Anchors: owner.anchors, Policy: policy, Revoked: g.IsCutOff, Interval: 300 * time.Millisecond}, quietLogger())
+	bt, err := StartBluetooth(ctx, n, g, cs, radio, 200*time.Millisecond, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return btPeer{name: name, node: n, g: g, cp: chatPeer{node: n, store: store, sync: cs, view: chat.ViewerFor(policy, []string{role})}, bt: bt}
 }
