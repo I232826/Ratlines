@@ -56,6 +56,10 @@ type ChatSyncConfig struct {
 	Policy     roles.Policy
 	Revoked    chat.Revoked
 	Interval   time.Duration
+	// Encryption: this device as a key holder, and the members it knows
+	// (from gossip). With Members nil, messages are sent in plaintext.
+	Self    chat.Member
+	Members func() []chat.Member
 }
 
 // ChatSync keeps this node's chat replica in sync with its peers.
@@ -91,6 +95,39 @@ func (c *ChatSync) Publish(op chat.Op) (cert.SignedRecord, error) {
 	if op.At == 0 {
 		op.At = time.Now().UnixMilli()
 	}
+	// Encrypt messages: make sure the room's readers hold the right key
+	// (rotating it if someone was cut off), then seal under it.
+	if op.Kind == chat.KindMessage && op.Body != "" && c.cfg.Members != nil {
+		pre, keyID, key, err := c.store.PlanKeys(op.Room, c.cfg.Self, c.cfg.Members(), c.cfg.Revoked, true)
+		if err != nil {
+			return cert.SignedRecord{}, err
+		}
+		if keyID != "" {
+			for _, kop := range pre {
+				if _, err := c.add(kop); err != nil {
+					return cert.SignedRecord{}, err
+				}
+			}
+			op.KeyID = keyID
+			if err := chat.SealMessage(&op, key, op.Body); err != nil {
+				return cert.SignedRecord{}, err
+			}
+		}
+	}
+	sr, err := c.add(op)
+	if err != nil {
+		return cert.SignedRecord{}, err
+	}
+	c.Kick()
+	return sr, nil
+}
+
+// add signs op as this device and adds it to the local replica.
+func (c *ChatSync) add(op chat.Op) (cert.SignedRecord, error) {
+	op.Author = c.cfg.DeviceCert.Name
+	if op.At == 0 {
+		op.At = time.Now().UnixMilli()
+	}
 	sr, err := chat.Sign(op, c.cfg.DeviceCert, c.cfg.Signer)
 	if err != nil {
 		return cert.SignedRecord{}, err
@@ -98,8 +135,32 @@ func (c *ChatSync) Publish(op chat.Op) (cert.SignedRecord, error) {
 	if _, err := c.store.Add(sr); err != nil {
 		return cert.SignedRecord{}, err
 	}
-	c.Kick()
 	return sr, nil
+}
+
+// grantKeys gives every room key we hold to readers who don't have it
+// yet (new members get the room's history this way).
+func (c *ChatSync) grantKeys() {
+	if c.cfg.Members == nil {
+		return
+	}
+	members := c.cfg.Members()
+	granted := 0
+	for _, room := range c.store.KnownRooms() {
+		pre, _, _, err := c.store.PlanKeys(room, c.cfg.Self, members, c.cfg.Revoked, false)
+		if err != nil {
+			continue
+		}
+		for _, op := range pre {
+			if _, err := c.add(op); err == nil {
+				granted++
+			}
+		}
+	}
+	if granted > 0 {
+		c.logger.Info("chat: granted room keys", "grants", granted)
+		c.Kick()
+	}
 }
 
 // Kick schedules a sync round with every peer now.
@@ -118,6 +179,7 @@ func (c *ChatSync) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			c.grantKeys()
 		case <-c.kick:
 		}
 		for _, p := range c.node.Peers() {

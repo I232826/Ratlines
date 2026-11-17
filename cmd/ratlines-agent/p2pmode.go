@@ -176,7 +176,11 @@ func startP2P(
 		_ = host.Close()
 		return nil, nil, err
 	}
+	// Room encryption: room keys are wrapped to members' WireGuard keys.
+	store.SetIdentity(id.PrivateKey)
 	chatSync := p2p.NewChatSync(ctx, host, store, p2p.ChatSyncConfig{
+		Self:       chat.SelfMember(deviceName, id.PrivateKey, deviceCert.Roles),
+		Members:    gossip.ChatMembers,
 		DeviceCert: deviceCert,
 		Signer:     signer,
 		Anchors:    anchors,

@@ -210,6 +210,9 @@ check "phone receives it"                  yes saw phone ask-the-network "hello 
 check "srv receives it"                    yes saw srv ask-the-network "hello from pc"
 check "guest (no channels) can't read it"  no  saw visitor ask-the-network "hello from pc"
 check "guest can't post"                   no  chatcmd visitor post ask-the-network "spam"
+check "messages are end-to-end encrypted on disk (pc's replica)"    no docker exec ratlines-pc grep -q "hello from pc" /state/chat.json
+check "...and on the phone, which can still read it"                 no docker exec ratlines-phone grep -q "hello from pc" /state/chat.json
+check "the chat files hold room keys wrapped per member"             yes docker exec ratlines-phone grep -q '"kind":"key"' /state/chat.json
 GUEST_CHAT=$(docker exec ratlines-visitor sh -c 'cat /state/chat.json 2>/dev/null')
 [[ "$GUEST_CHAT" != *"hello from pc"* ]] && ok "guest's replica never received the message" || bad "guest's replica holds the message"
 
@@ -231,6 +234,15 @@ check "pc -> phone after bootstrap node died" yes ping4 pc 10.44.0.3
 check "chat still flows after bootstrap died" yes chatcmd phone post ask-the-network "still here"
 check "pc receives it without the bootstrap"  yes saw pc ask-the-network "still here"
 
+# eventually_key: pc's replica has an epoch-2 room key not wrapped for the phone
+eventually_key() {
+  for _ in $(seq 1 15); do
+    docker exec ratlines-pc sh -c "jq -e --arg k '${KEY[phone]}' '[.[] | .record | select(.kind==\"key\" and .epoch==2) | .wraps | has(\$k) | not] | any' /state/chat.json" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
 echo
 echo "=== panic without a server ==="
 check "phone runs -panic"                       yes docker exec ratlines-phone ratlines-agent -state-dir /state -panic
@@ -238,6 +250,8 @@ sleep 8
 check "pc dropped the phone (self-revocation spread by gossip)" yes bash -c "! docker exec ratlines-pc wg show rat0 peers | grep -q '${KEY[phone]}'"
 check "phone's keys are gone"                   yes bash -c "[ ! -e '$WORK/phone/private.key' ] && [ ! -e '$WORK/phone/signing.key' ] && [ ! -e '$WORK/phone/chat.json' ]"
 check "phone's agent has shut down"             yes bash -c "[ \"\$(docker inspect -f '{{.State.Running}}' ratlines-phone)\" = false ]"
+check "pc posts after the panic"                yes chatcmd pc post ask-the-network "after the panic"
+check "...under a new key the phone wasn't given" yes eventually_key
 
 echo
 echo "======================================="

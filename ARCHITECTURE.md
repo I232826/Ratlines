@@ -235,7 +235,28 @@ rooms the other may read. This is a simpler design than go-ds-crdt
 (which §3 planned), chosen because append-only chat needs no general
 key-value CRDT and this adds no dependencies.
 
-*Not yet built*: per-channel encryption at rest and key rotation;
+**Room encryption (built, `pkg/chat/crypto.go`, `keys.go`).** In
+decentralized mode every message is sealed with XChaCha20-Poly1305 under
+the room's current key, with room, message ID, author and time as
+associated data. Room keys are wrapped per member to their WireGuard
+public key (X25519, age-style: ephemeral key + HKDF), which the
+member's owner-signed certificate binds to them. Keys and grants are
+signed CRDT operations like everything else. Whoever posts next rotates
+the key (new epoch, wrapped for exactly the current readers) when a
+holder has been revoked, quarantined or lost read access — so they can't
+read anything new — while a member who's merely offline doesn't trigger
+rotation. Members holding a key grant it to new readers, who can then
+read the room's history.
+
+What this protects: chat files copied or backed up on their own, any
+node holding data it isn't a member for, and revoked devices from then
+on. What it doesn't: a full disk image of a *current* member, since its
+WireGuard private key sits on the same disk (panic wipes both; a
+hardware keystore on Android would close that gap). A revoked device
+keeps whatever it could already read.
+
+*Not yet built*: coordinator-mode chat is still stored in plaintext on
+the coordinator (it's the trusted server in that mode);
 bridging the coordinator's chat into the same CRDT (coordinator-mode
 chat is still the coordinator's own store); the admin web UI for p2p
 chat; message size beyond text.

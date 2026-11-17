@@ -170,7 +170,10 @@ ratlines-agent -chat room ops "Ops talk"     # create/update a room (admin)
 ```
 
 The same roles apply as on the coordinator (see ROLES.md): a device only
-ever *receives* rooms it may read, not just hides them. Posting needs
+ever *receives* rooms it may read, not just hides them. Messages are also
+end-to-end encrypted per room: keys are wrapped to each member's
+WireGuard key, and rotated when a member is revoked, quarantined or
+loses access, so they can't read anything said afterwards. Posting needs
 `chat_post` in the role, which policies written before chat existed
 won't have.
 

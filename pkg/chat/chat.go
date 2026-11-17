@@ -31,6 +31,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
 	"ratlines/pkg/cert"
 	"ratlines/pkg/roles"
 )
@@ -55,6 +57,10 @@ const (
 	KindMessage Kind = "msg"
 	KindDelete  Kind = "del"
 	KindRoom    Kind = "room"
+	// KindKey introduces a room key (one epoch), wrapped for each reader.
+	KindKey Kind = "key"
+	// KindGrant wraps an existing room key for one more reader.
+	KindGrant Kind = "grant"
 )
 
 // RoomConfig is a room's settings. Empty role lists mean "no extra
@@ -76,6 +82,17 @@ type Op struct {
 	Body   string      `json:"body,omitempty"`
 	At     int64       `json:"at"` // unix milliseconds, author's clock
 	Config *RoomConfig `json:"config,omitempty"`
+
+	// Encrypted messages carry Cipher (sealed with room key KeyID)
+	// instead of Body.
+	Cipher string `json:"cipher,omitempty"`
+	KeyID  string `json:"key_id,omitempty"`
+	// key ops: the epoch and the key wrapped per reader (WireGuard
+	// public key -> wrap). grant ops: KeyID, Recipient and Wrapped.
+	Epoch     int               `json:"epoch,omitempty"`
+	Wraps     map[string]string `json:"wraps,omitempty"`
+	Recipient string            `json:"recipient,omitempty"`
+	Wrapped   string            `json:"wrapped,omitempty"`
 }
 
 // Key identifies the slot an operation occupies in the set.
@@ -133,7 +150,12 @@ func (v Validator) Check(sr cert.SignedRecord) (Op, error) {
 		if !strings.HasPrefix(op.ID, op.Author+"/") || len(op.ID) > MaxNameLen+40 {
 			return Op{}, fmt.Errorf("chat: message ID %q is not owned by %q", op.ID, op.Author)
 		}
-		if op.Body == "" || len(op.Body) > MaxBodyLen || !utf8.ValidString(op.Body) {
+		switch {
+		case op.Cipher != "":
+			if op.Body != "" || !validKeyID(op.KeyID) || len(op.Cipher) > maxCipherLen {
+				return Op{}, fmt.Errorf("chat: malformed encrypted message")
+			}
+		case op.Body == "" || len(op.Body) > MaxBodyLen || !utf8.ValidString(op.Body):
 			return Op{}, fmt.Errorf("chat: message body empty, too long or not UTF-8")
 		}
 		if !g.Has(roles.CapChatPost) || !g.CanAccessChannel(op.Room) {
@@ -160,10 +182,50 @@ func (v Validator) Check(sr cert.SignedRecord) (Op, error) {
 		if !g.Has(roles.CapAdmin) {
 			return Op{}, fmt.Errorf("chat: %q may not change room settings", op.Author)
 		}
+	case KindKey:
+		if !validKeyID(op.ID) || op.Epoch < 1 || len(op.Wraps) == 0 || len(op.Wraps) > maxWraps {
+			return Op{}, fmt.Errorf("chat: malformed room key")
+		}
+		for recipient, w := range op.Wraps {
+			if _, err := wgtypes.ParseKey(recipient); err != nil || len(w) > maxWrapLen {
+				return Op{}, fmt.Errorf("chat: malformed key wrap")
+			}
+		}
+		if !g.Has(roles.CapChatPost) || !g.CanAccessChannel(op.Room) {
+			return Op{}, fmt.Errorf("chat: %q may not key %q", op.Author, op.Room)
+		}
+	case KindGrant:
+		if !validKeyID(op.KeyID) || op.ID != op.KeyID+":"+op.Recipient || len(op.Wrapped) > maxWrapLen {
+			return Op{}, fmt.Errorf("chat: malformed key grant")
+		}
+		if _, err := wgtypes.ParseKey(op.Recipient); err != nil {
+			return Op{}, fmt.Errorf("chat: malformed key grant")
+		}
+		if !g.Has(roles.CapChatPost) || !g.CanAccessChannel(op.Room) {
+			return Op{}, fmt.Errorf("chat: %q may not grant keys for %q", op.Author, op.Room)
+		}
 	default:
 		return Op{}, fmt.Errorf("chat: unknown op kind %q", op.Kind)
 	}
 	return op, nil
+}
+
+const (
+	maxWraps     = 256
+	maxWrapLen   = 120
+	maxCipherLen = (MaxBodyLen + 64) * 4 / 3
+)
+
+func validKeyID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func validName(name string) error {
@@ -185,6 +247,20 @@ type Store struct {
 
 	mu      sync.RWMutex
 	entries map[string]Entry
+
+	// keyring: this device's WireGuard private key, and room keys it
+	// has unwrapped, by key ID.
+	self *wgtypes.Key
+	keys map[string]RoomKey
+}
+
+// SetIdentity gives the store this device's WireGuard private key, so it
+// can open room keys wrapped for it (and so read encrypted messages).
+func (s *Store) SetIdentity(priv wgtypes.Key) {
+	s.mu.Lock()
+	s.self = &priv
+	s.keys = map[string]RoomKey{}
+	s.mu.Unlock()
 }
 
 // NewStore opens a replica, loading path if it exists. Entries on disk
@@ -398,6 +474,10 @@ type Message struct {
 	Author string    `json:"author"`
 	Body   string    `json:"body"`
 	SentAt time.Time `json:"sent_at"`
+	// Encrypted says the message was end-to-end encrypted; Unreadable
+	// that this device doesn't hold its key (yet).
+	Encrypted  bool `json:"encrypted,omitempty"`
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 // Revoked reports whether a device's WireGuard key has been revoked.
@@ -445,8 +525,8 @@ func (s *Store) SyncFilter(peer Viewer) func(Entry) bool {
 
 // Rooms lists the rooms viewer may read, with visible message counts.
 func (s *Store) Rooms(v Viewer, revoked Revoked) []Room {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock() // visible() may cache unwrapped keys
+	defer s.mu.Unlock()
 	cfgs := s.roomConfigs()
 	var out []Room
 	for name, c := range cfgs {
@@ -467,8 +547,8 @@ func (s *Store) Rooms(v Viewer, revoked Revoked) []Room {
 // Messages returns room's visible messages, oldest first, or false if
 // viewer may not read it.
 func (s *Store) Messages(v Viewer, room string, revoked Revoked) ([]Message, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock() // visible() may cache unwrapped keys
+	defer s.mu.Unlock()
 	cfgs := s.roomConfigs()
 	c, known := cfgs[room]
 	if !known || c.Deleted || !canRead(v, room, cfgs) {
@@ -480,7 +560,7 @@ func (s *Store) Messages(v Viewer, room string, revoked Revoked) ([]Message, boo
 // visible applies the read-time rules: the author must (still) be
 // allowed to post here and not be revoked, and the message must not have
 // been deleted by someone allowed to manage the room. Caller holds the
-// read lock.
+// write lock (decryption caches unwrapped keys).
 func (s *Store) visible(room string, cfgs map[string]RoomConfig, revoked Revoked) []Message {
 	c := cfgs[room]
 	deleted := map[string]bool{}
@@ -498,7 +578,20 @@ func (s *Store) visible(room string, cfgs map[string]RoomConfig, revoked Revoked
 		if !rolesAllowed(c.Post, e.Signed.Cert.Roles) || isRevoked(revoked, e.Signed.Cert.PublicKey) {
 			continue
 		}
-		out = append(out, Message{ID: e.Op.ID, Room: room, Author: e.Op.Author, Body: e.Op.Body, SentAt: time.UnixMilli(e.Op.At).UTC()})
+		m := Message{ID: e.Op.ID, Room: room, Author: e.Op.Author, Body: e.Op.Body, SentAt: time.UnixMilli(e.Op.At).UTC()}
+		if e.Op.Cipher != "" {
+			m.Encrypted = true
+			if k, ok := s.openKeyLocked(e.Op.KeyID); ok {
+				if body, err := OpenMessage(e.Op, k); err == nil {
+					m.Body = body
+				} else {
+					m.Unreadable = true
+				}
+			} else {
+				m.Unreadable = true
+			}
+		}
+		out = append(out, m)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].SentAt.Equal(out[j].SentAt) {

@@ -14,8 +14,10 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"ratlines/pkg/cert"
+	"ratlines/pkg/chat"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/revocation"
 	"ratlines/pkg/roles"
@@ -436,6 +438,26 @@ func (g *Gossip) issue(kind revocation.Kind, publicKey, reason string) error {
 func (g *Gossip) canRevoke() bool {
 	gr := g.policy.Resolve(g.deviceCert.Roles)
 	return gr.Has(roles.CapRevoke) || gr.Has(roles.CapAdmin)
+}
+
+// ChatMembers lists the devices this node knows, for room key handling:
+// WireGuard key, certified roles, and whether they're cut off.
+func (g *Gossip) ChatMembers() []chat.Member {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	out := make([]chat.Member, 0, len(g.records))
+	for name, rec := range g.records {
+		k, err := wgtypes.ParseKey(rec.PublicKey)
+		if err != nil {
+			continue
+		}
+		r := g.certRoles[name]
+		if name == g.self.Name {
+			r = g.deviceCert.Roles
+		}
+		out = append(out, chat.Member{Name: name, Key: k, Roles: r, CutOff: g.IsCutOff(rec.PublicKey)})
+	}
+	return out
 }
 
 // KeyFor returns the WireGuard key of a device this node has heard of.
