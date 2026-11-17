@@ -27,6 +27,9 @@ type Link struct {
 	Mode string
 
 	userspace *userspaceDevice
+	// external is a device someone else set up (Android's VpnService
+	// TUN); nothing to create, address or route here.
+	external *TUNDevice
 }
 
 // WireGuard implementation modes for Link.Mode.
@@ -47,11 +50,16 @@ func (l *Link) Name() string { return l.name }
 
 // Userspace reports whether the interface is backed by in-process
 // wireguard-go rather than the kernel module.
-func (l *Link) Userspace() bool { return l.userspace != nil }
+func (l *Link) Userspace() bool { return l.userspace != nil || l.external != nil }
 
 // Close stops an in-process wireguard-go device, if one is running.
 // Kernel interfaces are left in place.
 func (l *Link) Close() {
+	if l.external != nil {
+		l.external.Close()
+		l.external = nil
+		return
+	}
 	if l.userspace != nil {
 		l.userspace.Close()
 		l.userspace = nil
@@ -89,6 +97,9 @@ func (l *Link) create() error {
 // assigns addr (a CIDR such as 10.44.0.2/24) to it, and brings it up.
 // It is safe to call repeatedly.
 func (l *Link) Ensure(addr string) error {
+	if l.external != nil {
+		return nil
+	}
 	link, err := netlink.LinkByName(l.name)
 	if err != nil {
 		var notFound netlink.LinkNotFoundError
@@ -140,6 +151,10 @@ func (l *Link) ensureAddr(link netlink.Link, addr string) error {
 
 // Delete removes the interface. It is not an error if it is already gone.
 func (l *Link) Delete() error {
+	if l.external != nil {
+		l.Close()
+		return nil
+	}
 	link, err := netlink.LinkByName(l.name)
 	if err != nil {
 		var notFound netlink.LinkNotFoundError
@@ -156,6 +171,9 @@ func (l *Link) Delete() error {
 
 // Exists reports whether the interface is present.
 func (l *Link) Exists() bool {
+	if l.external != nil {
+		return true
+	}
 	_, err := netlink.LinkByName(l.name)
 	return err == nil
 }

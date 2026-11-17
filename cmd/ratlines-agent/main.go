@@ -9,24 +9,20 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
-	"math/rand/v2"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"ratlines/pkg/agent"
 	"ratlines/pkg/agentapi"
 	"ratlines/pkg/blobstore"
 	"ratlines/pkg/cert"
-	"ratlines/pkg/coord"
 	"ratlines/pkg/identity"
 	"ratlines/pkg/mesh"
 	"ratlines/pkg/node"
@@ -124,7 +120,7 @@ func main() {
 	}
 
 	if *panicNow || *quarant != "" || *restoreD != "" {
-		err := runSafety(sourceOpts{coordinator: *server, certFile: *certFile, stateDir: dir, iface: *iface}, controlSocket(dir, *ctlSocket), *panicNow, *quarant, *restoreD, logger)
+		err := runSafety(safetyOpts{coordinator: *server, certFile: *certFile, stateDir: dir, iface: *iface}, controlSocket(dir, *ctlSocket), *panicNow, *quarant, *restoreD, logger)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -166,18 +162,18 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	src, closeSrc, err := buildSource(ctx, sourceOpts{
-		statePath:   *statePath,
-		coordinator: *server,
-		p2pConfig:   *p2pConf,
-		name:        *name,
-		token:       *token,
-		certFile:    *certFile,
-		stateDir:    dir,
-		iface:       *iface,
-		advertise:   *advertise,
-		bluetooth:   *btSpec,
-		id:          id,
+	src, closeSrc, rt, err := agent.BuildSource(ctx, agent.SourceOptions{
+		StatePath:   *statePath,
+		Coordinator: *server,
+		P2PConfig:   *p2pConf,
+		Name:        *name,
+		Token:       *token,
+		CertFile:    *certFile,
+		StateDir:    dir,
+		Iface:       *iface,
+		Advertise:   *advertise,
+		Bluetooth:   *btSpec,
+		ID:          id,
 	}, logger)
 	if err != nil {
 		fatal(logger, err)
@@ -193,7 +189,7 @@ func main() {
 
 	listenPort := *port
 	if listenPort == 0 {
-		if listenPort, err = loadOrCreateListenPort(dir); err != nil {
+		if listenPort, err = agent.LoadOrCreateListenPort(dir); err != nil {
 			fatal(logger, err)
 		}
 	}
@@ -217,7 +213,7 @@ func main() {
 	defer n.Close()
 
 	if *useRelay {
-		if tr := relayTransport(ctx, src, logger); tr != nil {
+		if tr := agent.RelayTransport(ctx, src, logger); tr != nil {
 			fwd := relay.NewForwarder(listenPort, tr, n.IsPeer, logger)
 			defer fwd.Close()
 			n.SetRelay(fwd)
@@ -230,30 +226,13 @@ func main() {
 		}
 	}
 
-	api := &agentapi.Server{Node: n, Mode: "static"}
-	switch s := src.(type) {
-	case *coord.HTTPSource:
-		api.Mode, api.Chat, api.Safety, api.Admin = "coordinator", coordChat{s}, coordSafety{s}, coordAdmin{s}
-	default:
-		if p2pRT != nil {
-			api.Mode, api.Chat, api.Safety = "p2p", p2pRT.chat, p2pSafety{p2pRT.gossip}
-			if bt := p2pRT.bt; bt != nil {
-				api.Bluetooth = func() *agentapi.Bluetooth {
-					out := &agentapi.Bluetooth{Addr: bt.Addr(), Peers: []agentapi.BluetoothPeer{}}
-					for _, p := range bt.Peers() {
-						out.Peers = append(out.Peers, agentapi.BluetoothPeer{Name: p.Name, Addr: p.Addr, LastSync: p.LastSync})
-					}
-					return out
-				}
-			}
-		}
-	}
+	api := agent.NewAPI(n, src, rt)
 	api.AfterPanic = func() {
 		if api.Mode == "p2p" {
-			time.Sleep(panicSpreadTime) // let the self-revocation reach peers
+			time.Sleep(agent.PanicSpreadTime) // let the self-revocation reach peers
 		}
 		logger.Warn("PANIC: revoked; wiping keys and shutting down")
-		wipe(dir, logger)
+		agent.Wipe(dir, logger)
 		if err := link.Delete(); err != nil {
 			logger.Warn("could not remove the WireGuard interface", "err", err)
 		}
@@ -273,131 +252,7 @@ func main() {
 	logger.Info("shutting down")
 }
 
-// sourceOpts carries the flags that select a coordination backend.
-type sourceOpts struct {
-	statePath   string
-	coordinator string
-	p2pConfig   string
-	name        string
-	token       string
-	certFile    string
-	stateDir    string
-	iface       string
-	advertise   string
-	bluetooth   string
-	id          *identity.Identity
-}
-
-// buildSource selects the coordination backend. The returned close
-// function is nil for backends that hold no resources.
-func buildSource(ctx context.Context, o sourceOpts, logger *slog.Logger) (coord.Source, func() error, error) {
-	chosen := 0
-	for _, s := range []string{o.statePath, o.coordinator, o.p2pConfig} {
-		if s != "" {
-			chosen++
-		}
-	}
-	if chosen > 1 {
-		return nil, nil, fmt.Errorf("-state-file, -coordinator and -p2p-config are mutually exclusive")
-	}
-
-	switch {
-	case o.statePath != "":
-		return coord.NewStaticSource(o.statePath), nil, nil
-	case o.coordinator != "":
-		if o.bluetooth != "auto" && o.bluetooth != "off" && o.bluetooth != "" {
-			logger.Warn("-bluetooth works in decentralized mode (-p2p-config) only; ignoring it")
-		}
-		src := coord.NewHTTPSource(o.coordinator, o.name, o.token)
-		certPath := o.certFile
-		if certPath == "" {
-			if p := filepath.Join(o.stateDir, "device.cert"); fileExists(p) {
-				certPath = p
-			}
-		}
-		if certPath != "" {
-			raw, err := os.ReadFile(certPath)
-			if err != nil {
-				return nil, nil, fmt.Errorf("read device certificate: %w", err)
-			}
-			var c cert.Certificate
-			if err := json.Unmarshal(raw, &c); err != nil {
-				return nil, nil, fmt.Errorf("parse device certificate %s: %w", certPath, err)
-			}
-			if c.Name != o.name {
-				return nil, nil, fmt.Errorf("device certificate %s is for %q, not %q", certPath, c.Name, o.name)
-			}
-			signer, err := cert.LoadOrCreateSigningIdentity(o.stateDir)
-			if err != nil {
-				return nil, nil, err
-			}
-			if signer.PublicKeyHex() != c.SigningKey {
-				return nil, nil, fmt.Errorf("device certificate %s certifies a different signing key than this device's", certPath)
-			}
-			src.SetDeviceAuth(c, signer)
-			logger.Info("signing coordinator requests with device certificate", "cert", certPath)
-		} else if o.token == "" {
-			logger.Warn("no -token and no device certificate: the coordinator must be in open dev mode")
-		}
-		return src, nil, nil
-	case o.p2pConfig != "":
-		cfg, err := loadP2PConfig(o.p2pConfig)
-		if err != nil {
-			return nil, nil, err
-		}
-		return startP2P(ctx, cfg, o.name, o.stateDir, o.iface, o.advertise, o.bluetooth, o.id, logger)
-	default:
-		return nil, nil, fmt.Errorf("one of -state-file, -coordinator or -p2p-config is required")
-	}
-}
-
 // resolveStateDir returns the identity directory, creating it if needed.
-// loadOrCreateListenPort returns this device's WireGuard port, choosing
-// a random high port on first run and keeping it in the state dir.
-//
-// A per-device port, rather than everyone on 51820, matters behind NAT:
-// two devices behind the same router can't both keep public port 51820,
-// so the one that loses gets a port nobody can guess. With distinct
-// ports, a port-preserving NAT keeps each device's port, and the
-// endpoint the coordinator records is right for all of them.
-func loadOrCreateListenPort(dir string) (int, error) {
-	path := filepath.Join(dir, "listen-port")
-	if raw, err := os.ReadFile(path); err == nil {
-		p, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if err != nil || p <= 0 || p > 65535 {
-			return 0, fmt.Errorf("invalid port in %s: %q", path, strings.TrimSpace(string(raw)))
-		}
-		return p, nil
-	} else if !os.IsNotExist(err) {
-		return 0, fmt.Errorf("read %s: %w", path, err)
-	}
-	p := 49152 + rand.IntN(65535-49152) // IANA dynamic range
-	if err := os.WriteFile(path, []byte(strconv.Itoa(p)+"\n"), 0o600); err != nil {
-		return 0, fmt.Errorf("save listen port: %w", err)
-	}
-	return p, nil
-}
-
-// relayTransport returns how relayed packets travel for this source: the
-// coordinator's relay endpoint, or (decentralized) libp2p streams.
-func relayTransport(ctx context.Context, src coord.Source, logger *slog.Logger) relay.Transport {
-	switch s := src.(type) {
-	case *coord.HTTPSource:
-		u := strings.TrimRight(s.BaseURL(), "/") + "/v1/relay?device=" + url.QueryEscape(s.DeviceName())
-		return relay.NewClient(ctx, func(ctx context.Context) (io.ReadWriteCloser, error) {
-			return relay.DialHTTP(ctx, u, s.Authorize)
-		}, logger)
-	case relayCapable:
-		return s.RelayTransport()
-	}
-	return nil
-}
-
-// relayCapable is a source that carries relayed packets itself (p2p).
-type relayCapable interface {
-	RelayTransport() relay.Transport
-}
-
 // startStorageNode serves this device's cloud chunk store. The token is
 // shared with ratlines-cloud (RATLINES_STORAGE_TOKEN), never a flag, so
 // it doesn't show up in the process list.
@@ -449,11 +304,6 @@ func controlSocket(stateDir, flagValue string) string {
 		return flagValue
 	}
 	return filepath.Join(stateDir, "agent.sock")
-}
-
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 func resolveStateDir(override string) (string, error) {

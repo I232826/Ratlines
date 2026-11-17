@@ -1,0 +1,64 @@
+package agent
+
+import (
+	"log/slog"
+	"os"
+	"path/filepath"
+	"time"
+
+	"ratlines/pkg/agentapi"
+	"ratlines/pkg/coord"
+	"ratlines/pkg/node"
+)
+
+// NewAPI builds the agent API for a node and its source: what chat,
+// safety and admin mean in coordinator and decentralized mode. rt is
+// nil outside decentralized mode. AfterPanic is left for the caller.
+func NewAPI(n *node.Node, src coord.Source, rt *P2PRuntime) *agentapi.Server {
+	api := &agentapi.Server{Node: n, Mode: "static"}
+	switch s := src.(type) {
+	case *coord.HTTPSource:
+		api.Mode, api.Chat, api.Safety, api.Admin = "coordinator", coordChat{s}, coordSafety{s}, coordAdmin{s}
+	default:
+		if rt != nil {
+			api.Mode, api.Chat, api.Safety = "p2p", rt.chat, p2pSafety{rt.gossip}
+			if bt := rt.bt; bt != nil {
+				api.Bluetooth = func() *agentapi.Bluetooth {
+					out := &agentapi.Bluetooth{Addr: bt.Addr(), Peers: []agentapi.BluetoothPeer{}}
+					for _, p := range bt.Peers() {
+						out.Peers = append(out.Peers, agentapi.BluetoothPeer{Name: p.Name, Addr: p.Addr, LastSync: p.LastSync})
+					}
+					return out
+				}
+			}
+		}
+	}
+	return api
+}
+
+// SecretFiles are what a panic destroys: everything that lets this
+// device act as itself, plus its chat history.
+var SecretFiles = []string{"private.key", "signing.key", "device.cert", "p2p_host.key", "chat.json", "known-peers.json"}
+
+// PanicSpreadTime is how long a panicking p2p node keeps running after
+// publishing its self-revocation, so it reaches peers before it goes.
+const PanicSpreadTime = 4 * time.Second
+
+// Wipe destroys this device's secrets: overwritten, then removed.
+func Wipe(stateDir string, logger *slog.Logger) {
+	for _, name := range SecretFiles {
+		path := filepath.Join(stateDir, name)
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+			_, _ = f.Write(make([]byte, info.Size()))
+			_ = f.Sync()
+			_ = f.Close()
+		}
+		if err := os.Remove(path); err != nil {
+			logger.Warn("could not remove", "file", path, "err", err)
+		}
+	}
+}

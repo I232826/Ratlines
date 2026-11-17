@@ -1,4 +1,4 @@
-package main
+package agent
 
 import (
 	"context"
@@ -18,13 +18,13 @@ import (
 	"ratlines/pkg/roles"
 )
 
-// p2pConfig is the local configuration for decentralized mode.
+// P2PConfig is the local configuration for decentralized mode.
 //
 // Everything here is configured locally rather than learned from the
 // network. That is deliberate for the policy in particular: the role
 // policy decides who may reach whom, so accepting it from peers would
 // let the network talk a node into a weaker one.
-type p2pConfig struct {
+type P2PConfig struct {
 	// NetworkKey is the shared hex private-network key. Every node in
 	// the mesh must hold the same value; libp2p will not speak to hosts
 	// that do not.
@@ -51,8 +51,8 @@ type p2pConfig struct {
 	CertFile string `json:"cert_file,omitempty"`
 }
 
-func loadP2PConfig(path string) (p2pConfig, error) {
-	var cfg p2pConfig
+func LoadP2PConfig(path string) (P2PConfig, error) {
+	var cfg P2PConfig
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return cfg, fmt.Errorf("read p2p config: %w", err)
@@ -80,15 +80,15 @@ func loadP2PConfig(path string) (p2pConfig, error) {
 	return cfg, nil
 }
 
-// startP2P brings up the libp2p host and gossip layer, returning a
+// StartP2P brings up the libp2p host and gossip layer, returning a
 // coord.Source backed by the network rather than a central server.
-func startP2P(
+func StartP2P(
 	ctx context.Context,
-	cfg p2pConfig,
+	cfg P2PConfig,
 	deviceName, stateDir, iface, advertise, btSpec string,
 	id *identity.Identity,
 	logger *slog.Logger,
-) (coord.Source, func() error, error) {
+) (coord.Source, func() error, *P2PRuntime, error) {
 	host, err := p2p.NewNode(ctx, p2p.Config{
 		StateDir:    stateDir,
 		NetworkKey:  cfg.NetworkKey,
@@ -97,7 +97,7 @@ func startP2P(
 		DHTServer:   cfg.DHTServer,
 	}, logger)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	for _, a := range host.Addrs() {
@@ -108,7 +108,7 @@ func startP2P(
 	signer, err := cert.LoadOrCreateSigningIdentity(stateDir)
 	if err != nil {
 		_ = host.Close()
-		return nil, nil, fmt.Errorf("signing identity: %w", err)
+		return nil, nil, nil, fmt.Errorf("signing identity: %w", err)
 	}
 	logger.Info("signing key", "pubkey", signer.PublicKeyHex())
 
@@ -116,7 +116,7 @@ func startP2P(
 	anchors, err := cert.NewTrustAnchors(cfg.TrustAnchors)
 	if err != nil {
 		_ = host.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	// Load the device certificate.
@@ -128,19 +128,19 @@ func startP2P(
 	certRaw, err := os.ReadFile(certPath)
 	if err != nil {
 		_ = host.Close()
-		return nil, nil, fmt.Errorf("read device certificate %s: %w (use -sign-cert to create one)", certPath, err)
+		return nil, nil, nil, fmt.Errorf("read device certificate %s: %w (use -sign-cert to create one)", certPath, err)
 	}
 	if err := json.Unmarshal(certRaw, &deviceCert); err != nil {
 		_ = host.Close()
-		return nil, nil, fmt.Errorf("parse device certificate: %w", err)
+		return nil, nil, nil, fmt.Errorf("parse device certificate: %w", err)
 	}
 	if err := deviceCert.Verify(anchors); err != nil {
 		_ = host.Close()
-		return nil, nil, fmt.Errorf("device certificate is not valid: %w", err)
+		return nil, nil, nil, fmt.Errorf("device certificate is not valid: %w", err)
 	}
 	if deviceCert.Expired() {
 		_ = host.Close()
-		return nil, nil, fmt.Errorf("device certificate has expired — run -sign-cert or -renew-cert to get a new one")
+		return nil, nil, nil, fmt.Errorf("device certificate has expired — run -sign-cert or -renew-cert to get a new one")
 	}
 	if deviceCert.ExpiresWithin(7 * 24 * time.Hour) {
 		logger.Warn("device certificate expires soon — consider renewing",
@@ -165,7 +165,7 @@ func startP2P(
 	gossip, err := p2p.NewGossip(ctx, host, self, cfg.Policy, gc, logger)
 	if err != nil {
 		_ = host.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	// Chat: this node's replica, synced directly with peers, and the
@@ -174,7 +174,7 @@ func startP2P(
 	if err != nil {
 		_ = gossip.Close()
 		_ = host.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// Room encryption: room keys are wrapped to members' WireGuard keys.
 	store.SetIdentity(id.PrivateKey)
@@ -200,7 +200,7 @@ func startP2P(
 		}
 	}
 	// The agent API (built once the node exists) serves these.
-	p2pRT = &p2pRuntime{
+	rt := &P2PRuntime{
 		gossip: gossip,
 		bt:     bt,
 		chat:   p2pChat{store: store, sync: chatSync, self: chat.ViewerFor(cfg.Policy, deviceCert.Roles), revoked: gossip.IsCutOff},
@@ -213,14 +213,12 @@ func startP2P(
 		}
 		return err
 	}
-	return gossip, closeAll, nil
+	return gossip, closeAll, rt, nil
 }
 
-// p2pRuntime is what decentralized mode hands to the agent API.
-type p2pRuntime struct {
+// P2PRuntime is what decentralized mode hands to the agent API.
+type P2PRuntime struct {
 	gossip *p2p.Gossip
 	bt     *p2p.BTSync
 	chat   p2pChat
 }
-
-var p2pRT *p2pRuntime

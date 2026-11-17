@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"ratlines/pkg/agent"
 	"ratlines/pkg/agentapi"
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
@@ -22,37 +23,16 @@ import (
 // Safety actions: panic (a device revokes itself and destroys its keys),
 // quarantine and restore. See ARCHITECTURE.md §7.
 
-// secretFiles are what a panic destroys: everything that lets this
-// device act as itself, plus its chat history.
-var secretFiles = []string{"private.key", "signing.key", "device.cert", "p2p_host.key", "chat.json", "known-peers.json"}
-
-// panicSpreadTime is how long a panicking p2p node keeps running after
-// publishing its self-revocation, so it reaches peers before it goes.
-const panicSpreadTime = 4 * time.Second
-
-// wipe destroys this device's secrets: overwritten, then removed.
-func wipe(stateDir string, logger *slog.Logger) {
-	for _, name := range secretFiles {
-		path := filepath.Join(stateDir, name)
-		info, err := os.Stat(path)
-		if err != nil {
-			continue
-		}
-		if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
-			_, _ = f.Write(make([]byte, info.Size()))
-			_ = f.Sync()
-			_ = f.Close()
-		}
-		if err := os.Remove(path); err != nil {
-			logger.Warn("could not remove", "file", path, "err", err)
-		}
-	}
+// safetyOpts is what -panic, -quarantine and -restore need to go to the
+// coordinator directly when no agent is running.
+type safetyOpts struct {
+	coordinator, certFile, stateDir, iface string
 }
 
 // runSafety handles -panic, -quarantine and -restore from the command
 // line. With -coordinator it talks to the coordinator directly, signing
 // as this device; otherwise it asks the running decentralized agent.
-func runSafety(o sourceOpts, socket string, panicNow bool, quarantine, restore string, logger *slog.Logger) error {
+func runSafety(o safetyOpts, socket string, panicNow bool, quarantine, restore string, logger *slog.Logger) error {
 	// The running agent first (either mode): it can also wipe its keys,
 	// drop the interface and stop.
 	c := agentapi.Client(socket)
@@ -87,7 +67,7 @@ func runSafety(o sourceOpts, socket string, panicNow bool, quarantine, restore s
 		if err := coordPost(o.coordinator, "/v1/panic", nil, signerCert, signer); err != nil {
 			return fmt.Errorf("panic: the coordinator didn't take the revocation: %w", err)
 		}
-		wipe(o.stateDir, logger)
+		agent.Wipe(o.stateDir, logger)
 		if err := mesh.NewLink(o.iface).Delete(); err != nil {
 			logger.Warn("could not remove the WireGuard interface", "err", err)
 		}
@@ -106,7 +86,7 @@ func runSafety(o sourceOpts, socket string, panicNow bool, quarantine, restore s
 	}
 }
 
-func signedClient(o sourceOpts) (*coord.HTTPSource, cert.Certificate, *cert.SigningIdentity, error) {
+func signedClient(o safetyOpts) (*coord.HTTPSource, cert.Certificate, *cert.SigningIdentity, error) {
 	certPath := o.certFile
 	if certPath == "" {
 		certPath = filepath.Join(o.stateDir, "device.cert")

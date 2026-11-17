@@ -34,6 +34,17 @@ type Config struct {
 	AdvertiseEndpoint string
 	// SyncInterval is how often to re-fetch network state.
 	SyncInterval time.Duration
+	// Filter enforces role directionality on incoming mesh traffic. Nil
+	// means iptables on InterfaceName (Linux); Android, with no iptables
+	// for apps, passes a filter inside its TUN device.
+	Filter PacketFilter
+}
+
+// PacketFilter lets in mesh traffic only from the allowed sources, plus
+// replies to connections this device opened.
+type PacketFilter interface {
+	Apply(allowed []net.IP) error
+	Delete() error
 }
 
 // Announcer is an optional Source capability: a coordination backend
@@ -48,7 +59,7 @@ type Node struct {
 	id     *identity.Identity
 	src    coord.Source
 	link   *mesh.Link
-	filter *mesh.Filter
+	filter PacketFilter
 	wg     mesh.Configurator
 	logger *slog.Logger
 
@@ -94,7 +105,11 @@ func New(cfg Config, id *identity.Identity, src coord.Source, link *mesh.Link, w
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Node{cfg: cfg, id: id, src: src, link: link, filter: mesh.NewFilter(cfg.InterfaceName), wg: wg, logger: logger, resolver: newEndpointResolver()}
+	var filter PacketFilter = cfg.Filter
+	if filter == nil {
+		filter = mesh.NewFilter(cfg.InterfaceName)
+	}
+	return &Node{cfg: cfg, id: id, src: src, link: link, filter: filter, wg: wg, logger: logger, resolver: newEndpointResolver()}
 }
 
 // Run brings the interface up, performs an initial sync, then re-syncs
