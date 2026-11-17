@@ -263,20 +263,36 @@ chat; message size beyond text.
 
 Voice/video calls are out of scope for v1.
 
-## 6. Storage (future, optional layer)
+## 6. Storage: the Ratlines cloud (built)
 
-Files are split via erasure coding (Reed-Solomon: k data shards + m
-parity shards) across `storage_node`-eligible devices, so the file
-survives losing up to m nodes. Rather than building an erasure-coding
-engine from scratch, integrate with an existing system (MinIO in
-distributed/erasure-coded mode, or Tahoe-LAFS) running over the mesh.
-Files are encrypted at the file level before sharding, so individual
-shards are meaningless both because you need k-of-n and because they're
-ciphertext even then. The shard index (which node holds which shard) can
-live in the same CRDT store as everything else.
+`ratlines-cloud` is a small file cloud: accounts and a web interface,
+with **MariaDB** holding users, sessions, the file index and which node
+holds which chunk. File contents live on the mesh's storage nodes —
+agents run with `-storage-dir`, serving a content-addressed blob store
+(`pkg/blobstore`) on their mesh IP.
 
-Not required for v1 — but the `storage_node` capability flag is reserved
-in the role model now so it doesn't need to be retrofitted later.
+- Files are cut into 4 MiB chunks. Each chunk is encrypted
+  (XChaCha20-Poly1305, bound to its position) with the file's own key,
+  and that key is sealed with the cloud server's master key. A storage
+  node only ever holds ciphertext; the database alone can't decrypt
+  anything either.
+- Every chunk is written to `replicas` distinct healthy nodes (default
+  2), preferring the ones with the most free space. Reads verify each
+  chunk's SHA-256 and fall back to another copy if one is missing or
+  corrupted.
+- A repair loop checks node health and, for any chunk with fewer healthy
+  copies than `replicas`, copies it from a surviving node to another
+  one. So losing a node is survivable, and once repaired, so is losing
+  another.
+
+Replication rather than the erasure coding first planned here: simpler,
+easy to reason about, and with 2–3 copies the space cost is acceptable
+for a personal network. Erasure coding could replace it inside
+`pkg/cloud/storage.go` without changing anything else.
+
+*Not yet built*: MariaDB itself is a single server — back it up (or run
+a replica) along with the master key; quotas; sharing files between
+accounts; trimming extra copies when a lost node returns.
 
 ## 7. Threat model: node compromise containment
 

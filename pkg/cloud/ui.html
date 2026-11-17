@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ratlines Cloud</title>
+<style>
+:root{--bg:#1a1a18;--card:#23231f;--input:#1a1a18;--border:#3a3a32;--text:#e8e4da;--dim:#9e9a8e;--accent:#d4c9a8;--green:#7dba6a;--red:#c44d44;--yellow:#d4a932}
+@media (prefers-color-scheme: light){:root{--bg:#f4f1e8;--card:#fffdf7;--input:#fbf8f0;--border:#d8d2c0;--text:#23231f;--dim:#6b675d;--accent:#5a5440;--green:#3f7a32;--red:#a8382f;--yellow:#8a6a10}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:'SF Mono',Consolas,'Liberation Mono',Menlo,monospace;font-size:14px}
+.wrap{max-width:860px;margin:0 auto;padding:24px 16px 64px}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:20px;flex-wrap:wrap}
+.brand{font-weight:700;letter-spacing:.15em}.brand small{display:block;color:var(--dim);font-size:10px;letter-spacing:.25em;font-weight:400;margin-top:2px}
+.card{background:var(--card);border:1px solid var(--border);padding:18px;
+ clip-path:polygon(10px 0,calc(100% - 10px) 0,100% 10px,100% calc(100% - 10px),calc(100% - 10px) 100%,10px 100%,0 calc(100% - 10px),0 10px)}
+h2{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);margin:0 0 12px;font-weight:600}
+input{width:100%;padding:9px 10px;margin-bottom:10px;background:var(--input);border:1px solid var(--border);color:var(--text);font:inherit}
+button,.btn{padding:7px 12px;border:1px solid var(--border);background:transparent;color:var(--text);font:inherit;font-size:12px;
+ letter-spacing:.06em;text-transform:uppercase;cursor:pointer;text-decoration:none;display:inline-block}
+button:hover,.btn:hover{border-color:var(--accent);color:var(--accent)}
+.primary{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}
+.primary:hover{color:var(--bg);opacity:.9}
+.danger:hover{border-color:var(--red);color:var(--red)}
+.login{max-width:360px;margin:10vh auto 0}
+.err{color:var(--red);font-size:12px;min-height:16px}
+.drop{border:1px dashed var(--border);padding:22px;text-align:center;color:var(--dim);margin-bottom:16px;cursor:pointer}
+.drop.over{border-color:var(--accent);color:var(--accent)}
+.bar{height:4px;background:var(--border);margin-top:10px;display:none}.bar div{height:100%;width:0;background:var(--accent)}
+table{width:100%;border-collapse:collapse}
+td,th{padding:9px 6px;border-bottom:1px solid var(--border);text-align:left;vertical-align:middle}
+th{font-size:11px;color:var(--dim);letter-spacing:.08em;text-transform:uppercase;font-weight:600}
+td.num{color:var(--dim);white-space:nowrap}
+td.act{text-align:right;white-space:nowrap}td.act > *{margin-left:4px}
+.name{word-break:break-all}
+.empty{color:var(--dim);padding:18px 0;text-align:center}
+.nodes{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;font-size:12px;color:var(--dim)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:middle}
+.hidden{display:none}
+@media (max-width:560px){td.created,th.created{display:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">— RATLINES CLOUD —<small>SAFE NOT SECRET</small></div>
+    <div id="who" class="hidden"><span id="whoName"></span> <button id="logout">Sign out</button></div>
+  </header>
+
+  <section id="loginView" class="card login hidden">
+    <h2>Sign in</h2>
+    <form id="loginForm">
+      <input id="name" autocomplete="username" placeholder="Name" required>
+      <input id="pw" type="password" autocomplete="current-password" placeholder="Password" required>
+      <div class="err" id="loginErr"></div>
+      <button class="primary" style="width:100%">Sign in</button>
+    </form>
+  </section>
+
+  <section id="filesView" class="hidden">
+    <div class="card">
+      <div class="drop" id="drop">Drop files here, or <u>choose files</u>
+        <input type="file" id="pick" multiple class="hidden">
+        <div class="bar" id="bar"><div></div></div>
+        <div class="err" id="upErr"></div>
+      </div>
+      <h2>Files</h2>
+      <table><thead><tr><th>Name</th><th>Size</th><th class="created">Added</th><th></th></tr></thead>
+      <tbody id="files"></tbody></table>
+      <div class="empty hidden" id="noFiles">No files yet.</div>
+      <div class="nodes" id="nodes"></div>
+    </div>
+  </section>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const api = (path, opts = {}) => fetch(path, {...opts, headers: {'X-Ratlines': '1', ...(opts.headers || {})}});
+
+function size(n) {
+  const u = ['B','KB','MB','GB','TB']; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(1) : n) + ' ' + u[i];
+}
+
+function show(view) {
+  $('loginView').classList.toggle('hidden', view !== 'login');
+  $('filesView').classList.toggle('hidden', view !== 'files');
+  $('who').classList.toggle('hidden', view !== 'files');
+}
+
+async function start() {
+  const r = await api('/api/me');
+  if (r.ok) { $('whoName').textContent = (await r.json()).name; show('files'); load(); }
+  else show('login');
+}
+
+$('loginForm').onsubmit = async e => {
+  e.preventDefault(); $('loginErr').textContent = '';
+  const r = await api('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({name: $('name').value, password: $('pw').value})});
+  if (!r.ok) { $('loginErr').textContent = (await r.text()).trim(); return; }
+  $('pw').value = ''; start();
+};
+$('logout').onclick = async () => { await api('/api/logout', {method: 'POST'}); show('login'); };
+
+async function load() {
+  const r = await api('/api/files');
+  if (r.status === 401) return show('login');
+  const files = await r.json();
+  const tb = $('files'); tb.textContent = '';
+  $('noFiles').classList.toggle('hidden', files.length > 0);
+  for (const f of files) {
+    const tr = document.createElement('tr');
+    const name = document.createElement('td'); name.className = 'name'; name.textContent = f.name;
+    const sz = document.createElement('td'); sz.className = 'num'; sz.textContent = size(f.size);
+    const cr = document.createElement('td'); cr.className = 'num created'; cr.textContent = new Date(f.created).toLocaleString();
+    const act = document.createElement('td'); act.className = 'act';
+    const dl = document.createElement('a'); dl.className = 'btn'; dl.textContent = 'Download';
+    dl.href = '/api/files/' + f.id;
+    const del = document.createElement('button'); del.className = 'danger'; del.textContent = 'Delete';
+    del.onclick = async () => {
+      if (del.dataset.armed !== '1') { del.dataset.armed = '1'; del.textContent = 'Sure?'; setTimeout(() => { del.dataset.armed = ''; del.textContent = 'Delete'; }, 3000); return; }
+      await api('/api/files/' + f.id, {method: 'DELETE'}); load();
+    };
+    act.append(dl, del); tr.append(name, sz, cr, act); tb.append(tr);
+  }
+  const n = await api('/api/nodes');
+  if (n.ok) {
+    const {nodes, replicas} = await n.json(); const box = $('nodes'); box.textContent = '';
+    const up = nodes.filter(x => x.up).length;
+    const head = document.createElement('span');
+    head.textContent = `Storage: ${up}/${nodes.length} nodes up, ${replicas} copies of every file ·`;
+    box.append(head);
+    for (const x of nodes) {
+      const s = document.createElement('span'); const d = document.createElement('span');
+      d.className = 'dot'; d.style.background = x.up ? 'var(--green)' : 'var(--red)';
+      s.append(d, x.url.replace(/^https?:\/\//, '') + (x.up ? ' · ' + size(x.free) + ' free' : ' · down'));
+      box.append(s);
+    }
+  }
+}
+
+function upload(files) {
+  const queue = [...files]; $('upErr').textContent = '';
+  const next = () => {
+    const f = queue.shift(); if (!f) { $('bar').style.display = 'none'; return load(); }
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/files?name=' + encodeURIComponent(f.name));
+    xhr.setRequestHeader('X-Ratlines', '1');
+    $('bar').style.display = 'block';
+    xhr.upload.onprogress = e => { if (e.lengthComputable) $('bar').firstElementChild.style.width = (100 * e.loaded / e.total) + '%'; };
+    xhr.onload = () => { if (xhr.status >= 300) $('upErr').textContent = f.name + ': ' + xhr.responseText.trim(); next(); };
+    xhr.onerror = () => { $('upErr').textContent = f.name + ': upload failed'; next(); };
+    xhr.send(f);
+  };
+  next();
+}
+const drop = $('drop');
+drop.onclick = e => { if (e.target === drop || e.target.tagName === 'U') $('pick').click(); };
+$('pick').onchange = () => upload($('pick').files);
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); upload(e.dataTransfer.files); };
+start();
+</script>
+</body>
+</html>

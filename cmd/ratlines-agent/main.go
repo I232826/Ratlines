@@ -12,6 +12,8 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -21,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"ratlines/pkg/blobstore"
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/identity"
@@ -52,6 +55,8 @@ func main() {
 		restoreD  = flag.String("restore", "", "lift the named device's quarantine (needs admin/revoke rights)")
 		useRelay  = flag.Bool("relay", true, "fall back to relaying WireGuard through the coordinator (or, in decentralized mode, through libp2p) for peers that can't be reached directly")
 		enrollURL = flag.String("enroll", "", "enroll this device by signing in with GitHub/Google/Microsoft at this enrollment server (with -name; optional -for-roles)")
+		storeDir  = flag.String("storage-dir", "", "make this device a cloud storage node, keeping encrypted chunks in this directory")
+		storeAddr = flag.String("storage-listen", "", "address the storage node listens on; use this device's mesh IP, e.g. 10.44.0.5:7070")
 		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
@@ -197,6 +202,12 @@ func main() {
 		}
 	}
 
+	if *storeDir != "" {
+		if err := startStorageNode(ctx, *storeDir, *storeAddr, logger); err != nil {
+			fatal(logger, err)
+		}
+	}
+
 	logger.Info("starting", "device", *name, "pubkey", id.PublicKey.String(), "iface", *iface)
 
 	if err := n.Run(ctx); err != nil && ctx.Err() == nil {
@@ -324,6 +335,51 @@ func relayTransport(ctx context.Context, src coord.Source, logger *slog.Logger) 
 // relayCapable is a source that carries relayed packets itself (p2p).
 type relayCapable interface {
 	RelayTransport() relay.Transport
+}
+
+// startStorageNode serves this device's cloud chunk store. The token is
+// shared with ratlines-cloud (RATLINES_STORAGE_TOKEN), never a flag, so
+// it doesn't show up in the process list.
+func startStorageNode(ctx context.Context, dir, addr string, logger *slog.Logger) error {
+	token := os.Getenv("RATLINES_STORAGE_TOKEN")
+	if token == "" || addr == "" {
+		return fmt.Errorf("-storage-dir needs -storage-listen and RATLINES_STORAGE_TOKEN")
+	}
+	st, err := blobstore.New(dir, token)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Addr: addr, Handler: st.Handler(), ReadHeaderTimeout: 15 * time.Second}
+	go func() {
+		<-ctx.Done()
+		srv.Close()
+	}()
+	// The mesh IP only exists once the WireGuard interface is up, so
+	// keep trying to bind until it does.
+	go func() {
+		warned := false
+		for ctx.Err() == nil {
+			ln, err := net.Listen("tcp", addr)
+			if err != nil {
+				if !warned {
+					logger.Info("storage node waiting for its address", "listen", addr, "err", err)
+					warned = true
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+				continue
+			}
+			logger.Info("cloud storage node serving", "dir", dir, "listen", addr)
+			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				logger.Error("storage node stopped", "err", err)
+			}
+			return
+		}
+	}()
+	return nil
 }
 
 func fileExists(path string) bool {

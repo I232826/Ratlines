@@ -231,6 +231,11 @@ symmetric-NAT device is relayed by the always-on node.
 in, confirms the code, gets a certificate and mesh IP, and joins the mesh
 with no token; an identity that isn't allowed gets nothing.
 
+`testnet/run-cloud.sh` runs the cloud with a real MariaDB and three
+storage nodes on the mesh: a 10 MB upload lands on 2 of 3 nodes each,
+encrypted; kill a node and it still downloads, repair restores 2 copies,
+and it survives losing a second node.
+
 `testnet/run-deadman.sh` cuts the grace to 15 s: a silent phone is
 quarantined and stays out when it comes back until an admin restores
 it, a silent guest is revoked for good, and a device running `-panic`
@@ -295,6 +300,42 @@ enroll.json -tls-cert … -tls-key …`.
   shown the exact strings to add.
 - A name enrolled by one identity can only be re-enrolled by the same
   identity; doing so revokes the device's old key.
+
+## Your own cloud
+
+`ratlines-cloud` is a small file cloud on the mesh: sign in, upload,
+download. Accounts and the file index live in MariaDB; file contents
+are encrypted and spread over storage nodes, with every chunk on
+several of them, so losing a node loses nothing.
+
+On each storage node (a device with spare disk):
+
+```
+RATLINES_STORAGE_TOKEN=… ratlines-agent -name nas -coordinator … \
+  -storage-dir /srv/ratlines-blobs -storage-listen 10.44.0.5:7070
+```
+
+`cloud.json` for the cloud server:
+
+```json
+{
+  "listen": ":8444",
+  "mariadb_dsn": "ratlines:…@tcp(127.0.0.1:3306)/ratlines",
+  "nodes": ["http://10.44.0.5:7070", "http://10.44.0.6:7070", "http://10.44.0.7:7070"],
+  "replicas": 2,
+  "master_key_file": "/var/lib/ratlines/cloud.key"
+}
+```
+
+```
+RATLINES_CLOUD_NODE_TOKEN=… ratlines-cloud -config cloud.json
+RATLINES_CLOUD_PASSWORD=… ratlines-cloud -config cloud.json -add-user rafe
+```
+
+The tables are created on first start. The master key is created on
+first start too — **back it up**: without it no file can be decrypted.
+Listen on the mesh (or add `tls_cert`/`tls_key`) so passwords don't
+cross a network in the clear.
 
 ## When a device is lost or stolen
 
