@@ -3,6 +3,11 @@
 A WireGuard-based network platform connecting servers, phones, and PCs
 into one mesh — designed to keep working even if individual nodes die.
 
+The point of it all is in [SHARING.md](SHARING.md): people who want
+neither big tech nor insecure communication pool their own hardware
+(storage, services, compute, GPUs) and stay safe from each other while
+doing it, with no server required.
+
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design: mesh
 networking, identity/enrollment, the coordination layer, the
 role/permission model, messaging, storage, and the threat model.
