@@ -294,6 +294,9 @@ func (s *Server) resourceView(r roles.Resource, me string, myClass int, now time
 	sort.Slice(v.Bookings, func(i, j int) bool { return v.Bookings[i].From.Before(v.Bookings[j].From) })
 	for _, sn := range r.Shares {
 		if sh, ok := s.net.Policy.Share(sn); ok {
+			if sh.Address == "" && sh.Kind != roles.ShareSubnet && sh.Kind != roles.ShareExit {
+				sh.Address = sh.ShareAddress().String()
+			}
 			v.Shares = append(v.Shares, sh)
 		}
 	}
@@ -498,4 +501,46 @@ func (s *Server) gatewaysResource(device string) bool {
 		}
 	}
 	return false
+}
+
+// mergeOffers replaces what device offered before with offers. Invalid
+// offers are refused whole (the old ones stay). Callers hold s.mu. It
+// reports whether anything changed.
+func (s *Server) mergeOffers(device string, o Offers) bool {
+	if len(o.Netshares) > 64 || len(o.Grants) > 256 {
+		return false
+	}
+	for i := range o.Netshares {
+		o.Netshares[i].OfferedBy = device
+	}
+	for i := range o.Grants {
+		o.Grants[i].IssuedBy = device
+	}
+	if err := roles.ValidateOffers(device, o.Netshares, o.Grants); err != nil {
+		return false
+	}
+	np := s.net.Policy
+	np.Netshares, np.Grants = nil, nil
+	for _, sh := range s.net.Policy.Netshares {
+		if sh.OfferedBy != device {
+			np.Netshares = append(np.Netshares, sh)
+		}
+	}
+	for _, g := range s.net.Policy.Grants {
+		if g.IssuedBy != device {
+			np.Grants = append(np.Grants, g)
+		}
+	}
+	np.Netshares = append(np.Netshares, o.Netshares...)
+	np.Grants = append(np.Grants, o.Grants...)
+	if np.Validate() != nil {
+		return false
+	}
+	old, _ := json.Marshal(struct{ A, B any }{s.net.Policy.Netshares, s.net.Policy.Grants})
+	now, _ := json.Marshal(struct{ A, B any }{np.Netshares, np.Grants})
+	if string(old) == string(now) {
+		return false
+	}
+	s.net.Policy = np
+	return true
 }

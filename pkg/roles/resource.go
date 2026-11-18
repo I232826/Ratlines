@@ -170,7 +170,7 @@ func (p Policy) ShareUsable(s Netshare, m Member, gatewayOwner string) bool {
 		h, held := p.HoldOf(r.Name)
 		return held && h.Owner == MemberKey(m)
 	}
-	return s.UsableBy(m, gatewayOwner)
+	return s.UsableBy(m, gatewayOwner) || p.Granted(s, m, time.Now())
 }
 
 func (p Policy) validateResources() error {

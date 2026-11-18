@@ -19,6 +19,9 @@ import (
 // number of shares, through any number of gateways, work side by side.
 type Netshare struct {
 	Name string `json:"name"`
+	// OfferedBy is set when the machine's owner offered the share from the
+	// machine itself (grant.go), rather than an admin defining it.
+	OfferedBy string `json:"offered_by,omitempty"`
 	// Via is the gateway: the device that reaches the target and forwards
 	// to it. It must run Linux (Android can't forward).
 	Via string `json:"via"`
@@ -179,7 +182,7 @@ func (p Policy) validateNetshares() error {
 			return fmt.Errorf("roles: duplicate netshare %q", s.Name)
 		}
 		names[s.Name] = true
-		if _, exclusive := p.ResourceOfShare(s.Name); len(s.For) == 0 && !exclusive {
+		if _, exclusive := p.ResourceOfShare(s.Name); len(s.For) == 0 && !exclusive && s.OfferedBy == "" {
 			return fmt.Errorf("roles: netshare %q: \"for\" (who may use it) is empty", s.Name)
 		}
 		for _, r := range s.For {

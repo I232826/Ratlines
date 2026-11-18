@@ -461,6 +461,36 @@ policy (web admin → Netshares, or `PUT /v1/admin/policy`):
 `testnet/run-netshare.sh` covers all of this with real agents, a fake
 LAN and a fake internet.
 
+## Offers and grants: the owner decides
+
+Admins define shares in the policy, but a machine's owner can also offer
+what it reaches straight from the machine, with no admin involved, and
+grant it to specific people:
+
+```bash
+ratlines-agent -add-offer '{"name":"jellyfin","kind":"port","target":"192.168.1.20","ports":["8096/tcp"]}'
+ratlines-agent -grant jellyfin -to user:…,device:moms-tv -quota-mb 20000 -period month -expires 720h
+ratlines-agent -offers                # what's offered, the grants, and who used how much
+ratlines-agent -revoke-grant ID
+ratlines-agent -remove-offer jellyfin
+```
+
+- **Nobody gets in without a grant.** Grants go to owner IDs,
+  `device:NAME`, roles, or `*`, optionally with a quota per day or month
+  and an expiry.
+- **The machine is the authority.** Offers and grants live in its
+  `offers.json` and are announced to the network, so others can route to
+  them. Its gateway enforces only its own copy: a grant added anywhere
+  else (an admin, a compromised coordinator) opens nothing. Grants are
+  honoured only when issued by the machine that forwards the share.
+- **Quotas** count everything a grantee moves through the machine. Over
+  quota, the grant stops working for that person until the next period.
+  The network sees who is over, and the owner sees it with `-offers`.
+- **Coordinator mode for now.** Discovery by gossip comes with
+  federation.
+
+`testnet/run-offers.sh` covers this end to end, including a forged grant.
+
 ## Upkeep: who pays for the power
 
 A host can measure what it draws and split the cost among the owners

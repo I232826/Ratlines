@@ -51,6 +51,9 @@ type Config struct {
 	// Presence, if set, reports local input and the owner's offer when
 	// this machine is an exclusive resource.
 	Presence func() *coord.Presence
+	// Offers, if set, is what this machine's owner offers from it and to
+	// whom (announced; the gateway enforces this local copy only).
+	Offers func() *coord.Offers
 }
 
 // activityReporter is a gateway that knows when each user last moved
@@ -206,6 +209,7 @@ func (n *Node) Sync(ctx context.Context) error {
 			Upkeep:         n.upkeep(),
 			Presence:       n.presence(),
 			Activity:       n.activity(),
+			Offers:         n.offers(),
 		})
 		if err != nil {
 			n.logger.Warn("announce failed", "err", err)
@@ -304,7 +308,7 @@ func (n *Node) Sync(ctx context.Context) error {
 	}
 	// Netshare: forward what this device shares; route what it uses.
 	if n.cfg.Gateway != nil {
-		shares, users := ShareUsers(state, n.cfg.DeviceName)
+		shares, users := ShareUsers(n.localOffers(state), n.cfg.DeviceName)
 		if err := n.cfg.Gateway.Apply(shares, users); err != nil {
 			n.logger.Warn("netshare gateway failed", "err", err)
 		}
@@ -434,6 +438,46 @@ func (n *Node) Close() error {
 	err := n.wg.Close()
 	n.link.Close()
 	return err
+}
+
+func (n *Node) offers() *coord.Offers {
+	if n.cfg.Offers == nil {
+		return nil
+	}
+	return n.cfg.Offers()
+}
+
+// localOffers is state with this machine's offered shares and grants
+// replaced by its own copy: what the gateway forwards is the owner's
+// decision, whatever the network state says.
+func (n *Node) localOffers(state coord.Network) coord.Network {
+	self := n.cfg.DeviceName
+	var o coord.Offers
+	if lo := n.offers(); lo != nil {
+		o = *lo
+	}
+	p := state.Policy
+	p.Netshares, p.Grants = nil, nil
+	for _, s := range state.Policy.Netshares {
+		if s.OfferedBy != self {
+			p.Netshares = append(p.Netshares, s)
+		}
+	}
+	for _, g := range state.Policy.Grants {
+		if g.IssuedBy != self {
+			p.Grants = append(p.Grants, g)
+		}
+	}
+	for _, s := range o.Netshares {
+		s.Via, s.OfferedBy = self, self
+		p.Netshares = append(p.Netshares, s)
+	}
+	for _, g := range o.Grants {
+		g.IssuedBy = self
+		p.Grants = append(p.Grants, g)
+	}
+	state.Policy = p
+	return state
 }
 
 func (n *Node) presence() *coord.Presence {

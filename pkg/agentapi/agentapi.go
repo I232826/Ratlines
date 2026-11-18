@@ -114,6 +114,17 @@ type Server struct {
 	// Resources books exclusive resources and runs this machine's
 	// volunteer offer (nil: none).
 	Resources ResourcesControl
+	// Offers is what this machine offers and grants (nil: not a gateway).
+	Offers OffersControl
+}
+
+// OffersControl is this machine's offers and grants, as the API sees it.
+type OffersControl interface {
+	View() any
+	AddShare(raw json.RawMessage) error
+	RemoveShare(name string) error
+	AddGrant(raw json.RawMessage) (any, error)
+	RevokeGrant(id string) error
 }
 
 // ResourcesControl is the agent's side of exclusive resources.
@@ -246,6 +257,66 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, s.Resources.Offer())
+	})
+	offersOr := func(w http.ResponseWriter) bool {
+		if s.Offers == nil {
+			http.Error(w, "this device doesn't forward shares (started with -share=false, or not Linux)", http.StatusNotFound)
+			return false
+		}
+		return true
+	}
+	badReq := func(w http.ResponseWriter, err error) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	}
+	mux.HandleFunc("GET /offers", func(w http.ResponseWriter, r *http.Request) {
+		if s.Offers == nil {
+			writeJSON(w, http.StatusOK, struct{}{})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Offers.View())
+	})
+	mux.HandleFunc("POST /offers", func(w http.ResponseWriter, r *http.Request) {
+		if !offersOr(w) {
+			return
+		}
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
+		if err := s.Offers.AddShare(raw); err != nil {
+			badReq(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Offers.View())
+	})
+	mux.HandleFunc("DELETE /offers/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if !offersOr(w) {
+			return
+		}
+		if err := s.Offers.RemoveShare(r.PathValue("name")); err != nil {
+			badReq(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /grants", func(w http.ResponseWriter, r *http.Request) {
+		if !offersOr(w) {
+			return
+		}
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
+		g, err := s.Offers.AddGrant(raw)
+		if err != nil {
+			badReq(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, g)
+	})
+	mux.HandleFunc("DELETE /grants/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !offersOr(w) {
+			return
+		}
+		if err := s.Offers.RevokeGrant(r.PathValue("id")); err != nil {
+			badReq(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /autopanic", func(w http.ResponseWriter, r *http.Request) {
 		if s.Autopanic == nil {

@@ -1,0 +1,378 @@
+package agent
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"ratlines/pkg/agentapi"
+	"ratlines/pkg/coord"
+	"ratlines/pkg/node"
+	"ratlines/pkg/roles"
+)
+
+// Offers is what this machine's owner offers from it and to whom, with
+// the quotas counted here (roles/grant.go). Kept in stateDir/offers.json;
+// only the owner, through the agent's socket, changes it.
+type Offers struct {
+	n    *node.Node
+	path string
+	// Totals reports cumulative bytes per mesh IP through this machine's
+	// shares (the gateway); nil when it forwards nothing.
+	Totals func() map[string]int64
+
+	mu    sync.Mutex
+	state offersFile
+	last  map[string]int64 // Totals at the last count
+}
+
+type offersFile struct {
+	Netshares []roles.Netshare `json:"netshares"`
+	Grants    []roles.Grant    `json:"grants"`
+	// Usage: day ("2006-01-02") → grantee → bytes.
+	Usage map[string]map[string]int64 `json:"usage"`
+}
+
+// OpenOffers loads stateDir/offers.json.
+func OpenOffers(n *node.Node, stateDir string) *Offers {
+	o := &Offers{n: n, path: filepath.Join(stateDir, "offers.json")}
+	if raw, err := os.ReadFile(o.path); err == nil {
+		_ = json.Unmarshal(raw, &o.state)
+	}
+	if o.state.Usage == nil {
+		o.state.Usage = map[string]map[string]int64{}
+	}
+	return o
+}
+
+func (o *Offers) save() error {
+	raw, err := json.MarshalIndent(o.state, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := o.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, o.path)
+}
+
+// used is what grantee moved in g's current period. Callers hold o.mu.
+func (o *Offers) used(g roles.Grant, grantee string, now time.Time) int64 {
+	pk := g.PeriodKey(now)
+	var b int64
+	for day, m := range o.state.Usage {
+		if strings.HasPrefix(day, pk) {
+			b += m[grantee]
+		}
+	}
+	return b
+}
+
+// current is the offers to announce, with who is over quota. Callers
+// hold o.mu.
+func (o *Offers) current(now time.Time) *coord.Offers {
+	out := &coord.Offers{Netshares: []roles.Netshare{}, Grants: []roles.Grant{}}
+	self := o.n.Status().Name
+	for _, s := range o.state.Netshares {
+		s.Via, s.OfferedBy = self, self
+		out.Netshares = append(out.Netshares, s)
+	}
+	for _, g := range o.state.Grants {
+		if !g.Expires.IsZero() && now.After(g.Expires.Add(24*time.Hour)) {
+			continue // long expired: not worth announcing
+		}
+		g.IssuedBy, g.Exhausted = self, nil
+		if g.QuotaMB > 0 {
+			for grantee := range o.grantees(now) {
+				if o.used(g, grantee, now) >= g.QuotaMB*1_000_000 {
+					g.Exhausted = append(g.Exhausted, grantee)
+				}
+			}
+			sort.Strings(g.Exhausted)
+		}
+		out.Grants = append(out.Grants, g)
+	}
+	return out
+}
+
+// grantees is everyone with usage this month or today.
+func (o *Offers) grantees(now time.Time) map[string]bool {
+	out := map[string]bool{}
+	month := now.UTC().Format("2006-01")
+	for day, m := range o.state.Usage {
+		if strings.HasPrefix(day, month) {
+			for k := range m {
+				out[k] = true
+			}
+		}
+	}
+	return out
+}
+
+// Current is what node.Config.Offers announces.
+func (o *Offers) Current() *coord.Offers {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.current(time.Now())
+}
+
+// Count books traffic since the last count to its grantees.
+func (o *Offers) Count(now time.Time) {
+	if o.Totals == nil {
+		return
+	}
+	tot := o.Totals()
+	who := map[string]string{}
+	for _, d := range o.n.Network().Devices {
+		who[d.MeshIP] = roles.MemberKey(d.Member())
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	day := now.UTC().Format("2006-01-02")
+	changed := false
+	for ip, b := range tot {
+		d := b - o.last[ip]
+		if d <= 0 || who[ip] == "" {
+			continue
+		}
+		if o.state.Usage[day] == nil {
+			o.state.Usage[day] = map[string]int64{}
+		}
+		o.state.Usage[day][who[ip]] += d
+		changed = true
+	}
+	o.last = tot
+	cutoff := now.UTC().AddDate(0, 0, -62).Format("2006-01-02")
+	for d := range o.state.Usage {
+		if d < cutoff {
+			delete(o.state.Usage, d)
+		}
+	}
+	if changed {
+		_ = o.save()
+	}
+}
+
+// Run counts usage every 30 seconds, re-syncing when someone runs out of
+// quota (or a new period gives it back) so the gateway acts at once.
+func (o *Offers) Run(ctx context.Context) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	prev := ""
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			o.Count(now)
+			cur := o.Current()
+			raw, _ := json.Marshal(cur.Grants)
+			if string(raw) != prev && prev != "" {
+				go o.n.Sync(ctx)
+			}
+			prev = string(raw)
+		}
+	}
+}
+
+// OfferView is GET /offers.
+type OfferView struct {
+	Netshares []roles.Netshare `json:"netshares"`
+	Grants    []GrantView      `json:"grants"`
+}
+
+// GrantView is a grant with what each grantee used this period.
+type GrantView struct {
+	roles.Grant
+	Used map[string]int64 `json:"used_bytes"`
+}
+
+// View builds GET /offers.
+func (o *Offers) View() OfferView {
+	now := time.Now()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	cur := o.current(now)
+	members := map[string]roles.Member{}
+	for _, d := range o.n.Network().Devices {
+		m := d.Member()
+		members[roles.MemberKey(m)] = m
+	}
+	v := OfferView{Netshares: cur.Netshares, Grants: []GrantView{}}
+	for _, g := range cur.Grants {
+		gv := GrantView{Grant: g, Used: map[string]int64{}}
+		for grantee := range o.grantees(now) {
+			m, ok := members[grantee]
+			if !ok { // no longer in view (e.g. cut off): judge by the key alone
+				m = roles.Member{Name: strings.TrimPrefix(grantee, "device:")}
+				if !strings.HasPrefix(grantee, "device:") {
+					m = roles.Member{Owner: grantee}
+				}
+			}
+			if g.Covers(m) {
+				if b := o.used(g, grantee, now); b > 0 {
+					gv.Used[grantee] = b
+				}
+			}
+		}
+		v.Grants = append(v.Grants, gv)
+	}
+	return v
+}
+
+// ErrBadOffer is a request that doesn't make sense.
+var ErrBadOffer = errors.New("bad offer")
+
+// AddShare offers a share from this machine.
+func (o *Offers) AddShare(s roles.Netshare) error {
+	self := o.n.Status().Name
+	s.Via, s.OfferedBy = self, self
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	shares := []roles.Netshare{}
+	for _, x := range o.state.Netshares {
+		if x.Name != s.Name {
+			shares = append(shares, x)
+		}
+	}
+	shares = append(shares, s)
+	// Check it as part of the network's policy, so the coordinator won't
+	// refuse it later.
+	p := o.n.Network().Policy
+	p.Netshares = append(append([]roles.Netshare{}, otherShares(p.Netshares, self)...), shares...)
+	p.Grants = nil
+	if err := p.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrBadOffer, err)
+	}
+	o.state.Netshares = shares
+	return o.saveAndSync()
+}
+
+func otherShares(all []roles.Netshare, self string) []roles.Netshare {
+	var out []roles.Netshare
+	for _, s := range all {
+		if s.OfferedBy != self {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// RemoveShare stops offering a share, and drops its grants.
+func (o *Offers) RemoveShare(name string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	found := false
+	var shares []roles.Netshare
+	for _, s := range o.state.Netshares {
+		if s.Name == name {
+			found = true
+			continue
+		}
+		shares = append(shares, s)
+	}
+	if !found {
+		return fmt.Errorf("%w: not offered: %s", ErrBadOffer, name)
+	}
+	var grants []roles.Grant
+	for _, g := range o.state.Grants {
+		if g.Share != name {
+			grants = append(grants, g)
+		}
+	}
+	o.state.Netshares, o.state.Grants = shares, grants
+	return o.saveAndSync()
+}
+
+// AddGrant grants an offered share; it returns the grant with its ID.
+func (o *Offers) AddGrant(g roles.Grant) (roles.Grant, error) {
+	b := make([]byte, 6)
+	rand.Read(b)
+	g.ID = hex.EncodeToString(b)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	grants := append(append([]roles.Grant{}, o.state.Grants...), g)
+	if err := roles.ValidateOffers(o.n.Status().Name, o.current(time.Now()).Netshares, grants); err != nil {
+		return g, fmt.Errorf("%w: %v", ErrBadOffer, err)
+	}
+	o.state.Grants = grants
+	return g, o.saveAndSync()
+}
+
+// RevokeGrant ends a grant now.
+func (o *Offers) RevokeGrant(id string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var grants []roles.Grant
+	found := false
+	for _, g := range o.state.Grants {
+		if g.ID == id {
+			found = true
+			continue
+		}
+		grants = append(grants, g)
+	}
+	if !found {
+		return fmt.Errorf("%w: no grant %s", ErrBadOffer, id)
+	}
+	o.state.Grants = grants
+	return o.saveAndSync()
+}
+
+// saveAndSync saves and tells the network now. Callers hold o.mu.
+func (o *Offers) saveAndSync() error {
+	if err := o.save(); err != nil {
+		return err
+	}
+	go o.n.Sync(context.Background())
+	return nil
+}
+
+// API adapts Offers to the agent API.
+func (o *Offers) API() agentapi.OffersControl { return offersAPI{o} }
+
+type offersAPI struct{ o *Offers }
+
+func (a offersAPI) View() any { return a.o.View() }
+
+func (a offersAPI) AddShare(raw json.RawMessage) error {
+	var s roles.Netshare
+	if err := json.Unmarshal(raw, &s); err != nil || s.Name == "" {
+		return fmt.Errorf("%w: a netshare as JSON, with a name", ErrBadOffer)
+	}
+	return a.o.AddShare(s)
+}
+
+func (a offersAPI) RemoveShare(name string) error { return a.o.RemoveShare(name) }
+
+// AddGrant takes a grant, plus "expires_in" as a duration ("720h").
+func (a offersAPI) AddGrant(raw json.RawMessage) (any, error) {
+	var req struct {
+		roles.Grant
+		ExpiresIn string `json:"expires_in"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBadOffer, err)
+	}
+	g := req.Grant
+	if req.ExpiresIn != "" {
+		d, err := time.ParseDuration(req.ExpiresIn)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("%w: expires_in like 720h", ErrBadOffer)
+		}
+		g.Expires = time.Now().Add(d).UTC()
+	}
+	return a.o.AddGrant(g)
+}
+
+func (a offersAPI) RevokeGrant(id string) error { return a.o.RevokeGrant(id) }

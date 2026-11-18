@@ -107,6 +107,9 @@ type Policy struct {
 	// Holds are who holds each resource now. The coordinator computes
 	// them; they are never edited by hand.
 	Holds []Hold `json:"holds,omitempty"`
+	// Grants are machines' own grants for the shares they offer
+	// (grant.go), as they announced them.
+	Grants []Grant `json:"grants,omitempty"`
 }
 
 // Lookup returns the named role, or false if it isn't defined.

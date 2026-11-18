@@ -156,3 +156,53 @@ func TestResourceValidation(t *testing.T) {
 		t.Fatal("unknown class member accepted")
 	}
 }
+
+func TestOffersAndGrants(t *testing.T) {
+	n := gamingNet()
+	n.Policy.Resources = nil
+	n.Policy.Netshares = nil
+	s := NewServer(n, "", "")
+	offer := roles.Netshare{Name: "jelly", Via: "rig", Kind: roles.SharePort, Target: "192.168.1.20", Ports: []string{"8096/tcp"}}
+	grant := roles.Grant{ID: "g1", Share: "jelly", To: []string{"user:dora"}, QuotaMB: 10}
+	s.mu.Lock()
+	// A machine can't offer what another forwards.
+	if s.mergeOffers("ben-pc", Offers{Netshares: []roles.Netshare{offer}}) {
+		t.Fatal("ben offered the rig's share")
+	}
+	if !s.mergeOffers("rig", Offers{Netshares: []roles.Netshare{offer}, Grants: []roles.Grant{grant}}) {
+		t.Fatal("rig's offer refused")
+	}
+	s.mu.Unlock()
+	sh, _ := s.net.Policy.Share("jelly")
+	usable := func(p roles.Policy, d string) bool {
+		dev, _ := s.net.Device(d)
+		return p.ShareUsable(sh, dev.Member(), "user:anna")
+	}
+	if !usable(s.net.Policy, "dora-pc") || usable(s.net.Policy, "ben-pc") {
+		t.Fatal("the grant should let dora in, and only dora")
+	}
+	// A grant nobody but the machine could issue: ignored.
+	p := s.net.Policy
+	p.Grants = append(p.Grants, roles.Grant{ID: "x", Share: "jelly", To: []string{"*"}, IssuedBy: "ben-pc"})
+	if usable(p, "ben-pc") {
+		t.Fatal("a grant from another device was honoured")
+	}
+	// Over quota, expired.
+	p = s.net.Policy
+	p.Grants = []roles.Grant{grant}
+	p.Grants[0].IssuedBy, p.Grants[0].Exhausted = "rig", []string{"user:dora"}
+	if usable(p, "dora-pc") {
+		t.Fatal("over quota, still in")
+	}
+	p.Grants[0].Exhausted, p.Grants[0].Expires = nil, time.Now().Add(-time.Minute)
+	if usable(p, "dora-pc") {
+		t.Fatal("expired, still in")
+	}
+	// Withdrawing the offer removes share and grants.
+	s.mu.Lock()
+	s.mergeOffers("rig", Offers{})
+	s.mu.Unlock()
+	if _, ok := s.net.Policy.Share("jelly"); ok || len(s.net.Policy.Grants) != 0 {
+		t.Fatal("withdrawn offer still there")
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"ratlines/pkg/energy"
 	"ratlines/pkg/netmark"
 	"ratlines/pkg/relay"
+	"ratlines/pkg/roles"
 )
 
 // Announcement is a node telling the coordinator where it can currently
@@ -48,6 +49,15 @@ type Announcement struct {
 	// Activity: a gateway reports when each user (mesh IP) last moved
 	// traffic through its shares, for idle release.
 	Activity map[string]time.Time `json:"activity,omitempty"`
+	// Offers are what this machine's owner offers from it, and to whom
+	// (roles/grant.go). Nil: the agent doesn't say (left as it was).
+	Offers *Offers `json:"offers,omitempty"`
+}
+
+// Offers is one machine's offered shares and its grants for them.
+type Offers struct {
+	Netshares []roles.Netshare `json:"netshares"`
+	Grants    []roles.Grant    `json:"grants"`
 }
 
 // maxLocalEndpoints caps what a node may announce, so a misbehaving
@@ -532,6 +542,10 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 			a.Activity = nil
 		}
 		s.notePresence(a.Name, a.Presence, a.Activity, time.Now())
+		if a.Offers != nil && s.mergeOffers(a.Name, *a.Offers) {
+			go s.saveState()
+			defer s.broadcast(Event{Type: "offers", Data: map[string]string{"name": a.Name}})
+		}
 		if s.refreshHolds(time.Now()) {
 			defer s.broadcast(Event{Type: "holds"})
 		}

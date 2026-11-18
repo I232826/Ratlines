@@ -75,6 +75,15 @@ func main() {
 		resBook   = flag.String("book", "", "book an exclusive resource: NAME or NAME:MINUTES (default 60), now or -at")
 		resAt     = flag.String("at", "", "with -book: start at \"YYYY-MM-DD HH:MM\" local time")
 		resFree   = flag.String("release", "", "release a booking (its ID)")
+		offList   = flag.Bool("offers", false, "list what this machine offers, its grants and their use")
+		offAdd    = flag.String("add-offer", "", "offer a share from this machine: a netshare as JSON, e.g. '{\"name\":\"jellyfin\",\"kind\":\"port\",\"target\":\"192.168.1.20\",\"ports\":[\"8096/tcp\"]}'")
+		offDel    = flag.String("remove-offer", "", "stop offering a share (and drop its grants)")
+		grShare   = flag.String("grant", "", "grant an offered share (its name) -to someone")
+		grTo      = flag.String("to", "", "with -grant: owner IDs (user:…), device:NAME or roles, comma-separated")
+		grQuota   = flag.Int64("quota-mb", 0, "with -grant: megabytes per -period (0: no quota)")
+		grPeriod  = flag.String("period", "month", "with -grant: day or month")
+		grExpires = flag.Duration("expires", 0, "with -grant: how long it lasts (e.g. 720h; 0: until revoked)")
+		grRevoke  = flag.String("revoke-grant", "", "revoke a grant (its ID)")
 		resOffer  = flag.String("offer", "", "on/off: offer this machine (an exclusive resource) to others while nobody is at it")
 		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
@@ -116,6 +125,15 @@ func main() {
 			err = runBackup(dir, *backupTo, *backupK)
 		}
 		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *offList || *offAdd != "" || *offDel != "" || *grShare != "" || *grRevoke != "" {
+		if err := runOffersCLI(controlSocket(dir, *ctlSocket), offersCLI{list: *offList, add: *offAdd, remove: *offDel,
+			grant: *grShare, to: *grTo, quotaMB: *grQuota, period: *grPeriod, expires: *grExpires, revoke: *grRevoke}); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -282,7 +300,14 @@ func main() {
 	}
 	var upkeep *agent.Upkeep
 	var resources *agent.Resources
+	var offers *agent.Offers
 	n := node.New(node.Config{
+		Offers: func() *coord.Offers {
+			if offers == nil {
+				return nil
+			}
+			return offers.Current()
+		},
 		Presence: func() *coord.Presence {
 			if resources == nil {
 				return nil
@@ -336,6 +361,12 @@ func main() {
 	api.Netshares = func() any { return agent.Netshares(n, *useExit) }
 	resources = agent.NewResources(ctx, n, src, dir)
 	api.Resources = resources
+	if gw, ok := gateway.(*mesh.Gateway); ok {
+		offers = agent.OpenOffers(n, dir)
+		offers.Totals = gw.Totals
+		api.Offers = offers.API()
+		go offers.Run(ctx)
+	}
 	if *energyCfg != "" {
 		up, err := agent.NewUpkeep(*energyCfg, dir, n, logger)
 		if err != nil {

@@ -41,6 +41,7 @@ type Gateway struct {
 	last       map[string]int64     // accounting counters at the last read
 	pending    map[string]int64     // bytes not yet handed to Usage
 	active     map[string]time.Time // when each user last moved traffic
+	total      map[string]int64     // bytes per user since the agent started
 }
 
 // NewGateway handles shares for the mesh interface iface.
@@ -373,7 +374,7 @@ func (g *Gateway) poll() {
 		}
 	}
 	if g.pending == nil {
-		g.pending, g.active = map[string]int64{}, map[string]time.Time{}
+		g.pending, g.active, g.total = map[string]int64{}, map[string]time.Time{}, map[string]int64{}
 	}
 	t := time.Now()
 	// The counters start at zero when the rules are made (by us), so the
@@ -385,6 +386,7 @@ func (g *Gateway) poll() {
 		}
 		if d > 0 {
 			g.pending[src] += d
+			g.total[src] += d
 			g.active[src] = t
 		}
 	}
@@ -431,6 +433,19 @@ func localAddrs() map[string]bool {
 		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
 			out[n.IP.String()] = true
 		}
+	}
+	return out
+}
+
+// Totals reports the bytes each user moved through the shares since the
+// agent started (for quotas; it never resets).
+func (g *Gateway) Totals() map[string]int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.poll()
+	out := make(map[string]int64, len(g.total))
+	for ip, b := range g.total {
+		out[ip] = b
 	}
 	return out
 }
