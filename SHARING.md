@@ -110,6 +110,87 @@ for their own devices or for people they explicitly allow. Guest
 workloads never inherit it: a host can offer compute without ever being
 an exit.
 
+## Paying for upkeep: measured energy, fairly split
+
+Shared hardware costs its host electricity (and wear). Everyone using a
+server pays their part, by what they actually used.
+
+- **Measuring.** The agent reads, in order of preference:
+  - a **wall reading**: a smart plug with a local API (Shelly, Tasmota,
+    FRITZ!DECT, Kasa), a server's IPMI/BMC (PSU input power), or a UPS
+    through NUT;
+  - otherwise **component estimates**: CPU package power (RAPL / AMD
+    powercap) plus GPU power (`nvidia-smi`, amdgpu sensors), corrected by
+    an offset learned from one calibration against a wall reading.
+
+  No cloud services are involved.
+- **Price.** Set by the owner (€/kWh), or a regional default; later from
+  a dynamic tariff or solar inverter. *Never from IP geolocation*: it's
+  imprecise, and it would reveal where hosts are.
+- **Cost of a server** = measured kWh × price, plus optional wear (the
+  purchase price over its expected life), plus an optional share of the
+  internet bill.
+- **Split** by use (GPU-hours, CPU-hours, GB stored, GB transferred, each
+  metered per owner), or evenly among co-owners, as the host sets.
+- **Settling.** Ratlines measures and shows monthly statements: who used
+  what, and what it cost. Money changes hands *outside* Ratlines (bank
+  transfer etc.); handling payments would bring in payment regulation for
+  no gain.
+
+## Exclusive resources: booking, priority, volunteers
+
+Some hardware can't be shared at the same time: a gaming PC's GPU, a seat,
+a VM with GPU passthrough. These are **exclusive resources**:
+
+- **Bookings.** Time slots, with fair shares (e.g. three co-owners get ⅓
+  of prime-time hours each per week), plus a "free now" queue.
+- **Priority classes**, highest first: owner, co-owners, members, guests.
+  A higher class's booking ends a lower one's session, with a warning
+  first ("10 minutes left, save your game").
+- **Presence.** Someone sitting at the machine blocks remote sessions, or
+  the house rule decides.
+- **Release.** An idle session frees the slot after N minutes. Limits per
+  session and per week.
+- **Volunteer mode.** "Offer my PC when I'm not using it": the machine
+  offers itself when idle (no local input, nothing running) and takes
+  itself back, ending guests' sessions, the moment its owner returns.
+- **Cloud gaming** uses existing tools: Sunshine on the host and
+  Moonlight on the player. Ratlines provides the tunnel (a netshare),
+  pairing, the booking lock, and per-session energy accounting.
+
+## Also needed
+
+- **Host rules per offer:**
+  - availability windows and quiet hours;
+  - temperature and noise caps;
+  - stated policies ("no torrents", "no mining").
+- **Wake on demand.** Servers sleep when unused and are woken through
+  the mesh (Wake-on-LAN through a neighbour). That saves more money than
+  any cost-splitting.
+- **Leaving properly.** Before a host leaves, there's a notice period
+  and its data and services are moved off. If it vanishes anyway,
+  everything is repaired from the other copies.
+- **Health and alerts:** "the NAS you rely on has been down for 2 h",
+  plus replicas for important services.
+- **Abuse handling:** report, block, revoke grants, backed by the host's
+  private signed record.
+- **Maintenance mode:** drain, update and return, without anyone losing
+  data.
+
+## Nice to have
+
+- **One-click services** onto shared hardware: Jellyfin, Immich,
+  Nextcloud, Vaultwarden, Ollama, game servers.
+- **Group purchases:** contributions toward buying hardware together,
+  which then set booking rights and the cost split.
+- **Cheap and green scheduling:** run batch jobs when power is cheap or
+  the sun is shining.
+- **A shared download cache** (e.g. LANCache for games).
+- **Idle compute pool:** spare cycles anyone can queue jobs on.
+- **Host reputation** from uptime and reliability; never personal data.
+- **Calendar export** of bookings and phone notifications; **live
+  migration** of workloads between hosts.
+
 ## The building blocks
 
 1. **Netshare: sharing a service.** The transport for everything else.
@@ -178,6 +259,9 @@ an exit.
    ready for compute.
 2. Owners: user keys, user numbers, owner in device certificates,
    community exits as an explicit opt-in.
+2a. Energy metering (RAPL/GPU/smart plugs/IPMI) and cost statements.
+2b. Exclusive resources: booking, priority, volunteer mode (cloud gaming
+   via Sunshine/Moonlight over a netshare).
 3. Offers & grants + quotas: the general "who may use what of mine" layer.
 4. Zero-knowledge cloud (client-side keys, erasure coding, proofs,
    repair).
