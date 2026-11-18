@@ -73,7 +73,7 @@ type JobHost struct {
 	Offers  *Offers
 	Runner  Runner
 	Anchors cert.TrustAnchors
-	Logger   *slog.Logger
+	Logger  *slog.Logger
 
 	replays coord.ReplayCache
 	mu      sync.Mutex
@@ -302,7 +302,7 @@ func (h *JobHost) start(ctx context.Context, m roles.Member, owner, dev string, 
 			rel()
 			return Job{}, http.StatusBadRequest, fmt.Errorf("the job's way out: %v", err)
 		}
-		spec.NetNS, release = ns, rel
+		spec.NetNS, spec.DNS, release = ns, req.Exit.DNS, rel
 		j.Network, j.Exit = true, req.Exit.Name
 	}
 	if _, err := h.Runner.Start(ctx, spec); err != nil {

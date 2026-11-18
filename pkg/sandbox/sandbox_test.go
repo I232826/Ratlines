@@ -44,3 +44,17 @@ func TestRunArgsLockDown(t *testing.T) {
 		t.Error("rejected a plain spec")
 	}
 }
+
+func TestDNSIsTheGuestsNeverTheHosts(t *testing.T) {
+	a := RunArgs(Spec{ID: "x", Image: "a", NetNS: "/proc/1/ns/net", DNS: "10.44.0.2"}, nil)
+	if !slices.Contains(a, "--dns=10.44.0.2") || !slices.Contains(a, "--network=ns:/proc/1/ns/net") {
+		t.Fatalf("guest DNS: %v", a)
+	}
+	// A network but no guest resolver: no resolver, not the host's.
+	if a := RunArgs(Spec{ID: "x", Image: "a", NetNS: "/proc/1/ns/net"}, nil); !slices.Contains(a, "--dns=none") {
+		t.Fatalf("no dns: %v", a)
+	}
+	if (Spec{ID: "x", Image: "a", DNS: "8.8.8.8; rm -rf"}).Validate() == nil {
+		t.Fatal("bad dns accepted")
+	}
+}

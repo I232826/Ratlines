@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -42,6 +43,9 @@ type Spec struct {
 	// NetNS is the network namespace to join (Runner.NetNS), already given
 	// its way out; empty: no network at all.
 	NetNS string
+	// DNS is the sandbox's only nameserver (the guest's own; never the
+	// host's).
+	DNS string
 }
 
 // Defaults for limits.
@@ -73,6 +77,9 @@ func (s Spec) Validate() error {
 		if !strings.HasPrefix(d, "/dev/") || strings.Contains(d, "..") || strings.Contains(d, ":") {
 			return fmt.Errorf("sandbox: device %q", d)
 		}
+	}
+	if s.DNS != "" && net.ParseIP(s.DNS) == nil {
+		return fmt.Errorf("sandbox: dns %q", s.DNS)
 	}
 	if s.NetNS != "" && (!strings.HasPrefix(s.NetNS, "/proc/") || strings.ContainsAny(s.NetNS, ": ")) {
 		return fmt.Errorf("sandbox: netns %q", s.NetNS)
@@ -146,6 +153,12 @@ func RunArgs(s Spec, gpu []string) []string {
 		// U: owned by the container's root; Z: SELinux label for this
 		// container only (ignored without SELinux).
 		a = append(a, "--volume="+s.DataDir+":/data:U,Z", "--workdir=/data")
+	}
+	switch {
+	case s.DNS != "":
+		a = append(a, "--dns="+s.DNS, "--dns-search=.")
+	case s.NetNS != "":
+		a = append(a, "--dns=none") // no resolver rather than the host's
 	}
 	devs := append([]string(nil), s.Devices...)
 	if s.GPU {

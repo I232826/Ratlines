@@ -30,6 +30,9 @@ import (
 type Offers struct {
 	n    *node.Node
 	path string
+	// DNS answers name lookups for this owner's jobs (nil: none).
+	DNS *JobDNS
+	ctx context.Context
 	// Totals reports cumulative bytes per mesh IP through this machine's
 	// shares (the gateway); nil when it forwards nothing.
 	Totals func() map[string]int64
@@ -179,6 +182,9 @@ func (o *Offers) Count(now time.Time) {
 // Run counts usage every 30 seconds, re-syncing when someone runs out of
 // quota (or a new period gives it back) so the gateway acts at once.
 func (o *Offers) Run(ctx context.Context) {
+	o.mu.Lock()
+	o.ctx = ctx
+	o.mu.Unlock()
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	prev := ""
@@ -410,6 +416,9 @@ type JobExit struct {
 	Address    string `json:"address"`
 	Peer       string `json:"peer"`     // this device's WireGuard key
 	Endpoint   string `json:"endpoint"` // this device's mesh address and port
+	// DNS is this device's resolver for the job (JobDNS): the job's only
+	// nameserver.
+	DNS string `json:"dns,omitempty"`
 }
 
 // jobExitNet is where job exits get their addresses (inside the handout
@@ -456,8 +465,13 @@ func (o *Offers) AddJobExit(name string) (JobExit, error) {
 	if err := o.saveAndSync(); err != nil {
 		return JobExit{}, err
 	}
-	return JobExit{Name: name, PrivateKey: key.String(), Address: addr.String(), Peer: st.PublicKey,
-		Endpoint: netip.AddrPortFrom(netip.MustParseAddr(st.MeshIP), uint16(st.ListenPort)).String()}, nil
+	je := JobExit{Name: name, PrivateKey: key.String(), Address: addr.String(), Peer: st.PublicKey,
+		Endpoint: netip.AddrPortFrom(netip.MustParseAddr(st.MeshIP), uint16(st.ListenPort)).String()}
+	if o.DNS != nil && o.ctx != nil {
+		o.DNS.Start(o.ctx, st.MeshIP)
+		je.DNS = st.MeshIP
+	}
+	return je, nil
 }
 
 // RemoveJobExit closes a job's way out.

@@ -422,6 +422,7 @@ func main() {
 	if gw, ok := gateway.(*mesh.Gateway); ok {
 		offers = agent.OpenOffers(n, dir)
 		offers.Totals = gw.Totals
+		offers.DNS = &agent.JobDNS{Logger: logger}
 		api.Offers = offers.API()
 		go offers.Run(ctx)
 	}

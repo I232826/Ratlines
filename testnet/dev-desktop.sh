@@ -45,7 +45,10 @@ agent() { docker run --rm --network none -v "$DEV/$1:/state" "$IMAGE" ratlines-a
 echo "=== identities"
 declare -A KEY SIG ROLE=([laptop]=owner [srv]=server [phone]=mobile [store1]=server [store2]=server [cloudhost]=server) \
   IP=([laptop]=2 [srv]=1 [phone]=3 [store1]=11 [store2]=12 [cloudhost]=20)
-mkdir -p "$DEV/owner"
+# The owner key outlives the dev network (down/up), so devices enrolled by
+# hand elsewhere (a test host) keep valid certificates.
+mkdir -p "$HOME/.cache/ratlines-dev-owner"
+ln -sfn "$HOME/.cache/ratlines-dev-owner" "$DEV/owner"
 OWNER=$(agent owner -gen-signing-key) || exit 1
 for n in $NODES; do
   mkdir -p "$DEV/$n"

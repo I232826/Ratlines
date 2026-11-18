@@ -124,6 +124,13 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 			return err
 		}
 	}
+	// The owner's jobs elsewhere look names up through this device
+	// (agent.JobDNS), which answers only job-exit addresses.
+	for _, proto := range []string{"udp", "tcp"} {
+		if err := in("-s", "10.44.240.0/20", "-p", proto, "--dport", "53", "-j", "ACCEPT"); err != nil {
+			return err
+		}
+	}
 	for _, p := range g.OpenPorts {
 		if err := in("-p", "tcp", "--dport", fmt.Sprint(p), "-j", "ACCEPT"); err != nil {
 			return err
