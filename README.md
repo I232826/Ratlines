@@ -461,6 +461,51 @@ policy (web admin → Netshares, or `PUT /v1/admin/policy`):
 `testnet/run-netshare.sh` covers all of this with real agents, a fake
 LAN and a fake internet.
 
+## Upkeep: who pays for the power
+
+A host can measure what it draws and split the cost among the owners
+whose devices use its shares (`SHARING.md`: paying for upkeep). The
+owner writes a small file and starts the agent with `-energy FILE`:
+
+```json
+{
+  "price_per_kwh": 0.38,
+  "currency": "EUR",
+  "meter": {"kind": "shelly", "url": "http://192.168.1.40"},
+  "wear": {"price": 600, "years": 4},
+  "internet_per_month": 0,
+  "split": "even"
+}
+```
+
+- **Meters**, all local:
+  - `shelly` and `tasmota` plugs;
+  - `fritz` for a FRITZ!DECT plug (`url` is the box; plus `user`,
+    `password`, `ain`);
+  - `ipmi` (a server's BMC);
+  - `nut` (`ups`, e.g. `ups@localhost`);
+  - `command`, which runs `command` and reads the first number it prints.
+- **Without a meter** (`estimate`, the default) it adds CPU (RAPL) and
+  GPU (amdgpu, nvidia-smi) power to `base_watts`. Once a plug has been
+  attached, it uses the base load it learned from that plug instead.
+- **The price is the owner's.** It is never guessed from the
+  machine's location.
+- **`wear`** spreads the purchase price over the expected life;
+  **`internet_per_month`** is the part of the line this machine carries.
+- **`split`:**
+  - `even`: equal among everyone who used it, the host owner included;
+  - `usage`: guests pay `guest_share` (default 0.5) of the cost, by
+    their traffic through the shares.
+- **Statements.** Every packet through the shares is counted per user
+  and booked to its owner. Handed-out configs are booked as themselves.
+  The agent reports the month's statement with its announcements, where
+  you can see it:
+  - the host: `GET /upkeep`;
+  - each user: what they owe at `GET /upkeep/mine`;
+  - admins: web admin → Upkeep, or `GET /v1/admin/upkeep`.
+- **The apps** show this machine's statement and what you owe.
+- **Money changes hands outside Ratlines.**
+
 ## The Android app
 
 `android/` is Ratlines for Android 10+ (Kotlin, Compose, the Burrowfolk

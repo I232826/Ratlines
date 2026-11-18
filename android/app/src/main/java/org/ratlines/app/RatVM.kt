@@ -268,6 +268,17 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         loadNetshares()
     }
 
+    // --- upkeep
+
+    private val _owes = MutableStateFlow<List<JSONObject>>(emptyList())
+    /** What this phone's owner owes hosts this month. */
+    val owes: StateFlow<List<JSONObject>> = _owes.asStateFlow()
+
+    fun loadOwes() = act(busy = false) {
+        val (code, body) = runCatching { io { Core.api("GET", "/upkeep/mine") } }.getOrElse { 0 to null }
+        _owes.value = if (code == 200) (body as? JSONObject)?.optJSONArray("owes").objects() else emptyList()
+    }
+
     // --- autopanic
 
     private val _autopanic = MutableStateFlow<JSONObject?>(null)

@@ -90,3 +90,24 @@ fun ExitCard(vm: RatVM) {
         }
     }
 }
+
+/** Upkeep: what you owe the hosts you use, this month. */
+@Composable
+fun OwesCard(vm: RatVM) {
+    val owes by vm.owes.collectAsState()
+    LaunchedEffect(Unit) {
+        while (true) {
+            vm.loadOwes()
+            delay(60_000)
+        }
+    }
+    if (owes.isEmpty()) return
+    BfCard {
+        Text("Upkeep", style = MaterialTheme.typography.titleLarge)
+        Dim("Your part of the power (and wear) of the machines you use, as their hosts measure it. You settle it with them directly.")
+        owes.forEach { o ->
+            val who = o.optString("host_owner").ifEmpty { o.optString("host") }
+            Fact(o.optString("host"), "%.2f %s to %s".format(o.optDouble("amount"), o.optString("currency"), who))
+        }
+    }
+}

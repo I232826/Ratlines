@@ -465,6 +465,11 @@ class OverviewPage(Page):
                 self.netshares = agent("GET", "/netshares")
             except ApiError:
                 self.netshares = None
+            for attr, path in (("upkeep", "/upkeep"), ("upkeep_mine", "/upkeep/mine")):
+                try:
+                    setattr(self, attr, agent("GET", path))
+                except ApiError:
+                    setattr(self, attr, None)
             return st
         run(both, self.show, self.fail)
 
@@ -544,8 +549,20 @@ class OverviewPage(Page):
             if ns.get("gateway_for"):
                 self.body.append(label("This device shares: " + ", ".join(f"{g['name']} ({g['kind']})" for g in ns["gateway_for"]), ("dim",), wrap=True))
 
-        bt = st.get("bluetooth")
-        if bt:
+        up, mine = getattr(self, "upkeep", None), getattr(self, "upkeep_mine", None)
+        owes = (mine or {}).get("owes") or []
+        if up or owes:
+            self.body.append(label("Upkeep", ("section",)))
+            if up:
+                tm = up.get("this_month") or {}
+                cur = tm.get("currency", "")
+                self.body.append(label(f"This machine draws {up.get('watts', 0):.0f} W ({up.get('source', '?')}). "
+                                       f"This month so far: {tm.get('kwh', 0):.2f} kWh, {tm.get('total', 0):.2f} {cur}, split {tm.get('split')}.", wrap=True))
+                names = up.get("names") or {}
+                for p in tm.get("parts") or []:
+                    self.body.append(label(f"  {names.get(p['owner'], p['owner'])}{' (you, the host)' if p.get('host') else ''}: {p['amount']:.2f} {cur}", ("dim",)))
+            for o in owes:
+                self.body.append(label(f"You owe {o['host_owner'] or o['host']} {o['amount']:.2f} {o['currency']} for {o['host']} ({o['month']}).", wrap=True))
             near = bt.get("peers") or []
             fresh = [p for p in near if p.get("last_sync") and ago_seconds(p["last_sync"]) < 120]
             self.body.append(label(f"Bluetooth · {bt.get('addr', '?')}", ("section",)))

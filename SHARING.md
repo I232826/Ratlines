@@ -254,12 +254,13 @@ a VM with GPU passthrough. These are **exclusive resources**:
 
 ## Order
 
-1. Netshare (shares with their own addresses, exits, hand-out configs,
+1. ✓ Netshare (shares with their own addresses, exits, hand-out configs,
    Android). The "exit for my own workloads only" mode is built here too,
    ready for compute.
-2. Owners: user keys, user numbers, owner in device certificates,
+2. ✓ Owners: user keys, user numbers, owner in device certificates,
    community exits as an explicit opt-in.
-2a. Energy metering (RAPL/GPU/smart plugs/IPMI) and cost statements.
+2a. ✓ Energy metering (RAPL/GPU/smart plugs/IPMI) and cost statements
+   (coordinator mode; decentralized statements still to come).
 2b. Exclusive resources: booking, priority, volunteer mode (cloud gaming
    via Sunshine/Moonlight over a netshare).
 3. Offers & grants + quotas: the general "who may use what of mine" layer.

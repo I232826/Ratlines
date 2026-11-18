@@ -84,6 +84,7 @@ const App = {
     if (hash === '#/nodes') return this.renderPage('nodes', renderNodes);
     if (hash === '#/roles') return this.renderPage('roles', renderRoles);
     if (hash === '#/netshares') return this.renderPage('netshares', renderNetshares);
+    if (hash === '#/upkeep') return this.renderPage('upkeep', renderUpkeep);
     if (hash === '#/revocations') return this.renderPage('revocations', renderRevocations);
     if (hash === '#/topology') return this.renderPage('topology', renderTopology);
     if (hash.startsWith('#/chats')) return this.renderPage('chats', renderChats);
@@ -132,6 +133,7 @@ const App = {
       ['#/nodes', 'Nodes'],
       ['#/roles', 'Roles'],
       ['#/netshares', 'Netshares'],
+      ['#/upkeep', 'Upkeep'],
       ['#/revocations', 'Revocations'],
       ['#/topology', 'Topology'],
       ['#/chats', 'Chats'],
@@ -1136,4 +1138,34 @@ async function renderNetshares(container) {
   };
   if (shares.length) container.appendChild(el('div', { className: 'ap-row' }, hName, hShare, hBtn, hMsg));
   container.appendChild(out);
+}
+
+// --- Upkeep: what each metered host costs this month, and who pays what.
+async function renderUpkeep(container) {
+  const hosts = (await this.api('/v1/admin/upkeep')) || [];
+  const { el } = this;
+  container.innerHTML = '';
+  container.appendChild(el('h1', null, 'Upkeep'));
+  container.appendChild(el('p', { className: 'ap-hint' },
+    'Hosts that measure their power (ratlines-agent -energy) report this month\'s statement. Money changes hands outside Ratlines.'));
+  if (!hosts.length) {
+    container.appendChild(el('p', null, 'No host measures its upkeep yet.'));
+    return;
+  }
+  const money = (v, c) => v.toFixed(2) + ' ' + c;
+  hosts.forEach(h => {
+    const st = h.statement;
+    const name = id => (h.names && h.names[id]) || id;
+    const card = el('div', { className: 'role-card' },
+      el('h3', null, h.host, el('span', { style: 'font-weight:400;color:var(--text-dim);margin-left:.5rem;font-size:.85rem' },
+        (h.host_owner ? 'run by ' + name(h.host_owner) + ' · ' : '') + st.month)),
+      el('div', { className: 'meta' },
+        el('div', null, st.kwh.toFixed(2) + ' kWh (' + st.measured + ') · energy ' + money(st.energy, st.currency) +
+          (st.wear ? ' · wear ' + money(st.wear, st.currency) : '') + (st.internet ? ' · internet ' + money(st.internet, st.currency) : '') +
+          ' · total ' + money(st.total, st.currency)),
+        el('div', { style: 'margin-top:.3rem' }, 'Split (' + st.split + '): ',
+          ...(st.parts || []).map(p => el('span', { className: 'badge badge-role', style: 'margin-right:.3rem' },
+            name(p.owner) + (p.host ? ' (host)' : '') + ': ' + money(p.amount, st.currency))))));
+    container.appendChild(card);
+  });
 }
