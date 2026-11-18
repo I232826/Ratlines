@@ -33,6 +33,7 @@ import (
 	"ratlines/pkg/node"
 	"ratlines/pkg/p2p"
 	"ratlines/pkg/relay"
+	"ratlines/pkg/sandbox"
 )
 
 func main() {
@@ -76,6 +77,21 @@ func main() {
 		resBook   = flag.String("book", "", "book an exclusive resource: NAME or NAME:MINUTES (default 60), now or -at")
 		resAt     = flag.String("at", "", "with -book: start at \"YYYY-MM-DD HH:MM\" local time")
 		resFree   = flag.String("release", "", "release a booking (its ID)")
+		jobExit   = flag.String("job-exit", "", "open a way out through this device for one of your jobs on another host: prints its config (needs -allow-exit on the running agent)")
+		jobClose  = flag.String("close-job-exit", "", "close a job exit (its name)")
+		jobAttach = flag.String("attach-job", "", "(host, root) give the network namespace at this path the job exit in -job-config: its only way out")
+		jobConfig = flag.String("job-config", "", "with -attach-job: the job exit config (JSON from -job-exit)")
+		sbUser    = flag.String("sandbox-user", "", "run others' granted jobs here, in rootless containers as this dedicated account (see COMPUTE.md)")
+		sbPodman  = flag.String("sandbox-podman", "podman", "with -sandbox-user: the podman binary")
+		offerComp = flag.String("offer-compute", "", "offer compute: JSON {cpus, memory_mb, max_minutes, gpu, concurrent, images}, or off; grant it with -grant @compute")
+		runOn     = flag.String("run", "", "run a job on this host (a device name): -image IMAGE [-egress] [-gpu] [-minutes N] -- command…")
+		runImage  = flag.String("image", "", "with -run: the container image")
+		runEgress = flag.Bool("egress", false, "with -run: give the job internet, through this device's own line")
+		runGPU    = flag.Bool("gpu", false, "with -run: the host's GPU")
+		runMins   = flag.Int("minutes", 0, "with -run: how long at most (default: the host's limit)")
+		jobsList  = flag.Bool("jobs", false, "list your jobs on all hosts")
+		jobLogs   = flag.String("job-logs", "", "a job's output: HOST/ID")
+		jobStop   = flag.String("stop-job", "", "stop a job: HOST/ID")
 		aiCfg     = flag.String("ai", "", "share this machine's AI endpoint fairly: a JSON file {listen, upstream, concurrent, requests_per_day}; offer the listen address as a share")
 		zkPut     = flag.String("zk-put", "", "store a file in the zero-knowledge cloud: encrypted here, coded k-of-n over the storage nodes")
 		zkGet     = flag.String("zk-get", "", "fetch a file from the zero-knowledge cloud (to -o, or stdout)")
@@ -137,6 +153,23 @@ func main() {
 			err = runBackup(dir, *backupTo, *backupK)
 		}
 		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *offerComp != "" || *runOn != "" || *jobsList || *jobLogs != "" || *jobStop != "" {
+		if err := runJobsCLI(controlSocket(dir, *ctlSocket), jobsCLI{offer: *offerComp, host: *runOn, image: *runImage, egress: *runEgress,
+			gpu: *runGPU, minutes: *runMins, cmd: flag.Args(), list: *jobsList, logs: *jobLogs, stop: *jobStop}); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *jobExit != "" || *jobClose != "" || *jobAttach != "" {
+		if err := runJobNetCLI(controlSocket(dir, *ctlSocket), *jobExit, *jobClose, *jobAttach, *jobConfig); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -317,6 +350,10 @@ func main() {
 	if *shareGW {
 		gw := mesh.NewGateway(*iface)
 		gw.AllowExit = *allowExit
+		gw.ListenPort = listenPort
+		if *sbUser != "" {
+			gw.OpenPorts = []int{agent.JobPort}
+		}
 		gateway = gw
 	}
 	var upkeep *agent.Upkeep
@@ -387,6 +424,23 @@ func main() {
 		offers.Totals = gw.Totals
 		api.Offers = offers.API()
 		go offers.Run(ctx)
+	}
+	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
+		jc := &agent.JobClient{N: n, Src: hs, Offers: offers}
+		api.Jobs = jc.API()
+		go jc.Sweep(ctx)
+		if *sbUser != "" {
+			if offers == nil {
+				fatal(logger, fmt.Errorf("-sandbox-user needs this device to forward (not -share=false)"))
+			}
+			anchors, err := cert.NewTrustAnchors([]string{hs.DeviceCert().Issuer})
+			if err != nil {
+				fatal(logger, err)
+			}
+			jh := &agent.JobHost{N: n, Offers: offers, Runner: sandbox.Runner{User: *sbUser, Podman: *sbPodman}, Anchors: anchors, Logger: logger}
+			go jh.Serve(ctx)
+			logger.Info("taking granted jobs", "sandbox_user", *sbUser, "port", agent.JobPort)
+		}
 	}
 	if *energyCfg != "" {
 		up, err := agent.NewUpkeep(*energyCfg, dir, n, logger)

@@ -220,6 +220,9 @@ func (n *Node) Sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// This machine's own offers, grants and handouts are its decision,
+	// whatever the fetched state says.
+	state = n.localOffers(state)
 	n.stMu.Lock()
 	n.last = state
 	n.stMu.Unlock()
@@ -475,6 +478,9 @@ func (n *Node) localOffers(state coord.Network) coord.Network {
 	for _, g := range o.Grants {
 		g.IssuedBy = self
 		p.Grants = append(p.Grants, g)
+	}
+	if len(o.Handouts) > 0 {
+		p.Handouts = append(append([]roles.Handout(nil), p.Handouts...), o.Handouts...)
 	}
 	state.Policy = p
 	return state

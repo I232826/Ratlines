@@ -32,6 +32,14 @@ type Gateway struct {
 	// Without it, exit shares naming this device are ignored: an admin
 	// can't make someone's connection an exit.
 	AllowExit bool
+	// ListenPort is this device's WireGuard port. Job exits (COMPUTE.md)
+	// are WireGuard tunnels to it carried over the mesh, so the mesh may
+	// reach it: WireGuard itself admits only known keys.
+	ListenPort int
+	// OpenPorts are TCP ports on this device the mesh may reach whatever
+	// the roles say: services that authenticate every request themselves
+	// (the job service).
+	OpenPorts []int
 
 	mu         sync.Mutex
 	lastKey    string
@@ -79,7 +87,7 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 			active = append(active, s)
 		}
 	}
-	if len(active) == 0 {
+	if len(active) == 0 && len(g.OpenPorts) == 0 {
 		if g.installed {
 			return g.remove()
 		}
@@ -110,6 +118,16 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 	local := localAddrs()
 	if err := in("-j", nsAcct); err != nil {
 		return err
+	}
+	if g.ListenPort > 0 {
+		if err := in("-p", "udp", "--dport", fmt.Sprint(g.ListenPort), "-j", "ACCEPT"); err != nil {
+			return err
+		}
+	}
+	for _, p := range g.OpenPorts {
+		if err := in("-p", "tcp", "--dport", fmt.Sprint(p), "-j", "ACCEPT"); err != nil {
+			return err
+		}
 	}
 
 	// Accounting first: a rule with no target only counts. Every packet

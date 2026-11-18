@@ -1,6 +1,10 @@
 package coord
 
-import "ratlines/pkg/roles"
+import (
+	"time"
+
+	"ratlines/pkg/roles"
+)
 
 // FilterFor reduces the network state to what the named device is
 // allowed to know: itself, plus the devices it shares a tunnel with.
@@ -78,6 +82,13 @@ func CanShareTunnel(p roles.Policy, a, b Device) bool {
 func usesShareVia(p roles.Policy, user, gateway Device) bool {
 	for _, s := range p.Netshares {
 		if s.Via == gateway.Name && s.Via != user.Name && p.ShareUsable(s, user.Member(), gateway.Owner) {
+			return true
+		}
+	}
+	// A grant to run jobs on the gateway needs a tunnel to it too.
+	now := time.Now()
+	for _, g := range p.Grants {
+		if g.Share == roles.ComputeShare && g.IssuedBy == gateway.Name && g.Valid(user.Member(), now) {
 			return true
 		}
 	}

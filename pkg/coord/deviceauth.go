@@ -113,7 +113,12 @@ func (s *Server) principal(r *http.Request) (*principal, error) {
 	return nil, errUnauthenticated
 }
 
-func (s *Server) verifyDeviceRequest(r *http.Request) (*cert.Certificate, error) {
+// VerifySignedRequest checks a device-signed request (SignRequest): a
+// certificate from anchors, a fresh timestamp, a valid signature over
+// method, URI, time, nonce and body, and a signature not seen before. The
+// caller still checks the device is enrolled and not revoked. It restores
+// r.Body for the handler.
+func VerifySignedRequest(r *http.Request, anchors cert.TrustAnchors, replays *ReplayCache) (*cert.Certificate, error) {
 	rawCert, err := base64.StdEncoding.DecodeString(r.Header.Get(HeaderDeviceCert))
 	if err != nil {
 		return nil, fmt.Errorf("bad cert encoding")
@@ -122,7 +127,7 @@ func (s *Server) verifyDeviceRequest(r *http.Request) (*cert.Certificate, error)
 	if err := json.Unmarshal(rawCert, &c); err != nil {
 		return nil, fmt.Errorf("bad cert")
 	}
-	if err := c.Verify(*s.anchors); err != nil {
+	if err := c.Verify(anchors); err != nil {
 		return nil, err
 	}
 
@@ -162,6 +167,17 @@ func (s *Server) verifyDeviceRequest(r *http.Request) (*cert.Certificate, error)
 		return nil, fmt.Errorf("request signature invalid")
 	}
 
+	if !replays.firstSeen(hex.EncodeToString(sig), time.Unix(ts, 0).Add(maxClockSkew)) {
+		return nil, fmt.Errorf("replayed request")
+	}
+	return &c, nil
+}
+
+func (s *Server) verifyDeviceRequest(r *http.Request) (*cert.Certificate, error) {
+	c, err := VerifySignedRequest(r, *s.anchors, &s.replays)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.RLock()
 	d, enrolled := s.net.Device(c.Name)
 	revoked := s.net.IsRevoked(c.PublicKey)
@@ -173,20 +189,17 @@ func (s *Server) verifyDeviceRequest(r *http.Request) (*cert.Certificate, error)
 		return nil, fmt.Errorf("device %q is revoked", c.Name)
 	}
 
-	if !s.replays.firstSeen(hex.EncodeToString(sig), time.Unix(ts, 0).Add(maxClockSkew)) {
-		return nil, fmt.Errorf("replayed request")
-	}
-	return &c, nil
+	return c, nil
 }
 
-// replayCache remembers request signatures until their timestamp leaves
+// ReplayCache remembers request signatures until their timestamp leaves
 // the skew window, after which the timestamp check rejects them anyway.
-type replayCache struct {
+type ReplayCache struct {
 	mu   sync.Mutex
 	seen map[string]time.Time
 }
 
-func (rc *replayCache) firstSeen(sig string, expires time.Time) bool {
+func (rc *ReplayCache) firstSeen(sig string, expires time.Time) bool {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
 	now := time.Now()

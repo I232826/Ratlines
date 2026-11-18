@@ -7,5 +7,6 @@ FROM alpine:3.20
 # iproute2 and wireguard-tools are for inspecting state during tests;
 # the agent talks netlink directly. iptables is what the agent's packet
 # filter shells out to — without it directionality is never enforced.
-RUN apk add --no-cache iproute2 wireguard-tools iputils curl jq iptables
+# util-linux: unshare, nsenter, runuser for the job tests' stand-in podman.
+RUN apk add --no-cache iproute2 wireguard-tools iputils curl jq iptables util-linux util-linux-misc
 COPY bin/ratlines-agent bin/ratlines-coord /usr/local/bin/

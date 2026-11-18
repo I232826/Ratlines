@@ -270,7 +270,8 @@ a VM with GPU passthrough. These are **exclusive resources**:
    CRDT metadata still to come.
 5. ✓ GPU/AI endpoint sharing (netshare + grants + quotas: a quick, useful
    win).
-6. Compute sharing (sandboxed, metered).
+6. ◐ Compute sharing: rootless containers, no VMs (COMPUTE.md). Jobs with
+   bring-your-own egress done; play sessions next.
 7. Federation between networks.
 8. Fair-exchange accounting.
 9. Host hardening (TPM), continuously alongside.

@@ -72,6 +72,10 @@ func (p Policy) Granted(s Netshare, m Member, now time.Time) bool {
 	return false
 }
 
+// ComputeShare is what grants for running jobs on a machine name as their
+// share (COMPUTE.md).
+const ComputeShare = "@compute"
+
 // ValidateOffers checks what one machine offers: its shares go through
 // itself, and its grants are for its own shares.
 func ValidateOffers(device string, shares []Netshare, grants []Grant) error {
@@ -88,7 +92,7 @@ func ValidateOffers(device string, shares []Netshare, grants []Grant) error {
 			return fmt.Errorf("roles: grant needs a unique id")
 		}
 		ids[g.ID] = true
-		if !own[g.Share] {
+		if !own[g.Share] && g.Share != ComputeShare {
 			return fmt.Errorf("roles: grant %s: %q isn't offered by %s", g.ID, g.Share, device)
 		}
 		if len(g.To) == 0 {

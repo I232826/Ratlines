@@ -118,6 +118,8 @@ type Server struct {
 	Offers OffersControl
 	// AI reports the shared AI endpoint's queue (nil: none).
 	AI func() any
+	// Jobs runs this owner's jobs on hosts (nil: needs a coordinator).
+	Jobs JobsControl
 }
 
 // OffersControl is this machine's offers and grants, as the API sees it.
@@ -127,6 +129,17 @@ type OffersControl interface {
 	RemoveShare(name string) error
 	AddGrant(raw json.RawMessage) (any, error)
 	RevokeGrant(id string) error
+	AddJobExit(name string) (any, error)
+	RemoveJobExit(name string) error
+	SetCompute(raw json.RawMessage) error
+}
+
+// JobsControl runs this owner's jobs on other hosts.
+type JobsControl interface {
+	Run(ctx context.Context, raw json.RawMessage) (any, error)
+	List(ctx context.Context) any
+	Logs(ctx context.Context, host, id string) (string, error)
+	Stop(ctx context.Context, host, id string) error
 }
 
 // ResourcesControl is the agent's side of exclusive resources.
@@ -316,6 +329,90 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, g)
+	})
+	mux.HandleFunc("PUT /offers/compute", func(w http.ResponseWriter, r *http.Request) {
+		if !offersOr(w) {
+			return
+		}
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
+		if err := s.Offers.SetCompute(raw); err != nil {
+			badReq(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Offers.View())
+	})
+	jobsOr := func(w http.ResponseWriter) bool {
+		if s.Jobs == nil {
+			http.Error(w, "jobs need a coordinator", http.StatusNotFound)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("POST /jobs", func(w http.ResponseWriter, r *http.Request) {
+		if !jobsOr(w) {
+			return
+		}
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		v, err := s.Jobs.Run(r.Context(), raw)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("GET /jobs", func(w http.ResponseWriter, r *http.Request) {
+		if s.Jobs == nil {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Jobs.List(r.Context()))
+	})
+	mux.HandleFunc("GET /jobs/{host}/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
+		if !jobsOr(w) {
+			return
+		}
+		logs, err := s.Jobs.Logs(r.Context(), r.PathValue("host"), r.PathValue("id"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, logs)
+	})
+	mux.HandleFunc("DELETE /jobs/{host}/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !jobsOr(w) {
+			return
+		}
+		if err := s.Jobs.Stop(r.Context(), r.PathValue("host"), r.PathValue("id")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /job-exits", func(w http.ResponseWriter, r *http.Request) {
+		if !offersOr(w) {
+			return
+		}
+		var req struct {
+			Name string `json:"name"`
+		}
+		json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req)
+		v, err := s.Offers.AddJobExit(req.Name)
+		if err != nil {
+			badReq(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("DELETE /job-exits/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if !offersOr(w) {
+			return
+		}
+		if err := s.Offers.RemoveJobExit(r.PathValue("name")); err != nil {
+			badReq(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("DELETE /grants/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !offersOr(w) {

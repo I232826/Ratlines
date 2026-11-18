@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,8 +15,11 @@ import (
 	"sync"
 	"time"
 
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
 	"ratlines/pkg/agentapi"
 	"ratlines/pkg/coord"
+	"ratlines/pkg/mesh"
 	"ratlines/pkg/node"
 	"ratlines/pkg/roles"
 )
@@ -38,6 +42,11 @@ type Offers struct {
 type offersFile struct {
 	Netshares []roles.Netshare `json:"netshares"`
 	Grants    []roles.Grant    `json:"grants"`
+	// JobExits are this device's exit for its owner's sandboxes on other
+	// hosts: one WireGuard handout per running job (COMPUTE.md).
+	JobExits []roles.Handout `json:"job_exits,omitempty"`
+	// Compute is what this machine offers for others' jobs (nil: none).
+	Compute *ComputeOffer `json:"compute,omitempty"`
 	// Usage: day ("2006-01-02") → grantee → bytes.
 	Usage map[string]map[string]int64 `json:"usage"`
 }
@@ -86,6 +95,10 @@ func (o *Offers) current(now time.Time) *coord.Offers {
 	for _, s := range o.state.Netshares {
 		s.Via, s.OfferedBy = self, self
 		out.Netshares = append(out.Netshares, s)
+	}
+	if len(o.state.JobExits) > 0 {
+		out.Netshares = append(out.Netshares, roles.Netshare{Name: jobExitShare(self), Via: self, OfferedBy: self, Kind: roles.ShareExit})
+		out.Handouts = append(out.Handouts, o.state.JobExits...)
 	}
 	for _, g := range o.state.Grants {
 		if !g.Expires.IsZero() && now.After(g.Expires.Add(24*time.Hour)) {
@@ -376,3 +389,183 @@ func (a offersAPI) AddGrant(raw json.RawMessage) (any, error) {
 }
 
 func (a offersAPI) RevokeGrant(id string) error { return a.o.RevokeGrant(id) }
+
+// jobExitShare is the exit share a device offers its owner's jobs. Nobody
+// is granted it: only the jobs' handouts use it.
+func jobExitShare(device string) string { return "jobs-" + device }
+
+// JobExit is what a host needs to give a job its way out through this
+// device (mesh.JobNet).
+type JobExit struct {
+	Name       string `json:"name"`
+	PrivateKey string `json:"private_key"`
+	Address    string `json:"address"`
+	Peer       string `json:"peer"`     // this device's WireGuard key
+	Endpoint   string `json:"endpoint"` // this device's mesh address and port
+}
+
+// jobExitNet is where job exits get their addresses (inside the handout
+// range, above what the coordinator hands out first).
+var jobExitNet = netip.MustParsePrefix("10.44.240.0/20")
+
+// AddJobExit makes a job exit through this device. It needs the device to
+// allow being an exit (-allow-exit): the jobs' traffic leaves through its
+// own line, which is the point.
+func (o *Offers) AddJobExit(name string) (JobExit, error) {
+	if name == "" || len(name) > 64 {
+		return JobExit{}, fmt.Errorf("%w: job exit needs a name", ErrBadOffer)
+	}
+	st := o.n.Status()
+	key, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		return JobExit{}, err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	used := map[netip.Addr]bool{}
+	for _, h := range o.n.Network().Policy.Handouts {
+		if a, err := netip.ParseAddr(h.Address); err == nil {
+			used[a] = true
+		}
+	}
+	for _, h := range o.state.JobExits {
+		if h.Name == name {
+			return JobExit{}, fmt.Errorf("%w: job exit %q exists", ErrBadOffer, name)
+		}
+		if a, err := netip.ParseAddr(h.Address); err == nil {
+			used[a] = true
+		}
+	}
+	addr := jobExitNet.Addr().Next()
+	for used[addr] && jobExitNet.Contains(addr) {
+		addr = addr.Next()
+	}
+	if !jobExitNet.Contains(addr) {
+		return JobExit{}, errors.New("no free job exit addresses")
+	}
+	h := roles.Handout{Name: name, Share: jobExitShare(st.Name), PublicKey: key.PublicKey().String(), Address: addr.String()}
+	o.state.JobExits = append(o.state.JobExits, h)
+	if err := o.saveAndSync(); err != nil {
+		return JobExit{}, err
+	}
+	return JobExit{Name: name, PrivateKey: key.String(), Address: addr.String(), Peer: st.PublicKey,
+		Endpoint: netip.AddrPortFrom(netip.MustParseAddr(st.MeshIP), uint16(st.ListenPort)).String()}, nil
+}
+
+// RemoveJobExit closes a job's way out.
+func (o *Offers) RemoveJobExit(name string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var keep []roles.Handout
+	found := false
+	for _, h := range o.state.JobExits {
+		if h.Name == name {
+			found = true
+			continue
+		}
+		keep = append(keep, h)
+	}
+	if !found {
+		return fmt.Errorf("%w: no job exit %q", ErrBadOffer, name)
+	}
+	o.state.JobExits = keep
+	return o.saveAndSync()
+}
+
+func (a offersAPI) AddJobExit(name string) (any, error) { return a.o.AddJobExit(name) }
+func (a offersAPI) RemoveJobExit(name string) error     { return a.o.RemoveJobExit(name) }
+
+// ComputeOffer is what a machine gives others' jobs (COMPUTE.md). Who may
+// use it is decided by grants for roles.ComputeShare.
+type ComputeOffer struct {
+	// Per job, at most:
+	CPUs       float64 `json:"cpus"`
+	MemoryMB   int     `json:"memory_mb"`
+	MaxMinutes int     `json:"max_minutes"`
+	GPU        bool    `json:"gpu,omitempty"`
+	// Jobs, at most, at once (default 2).
+	Concurrent int `json:"concurrent,omitempty"`
+	// Images allowed (prefixes, e.g. "docker.io/library/"); empty: any.
+	Images []string `json:"images,omitempty"`
+}
+
+// SetCompute offers (or, nil, withdraws) compute.
+func (o *Offers) SetCompute(c *ComputeOffer) error {
+	if c != nil {
+		if c.CPUs <= 0 || c.MemoryMB <= 0 || c.MaxMinutes <= 0 {
+			return fmt.Errorf("%w: compute needs cpus, memory_mb and max_minutes", ErrBadOffer)
+		}
+		if c.Concurrent <= 0 {
+			c.Concurrent = 2
+		}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.state.Compute = c
+	return o.saveAndSync()
+}
+
+// Compute is the compute offer, if any.
+func (o *Offers) Compute() *ComputeOffer {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.state.Compute == nil {
+		return nil
+	}
+	c := *o.state.Compute
+	return &c
+}
+
+// ComputeGranted reports whether m may run jobs here now (a valid, not
+// exhausted grant for roles.ComputeShare).
+func (o *Offers) ComputeGranted(m roles.Member) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.state.Compute == nil {
+		return false
+	}
+	now := time.Now()
+	for _, g := range o.current(now).Grants {
+		if g.Share == roles.ComputeShare && g.Valid(m, now) {
+			return true
+		}
+	}
+	return false
+}
+
+// JobNetFrom turns a guest's job exit into the host-side interface.
+func JobNetFrom(je JobExit) (mesh.JobNet, error) {
+	var jn mesh.JobNet
+	var err error
+	if jn.PrivateKey, err = wgtypes.ParseKey(je.PrivateKey); err != nil {
+		return jn, fmt.Errorf("job exit: private key: %w", err)
+	}
+	if jn.Peer, err = wgtypes.ParseKey(je.Peer); err != nil {
+		return jn, fmt.Errorf("job exit: peer: %w", err)
+	}
+	if jn.Address, err = netip.ParseAddr(je.Address); err != nil {
+		return jn, fmt.Errorf("job exit: address: %w", err)
+	}
+	if jn.Endpoint, err = netip.ParseAddrPort(je.Endpoint); err != nil {
+		return jn, fmt.Errorf("job exit: endpoint: %w", err)
+	}
+	name := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {
+			return r
+		}
+		return -1
+	}, strings.ToLower(je.Name))
+	if len(name) > 11 {
+		name = name[:11]
+	}
+	jn.Name = "rlj-" + name
+	return jn, nil
+}
+
+func (a offersAPI) SetCompute(raw json.RawMessage) error {
+	var c *ComputeOffer
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return fmt.Errorf("%w: %v", ErrBadOffer, err)
+	}
+	return a.o.SetCompute(c)
+}

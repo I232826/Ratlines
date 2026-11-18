@@ -1,0 +1,43 @@
+#!/bin/sh
+# Stand-in for rootless Podman in testnet/run-jobs.sh (Podman can't run
+# rootless inside these test containers). It records each `run`'s
+# arguments and runs the command, without an image, in the network
+# namespace it was given (or a new empty one). No isolation: tests only.
+# Runs as root through testnet/fakepodman (a setuid wrapper).
+S=/tmp/fakepod
+mkdir -p $S
+case "$1" in
+unshare)
+  shift
+  exec "$@" ;;
+run)
+  shift
+  echo "$*" >> $S/runs
+  name=; net=
+  while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+    case "$1" in
+      --name) name=$2; shift ;;
+      --network=ns:*) net=${1#--network=ns:} ;;
+    esac
+    shift
+  done
+  shift 2 # -- image
+  if [ -n "$net" ]; then
+    nsenter --net="$net" -- "$@" > $S/$name.log 2>&1 &
+  else
+    unshare -n -- "$@" > $S/$name.log 2>&1 &
+  fi
+  echo $! > $S/$name.pid
+  echo "$name" ;;
+inspect)
+  cat $S/$4.pid ;;
+ps)
+  for f in $S/*.pid; do
+    [ -e "$f" ] || continue
+    kill -0 "$(cat "$f")" 2>/dev/null && basename "$f" .pid | sed 's/^rl-//'
+  done ;;
+logs)
+  cat $S/$4.log ;;
+stop)
+  kill "$(cat $S/$4.pid)" 2>/dev/null; true ;;
+esac

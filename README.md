@@ -524,6 +524,55 @@ ratlines-agent -remove-offer jellyfin
 
 `testnet/run-offers.sh` covers this end to end, including a forged grant.
 
+## Running jobs on others' hardware
+
+A host offers compute and grants it. Granted guests then run jobs there in
+rootless containers, with their own internet (see COMPUTE.md for the
+design):
+
+```bash
+# the host (needs rootless podman and a dedicated account, e.g. useradd --system --create-home ratlines-guest)
+ratlines-agent … -sandbox-user ratlines-guest
+ratlines-agent -offer-compute '{"cpus":4,"memory_mb":8192,"max_minutes":240,"gpu":false,"concurrent":2}'
+ratlines-agent -grant @compute -to user:… -quota-mb 50000
+
+# the guest
+ratlines-agent -run hostpc -image docker.io/library/python:3.12 -egress -- python -c 'print("hi")'
+ratlines-agent -jobs
+ratlines-agent -job-logs hostpc/j1a2b3c4d5
+ratlines-agent -stop-job hostpc/j1a2b3c4d5
+```
+
+- **The sandbox:**
+  - a rootless Podman container run by the dedicated account, with its
+    own user namespace;
+  - no capabilities and `no-new-privileges`;
+  - a read-only image;
+  - CPU, memory and process limits;
+  - one persistent `/data` per guest owner.
+  - Images can be limited to prefixes (`images`).
+- **Bring your own egress:**
+  - without `-egress`, a job has no network at all.
+  - With it, the guest's own device opens a job exit (needs
+    `-allow-exit` there). The host makes the job's network namespace
+    first, with a WireGuard interface to that exit as its only
+    interface, and starts the container in it.
+  - The host's line never carries the job's traffic. If the guest's
+    exit goes offline, the job has no internet.
+- **Requests** go to the host's job service (port 7171 on its mesh
+  address), signed by the guest's device. They are checked against the
+  host's grants and limits. A compute grant also gives the guest a
+  tunnel to the host.
+- **Honest limit:** containers share the host's kernel; hosts keep it
+  updated.
+
+Tests:
+- `testnet/run-jobnet.sh` covers the egress;
+- `testnet/run-jobs.sh` covers the job flow, with a stand-in podman,
+  because rootless Podman can't run inside the test containers.
+
+Real Podman is still to be tried on a real host.
+
 ## Sharing a GPU's AI endpoint
 
 To share Ollama (or llama.cpp, vLLM, anything over HTTP) without one
@@ -797,3 +846,7 @@ automatically: see the dead-man's switch in ROLES.md.
 - **Revocation has no priority path** — tombstones are signed and
   verified, but propagation is at normal gossip speed rather than
   fast-pathed through always-on nodes.
+
+## License
+
+GPL-3.0-or-later (see LICENSE). Parts of the play-session streaming come from Tunnelrat, which uses the same license.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -58,6 +59,9 @@ type Announcement struct {
 type Offers struct {
 	Netshares []roles.Netshare `json:"netshares"`
 	Grants    []roles.Grant    `json:"grants"`
+	// Handouts are this machine's own, never announced: job exits for its
+	// owner's sandboxes on other hosts (COMPUTE.md).
+	Handouts []roles.Handout `json:"-"`
 }
 
 // maxLocalEndpoints caps what a node may announce, so a misbehaving
@@ -177,6 +181,33 @@ func (h *HTTPSource) Request(ctx context.Context, method, path string, body []by
 	return h.client.Do(req)
 }
 
+// PeerRequest sends a request signed as this device to another device's
+// API (url is absolute). Only the device signature goes along, never the
+// coordinator's token.
+func (h *HTTPSource) PeerRequest(ctx context.Context, method, url string, body []byte) (*http.Response, error) {
+	if h.deviceCert == nil || h.signer == nil {
+		return nil, errors.New("coord: this device has no certificate to sign with")
+	}
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, rd)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if err := SignRequest(req, body, *h.deviceCert, h.signer); err != nil {
+		return nil, err
+	}
+	return h.client.Do(req)
+}
+
+// DeviceCert is this device's certificate, if it signs its requests.
+func (h *HTTPSource) DeviceCert() *cert.Certificate { return h.deviceCert }
+
 // Authorize adds this source's credentials (token and/or device
 // signature) to a body-less request, e.g. the relay connection.
 func (h *HTTPSource) Authorize(req *http.Request) error {
@@ -278,7 +309,7 @@ type Server struct {
 	restoredAt map[string]time.Time
 	certs      map[string]*cert.Certificate
 
-	replays replayCache
+	replays ReplayCache
 	relay   *relay.Hub
 
 	chat       *ChatState
