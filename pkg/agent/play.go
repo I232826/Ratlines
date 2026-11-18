@@ -38,6 +38,7 @@ type PlayRequest struct {
 
 type playSession struct {
 	owner   string
+	network bool // has a way out (the player's exit)
 	id      string
 	dir     string // the shared /session directory
 	release func()
@@ -137,7 +138,8 @@ func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, 
 		h.plays.m = map[string]*playSession{}
 	}
 	if s := h.plays.m[res.Name]; s != nil {
-		if s.owner == owner && h.sessionAlive(ctx, s) {
+		// Rejoin it, unless the player now brings the internet it lacked.
+		if s.owner == owner && h.sessionAlive(ctx, s) && (s.network || exit == nil) {
 			return s, nil
 		}
 		h.stopSession(res.Name, s)
@@ -168,6 +170,9 @@ func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, 
 		CPUs: 0, MemoryMB: 0, Labels: map[string]string{"owner": guest, "play": safeID(res.Name)}}
 	// A game wants more than a batch job's defaults.
 	spec.CPUs, spec.MemoryMB, spec.PIDs = 8, 12288, 4096
+	// Not even the container's root: Steam refuses it, and a game needs none.
+	spec.User = "1000:1000"
+	spec.ShmMB = 2048 // Steam's UI is Chromium
 	var release func()
 	if exit != nil {
 		jn, err := JobNetFrom(*exit)
@@ -185,13 +190,14 @@ func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, 
 		}
 		spec.NetNS, spec.DNS, release = ns, exit.DNS, rel
 	}
+	h.Runner.Stop(ctx, id) // a session left over from before an agent restart
 	if _, err := h.Runner.Start(ctx, spec); err != nil {
 		if release != nil {
 			release()
 		}
 		return nil, fmt.Errorf("the session didn't start: %w", err)
 	}
-	s := &playSession{owner: owner, id: id, dir: sdir, release: release}
+	s := &playSession{owner: owner, id: id, dir: sdir, release: release, network: exit != nil}
 	h.plays.m[res.Name] = s
 	h.Logger.Info("play session started", "resource", res.Name, "for", dev, "network", exit != nil)
 	return s, nil
@@ -256,8 +262,10 @@ func (c *JobClient) Play(ctx context.Context, host, resource string, codecs []st
 	req := PlayRequest{Codecs: codecs}
 	key := host + "/play/" + resource
 	if egress {
+		// The session may have been (re)started without a way out, so the
+		// exit always goes along; it is made once per held resource.
 		c.mu.Lock()
-		_, have := c.mine[key]
+		je, have := c.playExits[key]
 		c.mu.Unlock()
 		if !have {
 			if c.Offers == nil {
@@ -268,19 +276,22 @@ func (c *JobClient) Play(ctx context.Context, host, resource string, codecs []st
 				name = name[:20]
 			}
 			c.Offers.RemoveJobExit(name) // a stale one from before
-			je, err := c.Offers.AddJobExit(name)
-			if err != nil {
+			var err error
+			if je, err = c.Offers.AddJobExit(name); err != nil {
 				return nil, err
 			}
-			req.Exit = &je
 			time.Sleep(2 * time.Second)
 			c.mu.Lock()
 			if c.mine == nil {
 				c.mine = map[string]string{}
 			}
-			c.mine[key] = name
+			if c.playExits == nil {
+				c.playExits = map[string]JobExit{}
+			}
+			c.mine[key], c.playExits[key] = name, je
 			c.mu.Unlock()
 		}
+		req.Exit = &je
 	}
 	body, _ := json.Marshal(req)
 	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/jobs/play/"+resource, bytes.NewReader(body))
@@ -300,7 +311,11 @@ func (c *JobClient) Play(ctx context.Context, host, resource string, codecs []st
 		return nil, err
 	}
 	br := bufio.NewReader(conn)
+	// Starting a session takes a while (the container, the game's window),
+	// but not forever.
+	conn.SetReadDeadline(time.Now().Add(150 * time.Second))
 	resp, err := http.ReadResponse(br, hr)
+	conn.SetReadDeadline(time.Time{})
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -339,6 +354,7 @@ func (c *JobClient) closePlayExits() {
 		if h, held := nw.Policy.HoldOf(res); !held || h.Owner != owner {
 			c.Offers.RemoveJobExit(exit)
 			delete(c.mine, k)
+			delete(c.playExits, k)
 		}
 	}
 }

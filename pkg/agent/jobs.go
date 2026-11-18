@@ -347,8 +347,9 @@ type JobClient struct {
 	Src    *coord.HTTPSource
 	Offers *Offers // this device's own offers (job exits); nil: no egress possible
 
-	mu   sync.Mutex
-	mine map[string]string // "host/id" → job exit name
+	mu        sync.Mutex
+	mine      map[string]string  // "host/id" → job exit name
+	playExits map[string]JobExit // "host/play/resource" → its exit
 }
 
 func (c *JobClient) hostURL(host string) (string, error) {
