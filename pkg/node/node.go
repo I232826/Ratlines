@@ -249,7 +249,10 @@ func (n *Node) Sync(ctx context.Context) error {
 	}
 
 	fwmark := 0
-	if n.cfg.Exit != "" {
+	if n.cfg.Exit != "" && n.link != nil && !n.link.External() {
+		// Linux: mark WireGuard's packets so they bypass the exit route.
+		// (Android: the app excludes itself from its VPN instead; apps
+		// can't set marks.)
 		fwmark = mesh.ExitMark
 	}
 	err = n.wg.Apply(mesh.DeviceConfig{

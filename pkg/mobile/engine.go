@@ -27,6 +27,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,7 @@ import (
 	"ratlines/pkg/mesh"
 	"ratlines/pkg/node"
 	"ratlines/pkg/relay"
+	"ratlines/pkg/roles"
 	"ratlines/pkg/secretfile"
 )
 
@@ -55,6 +57,9 @@ type Config struct {
 	// Bluetooth: gossip over Bluetooth when IP is gone (decentralized
 	// mode). The app does the Bluetooth part (ops bt.next / bt.fail).
 	Bluetooth bool `json:"bluetooth,omitempty"`
+	// Exit is the exit share this phone sends its internet traffic
+	// through ("": none — only the mesh and shares go through the VPN).
+	Exit string `json:"exit,omitempty"`
 
 	stateFile string // tests: a static network state file
 }
@@ -100,6 +105,7 @@ type session struct {
 	fwd      *relay.Forwarder
 	api      http.Handler
 	guard    *agent.Guard
+	routes   []string // what the VPN was set up with
 	done     chan struct{}
 }
 
@@ -403,10 +409,16 @@ type Prepared struct {
 	Mode   string `json:"mode"`
 	MeshIP string `json:"mesh_ip"`
 	Prefix int    `json:"prefix"`
-	// Route is the mesh network to route into the VPN (only it: the
-	// rest of the phone's traffic, WireGuard's own included, stays out).
+	// Route is the mesh network to route into the VPN.
 	Route string `json:"route"`
-	MTU   int    `json:"mtu"`
+	// Routes are all the prefixes to route into the VPN: the mesh, the
+	// shares this phone uses, and 0.0.0.0/0 with an exit. Split tunnel:
+	// nothing else.
+	Routes []string `json:"routes"`
+	// Exit: the app must exclude itself from the VPN (its own WireGuard
+	// and coordinator traffic would otherwise loop into the tunnel).
+	Exit bool `json:"exit"`
+	MTU  int  `json:"mtu"`
 }
 
 const meshPrefix = 24
@@ -487,7 +499,22 @@ func (e *Engine) prepare() (Prepared, error) {
 		mode = "p2p"
 	}
 	e.logger.Info("prepared", "device", cfg.Name, "mode", mode, "mesh_ip", me.MeshIP)
-	return Prepared{Name: cfg.Name, Mode: mode, MeshIP: me.MeshIP, Prefix: meshPrefix, Route: route.String(), MTU: mesh.DefaultMTU}, nil
+	routes := []string{route.String()}
+	if st, err := src.Fetch(ctx); err == nil {
+		for _, p := range node.ShareRoutes(st, cfg.Name) {
+			routes = append(routes, p.String())
+		}
+		if cfg.Exit != "" {
+			for _, sh := range st.Policy.SharesFor(cfg.Name, me.Roles) {
+				if sh.Name == cfg.Exit && sh.Kind == roles.ShareExit {
+					routes = append(routes, "0.0.0.0/0")
+				}
+			}
+		}
+	}
+	s.routes = routes
+	return Prepared{Name: cfg.Name, Mode: mode, MeshIP: me.MeshIP, Prefix: meshPrefix, Route: route.String(), Routes: routes,
+		Exit: slices.Contains(routes, "0.0.0.0/0"), MTU: mesh.DefaultMTU}, nil
 }
 
 // start runs WireGuard on the TUN fd VpnService created.
@@ -515,7 +542,7 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 	s.dev = dev
 	s.node = node.New(node.Config{
 		DeviceName: s.cfg.Name, InterfaceName: "tun", ListenPort: port, MeshCIDR: s.cidr,
-		SyncInterval: 15 * time.Second, Filter: dev.Filter(),
+		SyncInterval: 15 * time.Second, Filter: dev.Filter(), Exit: s.cfg.Exit,
 	}, s.id, s.src, dev.Link("tun"), dev.Configurator(), e.logger)
 	if !s.cfg.NoRelay {
 		if tr := agent.RelayTransport(s.ctx, s.src, e.logger); tr != nil {
@@ -525,6 +552,7 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 	}
 	api := agent.NewAPI(s.node, s.src, s.rt)
 	api.AfterPanic = func() { e.afterPanic(api.Mode) }
+	api.Netshares = func() any { return agent.Netshares(s.node, s.cfg.Exit) }
 	// Autopanic: every trigger, fed by the app's events (unlocks, SIM, ...).
 	s.guard = agent.NewGuard(s.node, api, agent.AllTriggers, e.logger)
 	s.guard.Wipe = func() { e.afterPanic("") }
@@ -597,6 +625,9 @@ type State struct {
 	Running   bool   `json:"running"`
 	LastError string `json:"last_error,omitempty"`
 	Panicked  bool   `json:"panicked,omitempty"`
+	// RoutesChanged: the shares changed; the app must reconnect for the
+	// VPN to carry the new routes.
+	RoutesChanged bool `json:"routes_changed,omitempty"`
 	// Autopanic: countdowns, and the latest notice to show.
 	Autopanic any     `json:"autopanic,omitempty"`
 	Notice    *Notice `json:"notice,omitempty"`
@@ -611,6 +642,9 @@ func (e *Engine) state() State {
 		st.Prepared, st.Running = true, e.sess.started
 		if e.sess.guard != nil {
 			st.Autopanic = e.sess.guard.Status()
+		}
+		if e.sess.started && e.sess.node != nil {
+			st.RoutesChanged = !sameRoutes(e.sess.routes, e.currentRoutes(e.sess))
 		}
 	}
 	return st
@@ -693,4 +727,30 @@ func (r *ring) String() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return strings.Join(r.lines, "\n")
+}
+
+// currentRoutes is what the VPN should carry now (see prepare).
+func (e *Engine) currentRoutes(s *session) []string {
+	net := s.node.Network()
+	me, ok := net.Device(s.cfg.Name)
+	if !ok || len(s.routes) == 0 {
+		return s.routes
+	}
+	out := []string{s.routes[0]} // the mesh
+	for _, p := range node.ShareRoutes(net, s.cfg.Name) {
+		out = append(out, p.String())
+	}
+	for _, sh := range net.Policy.SharesFor(s.cfg.Name, me.Roles) {
+		if s.cfg.Exit != "" && sh.Name == s.cfg.Exit && sh.Kind == roles.ShareExit {
+			out = append(out, "0.0.0.0/0")
+		}
+	}
+	return out
+}
+
+func sameRoutes(a, b []string) bool {
+	x, y := slices.Clone(a), slices.Clone(b)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(x, y)
 }

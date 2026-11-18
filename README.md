@@ -396,6 +396,50 @@ first start too — **back it up**: without it no file can be decrypted.
 Listen on the mesh (or add `tls_cert`/`tls_key`) so passwords don't
 cross a network in the clear.
 
+## Netshare: sharing what isn't a Ratlines device
+
+A device can share things it reaches on its own network (a media
+server, a NAS, a printer, a whole subnet) or its internet connection, to
+the devices whose roles the share names. Admins define shares in the
+policy (web admin → Netshares, or `PUT /v1/admin/policy`):
+
+```json
+"netshares": [
+  {"name": "jellyfin", "via": "home-server", "kind": "port", "target": "192.168.1.20", "ports": ["8096/tcp"], "for": ["mobile", "desktop"]},
+  {"name": "printer",  "via": "home-server", "kind": "host", "target": "192.168.1.30", "for": ["*"]},
+  {"name": "lab",      "via": "home-server", "kind": "subnet", "target": "192.168.50.0/24", "for": ["owner"]},
+  {"name": "out",      "via": "home-server", "kind": "exit", "for": ["owner"]}
+]
+```
+
+- **Split tunnel.** A device using a share routes only that share into
+  the mesh; everything else stays on its own connection. Any number of
+  shares through any number of gateways work at once.
+- **Their own addresses.** Host and port shares are reached at their own
+  address in `10.45.0.0/16` (derived from the name unless `address` is
+  set), so two homes both using `192.168.1.x` never clash. Subnets keep
+  their CIDR (overlaps are refused).
+- **The gateway forwards exactly that.** It forwards the share to its
+  allowed users (DNAT, then masquerade so the NAS needs no routes) and
+  drops everything else from the mesh: no rest of the LAN, no other
+  ports, and no internet unless it's an exit.
+- **The device decides.** `-share=false` refuses to be a gateway at all.
+  An exit is only honoured with `-allow-exit`, so an admin can't make
+  someone's connection an exit. `-exit NAME` sends a device's internet
+  traffic through an exit (Linux: policy routing like wg-quick; the
+  agent's own connections bypass it). If the exit is down, that traffic
+  stops rather than leaking out the device's own line.
+- **Hand-out configs** for devices without Ratlines (a TV, the WireGuard
+  app): `POST /v1/admin/handouts {"name", "share"}`, or the web admin.
+  Each config reaches one share and nothing else, is shown once, and can
+  be revoked.
+- **Apps:** both apps show "Shared with you"; the Android app picks an
+  exit in Settings.
+
+`GET /netshares` on the agent API lists what a device uses and offers.
+`testnet/run-netshare.sh` covers all of this with real agents, a fake
+LAN and a fake internet.
+
 ## The Android app
 
 `android/` is Ratlines for Android 10+ (Kotlin, Compose, the Burrowfolk

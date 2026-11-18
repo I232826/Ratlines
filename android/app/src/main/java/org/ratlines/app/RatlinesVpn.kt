@@ -112,14 +112,32 @@ class RatlinesVpn : VpnService() {
                 val p = Core.op("prepare") as JSONObject
                 val ip = p.getString("mesh_ip")
                 val (net, prefix) = p.getString("route").split("/").let { it[0] to it[1].toInt() }
-                val pfd = Builder()
+                val b = Builder()
                     .setSession("Ratlines")
                     .addAddress(ip, p.getInt("prefix"))
                     .addRoute(net, prefix)
                     .setMtu(p.getInt("mtu"))
                     .setBlocking(false)
                     .setConfigureIntent(openApp())
-                    .establish() ?: throw Core.Error("Android didn't allow the VPN (permission withdrawn?)")
+                // Split tunnel: the mesh and the shares this phone uses, and
+                // only with an exit chosen, everything.
+                p.optJSONArray("routes")?.let { rs ->
+                    for (i in 0 until rs.length()) {
+                        val (rn, rp) = rs.getString(i).split("/").let { it[0] to it[1].toInt() }
+                        runCatching { b.addRoute(rn, rp) }
+                    }
+                }
+                // With an exit, this app's own traffic (WireGuard, the
+                // coordinator) must not loop into its own VPN.
+                if (p.optBoolean("exit")) {
+                    b.addDisallowedApplication(packageName)
+                    // IPv6 stays blocked: it would otherwise leak around the exit.
+                } else {
+                    // Split tunnel: without this, Android blocks all IPv6 for
+                    // every app, since the VPN configures none.
+                    b.allowFamily(android.system.OsConstants.AF_INET6)
+                }
+                val pfd = b.establish() ?: throw Core.Error("Android didn't allow the VPN (permission withdrawn?)")
                 // Go owns the fd from here and closes it on stop.
                 val fd = pfd.detachFd()
                 Core.op("start") { put("fd", fd) }
@@ -154,6 +172,11 @@ class RatlinesVpn : VpnService() {
                 val st = runCatching { Core.op("state") as JSONObject }.getOrNull()
                 if (st != null) {
                     Autopanic.handle(this@RatlinesVpn, st)
+                    if (st.optBoolean("routes_changed")) {
+                        // New shares (or an exit gone): the VPN needs new routes.
+                        reconnect()
+                        break
+                    }
                     if (st.optBoolean("panicked")) {
                         // The engine wiped the keys; the Keystore key goes too, and a
                         // fresh one seals whatever identity comes next.
@@ -172,6 +195,15 @@ class RatlinesVpn : VpnService() {
                 }
                 delay(10_000)
             }
+        }
+    }
+
+    /** Re-runs connect: Android only takes new routes with a new VPN interface. */
+    private fun reconnect() {
+        scope.launch {
+            runCatching { Core.op("stop") }
+            job = null
+            connect()
         }
     }
 

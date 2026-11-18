@@ -90,6 +90,10 @@ func (l *Link) Name() string { return l.name }
 // wireguard-go rather than the kernel module.
 func (l *Link) Userspace() bool { return l.userspace != nil || l.external != nil }
 
+// External reports a device someone else set up (Android's VpnService):
+// routing, marks and the like are the system's business there.
+func (l *Link) External() bool { return l.external != nil }
+
 // Close stops an in-process wireguard-go device, if one is running.
 // Kernel interfaces are left in place.
 func (l *Link) Close() {

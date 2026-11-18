@@ -459,7 +459,14 @@ class OverviewPage(Page):
         self.box.append(self.body)
 
     def refresh(self):
-        run(lambda: agent("GET", "/status"), self.show, self.fail)
+        def both():
+            st = agent("GET", "/status")
+            try:
+                self.netshares = agent("GET", "/netshares")
+            except ApiError:
+                self.netshares = None
+            return st
+        run(both, self.show, self.fail)
 
     def fail(self, msg, _status):
         clear(self.body)
@@ -516,6 +523,26 @@ class OverviewPage(Page):
             lst.append(row)
         if peers:
             self.body.append(lst)
+
+        ns = getattr(self, "netshares", None) or {}
+        using = ns.get("using") or []
+        if using or ns.get("exit") or ns.get("gateway_for"):
+            self.body.append(label("Shared with you", ("section",)))
+            self.body.append(label("Only these go through Ratlines; everything else uses your own connection"
+                                   + (f" — except your internet, which goes out through the exit “{ns['exit']}”." if ns.get("exit") else "."),
+                                   ("dim",), wrap=True))
+            if using:
+                sl = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+                sl.add_css_class("boxed-list")
+                for sh in using:
+                    kind = {"port": "ports " + ", ".join(sh.get("ports") or []), "host": "whole host", "subnet": "whole network"}.get(sh.get("kind"), sh.get("kind"))
+                    row = Adw.ActionRow(title=GLib.markup_escape_text(sh.get("name", "")),
+                                        subtitle=GLib.markup_escape_text(f"{sh.get('reach')} · via {sh.get('via')}"))
+                    row.add_suffix(label(kind, ("chip",)))
+                    sl.append(row)
+                self.body.append(sl)
+            if ns.get("gateway_for"):
+                self.body.append(label("This device shares: " + ", ".join(f"{g['name']} ({g['kind']})" for g in ns["gateway_for"]), ("dim",), wrap=True))
 
         bt = st.get("bluetooth")
         if bt:

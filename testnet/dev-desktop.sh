@@ -61,6 +61,10 @@ cat > "$DEV/network.json" <<JSON
   {"name": "desktop", "rules": [{"to": ["server","desktop","mobile"]}], "capabilities": ["chat_post"], "channels": ["*"], "heartbeat_grace": "72h0m0s"},
   {"name": "mobile",  "rules": [{"to": ["server","desktop","mobile","owner"]}], "capabilities": ["chat_post"], "channels": ["*"], "heartbeat_grace": "168h0m0s"},
   {"name": "guest",   "rules": [{"to": ["server"]}], "heartbeat_grace": "24h0m0s", "timeout_action": "hard_revoke"}
+ ],
+ "netshares": [
+  {"name": "cloud-web", "via": "srv", "kind": "port", "target": "172.31.90.20", "ports": ["8444/tcp"], "for": ["mobile", "owner"]},
+  {"name": "out",       "via": "srv", "kind": "exit", "for": ["mobile", "owner"]}
  ]},
  "devices": [
 $(for n in $NODES; do echo "  {\"name\": \"$n\", \"public_key\": \"${KEY[$n]}\", \"mesh_ip\": \"10.44.0.${IP[$n]}\", \"roles\": [\"${ROLE[$n]}\"]},"; done | sed '$ s/,$//')
@@ -90,7 +94,7 @@ start() { # start <node> [extra docker args...] -- [extra agent args...]
 
 echo "=== nodes"
 start laptop -v "$DEV/run:/run/ratlines" -- -control-socket /run/ratlines/agent.sock -control-owner "$(id -u)"
-start srv
+start srv --sysctl net.ipv4.ip_forward=1 -- -allow-exit
 start phone
 start store1 -- -storage-dir /state/blobs -storage-listen 10.44.0.11:7070
 start store2 -- -storage-dir /state/blobs -storage-listen 10.44.0.12:7070
@@ -100,7 +104,7 @@ cat > "$DEV/cloudhost/cloud.json" <<JSON
  "nodes": ["http://10.44.0.11:7070", "http://10.44.0.12:7070"], "replicas": 2,
  "master_key_file": "/state/cloud.key", "repair_interval": "10s"}
 JSON
-docker run -d --name "$P-cloudhost" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -p 127.0.0.1:8444:8444 \
+docker run -d --name "$P-cloudhost" --network "$NET" --ip 172.31.90.20 --cap-add NET_ADMIN --device /dev/net/tun -p 127.0.0.1:8444:8444 \
   -v "$DEV/cloudhost:/state" -e RATLINES_CLOUD_NODE_TOKEN="$TOKEN" "$IMAGE" sh -c \
   "ratlines-agent -name cloudhost -state-dir /state -coordinator http://$P-coord:8080 -port 51820 -advertise $P-cloudhost:51820 -sync-interval 3s & \
    exec ratlines-cloud -config /state/cloud.json" >/dev/null || exit 1

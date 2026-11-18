@@ -102,6 +102,8 @@ type Server struct {
 	Bluetooth func() *Bluetooth
 	// Autopanic reports and cancels this device's autopanic (nil: none).
 	Autopanic AutopanicControl
+	// Netshares reports the shares this device uses and offers (nil: none).
+	Netshares func() any
 }
 
 // AutopanicControl is the agent's autopanic guard, as the API sees it.
@@ -142,6 +144,13 @@ func (s *Server) Handler() http.Handler {
 			HasAdmin  bool       `json:"has_admin"`
 			Bluetooth *Bluetooth `json:"bluetooth,omitempty"`
 		}{st, s.Mode, s.Chat != nil, s.Admin != nil, bt})
+	})
+	mux.HandleFunc("GET /netshares", func(w http.ResponseWriter, r *http.Request) {
+		if s.Netshares == nil {
+			writeJSON(w, http.StatusOK, struct{}{})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Netshares())
 	})
 	mux.HandleFunc("GET /autopanic", func(w http.ResponseWriter, r *http.Request) {
 		if s.Autopanic == nil {

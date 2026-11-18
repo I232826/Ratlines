@@ -283,6 +283,7 @@ func main() {
 		}
 		os.Exit(0)
 	}
+	api.Netshares = func() any { return agent.Netshares(n, *useExit) }
 	guard := agent.NewGuard(n, api, agent.LinuxTriggers, logger)
 	guard.SSID = currentSSID
 	if rt != nil {

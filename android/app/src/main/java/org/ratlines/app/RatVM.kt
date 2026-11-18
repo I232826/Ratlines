@@ -243,6 +243,31 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         loadMessages()
     }
 
+    // --- netshares
+
+    private val _netshares = MutableStateFlow<JSONObject?>(null)
+    /** Shares this phone uses, exits it could choose, the one chosen. */
+    val netshares: StateFlow<JSONObject?> = _netshares.asStateFlow()
+
+    fun loadNetshares() = act(busy = false) {
+        val (code, body) = runCatching { io { Core.api("GET", "/netshares") } }.getOrElse { 0 to null }
+        _netshares.value = if (code == 200) body as? JSONObject else null
+    }
+
+    /** Picks an exit ("" for none); takes effect by reconnecting. */
+    fun setExit(name: String) = act {
+        val cfg = io { Core.op("config.get") as? JSONObject } ?: JSONObject()
+        if (name.isEmpty()) cfg.remove("exit") else cfg.put("exit", name)
+        io { Core.op("config.set") { put("config", cfg) } }
+        if (vpn.value is RatlinesVpn.State.On) {
+            disconnect()
+            kotlinx.coroutines.delay(1500)
+            connect()
+        }
+        notify(if (name.isEmpty()) "Your internet goes out your own connection" else "Internet through $name")
+        loadNetshares()
+    }
+
     // --- autopanic
 
     private val _autopanic = MutableStateFlow<JSONObject?>(null)

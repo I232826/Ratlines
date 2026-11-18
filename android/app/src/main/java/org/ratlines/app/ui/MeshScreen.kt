@@ -74,6 +74,7 @@ fun MeshScreen(vm: RatVM, onConnect: () -> Unit) {
                 }
             }
         }
+        if (vpn is RatlinesVpn.State.On) item { SharesCard(vm) }
         val peers = st?.peers.orEmpty().sortedWith(compareBy({ !it.online }, { it.name }))
         if (vpn is RatlinesVpn.State.On) {
             item { Text("Peers · ${peers.count { it.online }} of ${peers.size} connected", style = MaterialTheme.typography.titleMedium) }
