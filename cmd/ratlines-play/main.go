@@ -1,0 +1,444 @@
+// Command ratlines-play runs one play session inside its container
+// (COMPUTE.md): headless gamescope on the host's GPU with the game (Steam's
+// gamepad UI by default), its picture taken from PipeWire and encoded on
+// the GPU (AV1, or H.264 for players without AV1), served to one player at
+// a time over a Unix socket the agent relays. Mouse and keyboard come back
+// over the same socket and go into gamescope's X server (XTest), never
+// further than this container.
+//
+// Socket protocol (the agent speaks it for the player):
+//
+//	player → session: one JSON line {"codecs":["av1","h264"]}, then JSON
+//	                  input lines: {"t":"move","x":…,"y":…} (video pixels),
+//	                  {"t":"rel","dx":…,"dy":…}, {"t":"btn","b":1,"down":true},
+//	                  {"t":"wheel","dy":±1}, {"t":"key","k":"Return","down":true},
+//	                  {"t":"text","s":"…"}
+//	session → player: one JSON line {"codec","width","height","fps"}, then
+//	                  frames: 4-byte big-endian length, 1 flag byte (1 =
+//	                  keyframe), the frame (an AV1 temporal unit, or an H.264
+//	                  access unit in Annex B).
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+var (
+	width   = flag.Int("width", 1920, "picture width")
+	height  = flag.Int("height", 1080, "picture height")
+	fps     = flag.Int("fps", 60, "frames per second")
+	bitrate = flag.Int("bitrate", 20000, "kbit/s")
+	sock    = flag.String("socket", "/session/play.sock", "where the agent connects")
+)
+
+func main() {
+	flag.Parse()
+	app := flag.Args()
+	if len(app) == 0 {
+		app = []string{"steam", "-gamepadui"}
+	}
+	rt := "/tmp/xdg"
+	os.MkdirAll(rt, 0o700)
+	os.Setenv("XDG_RUNTIME_DIR", rt)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	// A session bus for PipeWire and the game. (Not dbus-run-session: as
+	// the container's first process it would swallow the stop signal.)
+	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+		out, err := exec.Command("dbus-daemon", "--session", "--fork", "--print-address=1").Output()
+		if err != nil {
+			log.Fatalf("dbus-daemon: %v", err)
+		}
+		os.Setenv("DBUS_SESSION_BUS_ADDRESS", strings.TrimSpace(string(out)))
+	}
+	go func() {
+		<-ctx.Done()
+		log.Print("stopping")
+		os.Exit(0)
+	}()
+	for _, c := range [][]string{{"pipewire"}, {"wireplumber"}} {
+		cmd := exec.CommandContext(ctx, c[0], c[1:]...)
+		if err := cmd.Start(); err != nil {
+			log.Fatalf("%s: %v", c[0], err)
+		}
+		time.Sleep(time.Second)
+	}
+	node, err := startGamescope(ctx, app)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("session up: %dx%d@%d, PipeWire node %d, running %s", *width, *height, *fps, node, strings.Join(app, " "))
+
+	os.Remove(*sock)
+	ln, err := net.Listen("unix", *sock)
+	if err != nil {
+		log.Fatal(err)
+	}
+	os.Chmod(*sock, 0o660)
+	go func() { <-ctx.Done(); ln.Close() }()
+	// One player at a time: a new connection takes over, after the old
+	// one's encoder has let go of the picture.
+	var prevCancel context.CancelFunc
+	prevDone := make(chan struct{})
+	close(prevDone)
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		if prevCancel != nil {
+			prevCancel()
+		}
+		<-prevDone
+		pctx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		prevCancel, prevDone = cancel, done
+		go func() {
+			defer close(done)
+			go func() { <-pctx.Done(); c.Close() }()
+			serve(pctx, c, node)
+		}()
+	}
+}
+
+var nodeRE = regexp.MustCompile(`stream available on node ID: (\d+)`)
+
+// startGamescope runs the game in headless gamescope and returns the
+// PipeWire node of its picture.
+func startGamescope(ctx context.Context, app []string) (int, error) {
+	args := []string{"--backend", "headless", "-W", strconv.Itoa(*width), "-H", strconv.Itoa(*height), "-r", strconv.Itoa(*fps), "--"}
+	cmd := exec.CommandContext(ctx, "gamescope", append(args, app...)...)
+	out, err := cmd.StderrPipe()
+	if err != nil {
+		return 0, err
+	}
+	cmd.Stdout = os.Stdout
+	if err := cmd.Start(); err != nil {
+		return 0, fmt.Errorf("gamescope: %w", err)
+	}
+	found := make(chan int, 1)
+	go func() {
+		s := bufio.NewScanner(out)
+		for s.Scan() {
+			line := s.Text()
+			fmt.Fprintln(os.Stderr, line)
+			if m := nodeRE.FindStringSubmatch(line); m != nil {
+				n, _ := strconv.Atoi(m[1])
+				select {
+				case found <- n:
+				default:
+				}
+			}
+		}
+	}()
+	go func() {
+		cmd.Wait()
+		log.Print("the game's compositor ended; session over")
+		os.Exit(0)
+	}()
+	select {
+	case n := <-found:
+		return n, nil
+	case <-time.After(30 * time.Second):
+		return 0, errors.New("gamescope published no picture")
+	}
+}
+
+func hasElement(name string) bool {
+	return exec.Command("gst-inspect-1.0", "--exists", name).Run() == nil
+}
+
+// pipeline is the encoder for codec, writing to stdout.
+func pipeline(codec string, node int) []string {
+	src := fmt.Sprintf("pipewiresrc path=%d do-timestamp=true keepalive-time=100 ! videorate max-rate=%d drop-only=true ! videoconvert ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12", node, *fps)
+	gop := *fps * 2
+	var enc string
+	switch codec {
+	case "av1":
+		enc = fmt.Sprintf("vaav1enc rate-control=cbr bitrate=%d key-int-max=%d ! av1parse ! video/x-av1,stream-format=obu-stream,alignment=tu", *bitrate, gop)
+	default:
+		enc = fmt.Sprintf("vah264enc rate-control=cbr bitrate=%d key-int-max=%d b-frames=0 aud=true ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au", *bitrate, gop)
+	}
+	return append([]string{"-q"}, strings.Fields(src+" ! "+enc+" ! fdsink fd=1")...)
+}
+
+func serve(ctx context.Context, c net.Conn, node int) {
+	defer c.Close()
+	r := bufio.NewReader(c)
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	var hello struct {
+		Codecs []string `json:"codecs"`
+	}
+	json.Unmarshal(line, &hello)
+	codec := ""
+	for _, want := range hello.Codecs {
+		if want == "av1" && hasElement("vaav1enc") || want == "h264" && hasElement("vah264enc") {
+			codec = want
+			break
+		}
+	}
+	if codec == "" {
+		fmt.Fprintf(c, `{"error":"no common codec (this GPU encodes: av1=%v h264=%v)"}`+"\n", hasElement("vaav1enc"), hasElement("vah264enc"))
+		return
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	enc := exec.CommandContext(sctx, "gst-launch-1.0", pipeline(codec, node)...)
+	enc.Stderr = os.Stderr
+	out, err := enc.StdoutPipe()
+	if err != nil {
+		return
+	}
+	if err := enc.Start(); err != nil {
+		log.Printf("encoder: %v", err)
+		return
+	}
+	defer enc.Wait()
+	hdr, _ := json.Marshal(map[string]any{"codec": codec, "width": *width, "height": *height, "fps": *fps})
+	var wmu sync.Mutex
+	wmu.Lock()
+	_, err = c.Write(append(hdr, '\n'))
+	wmu.Unlock()
+	if err != nil {
+		return
+	}
+	log.Printf("player connected (%s)", codec)
+	go input(sctx, r)
+	split := splitAV1
+	if codec == "h264" {
+		split = splitH264
+	}
+	err = split(bufio.NewReaderSize(out, 1<<20), func(frame []byte, key bool) error {
+		var h [5]byte
+		binary.BigEndian.PutUint32(h[:4], uint32(len(frame)))
+		if key {
+			h[4] = 1
+		}
+		c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		if _, err := c.Write(h[:]); err != nil {
+			return err
+		}
+		_, err := c.Write(frame)
+		return err
+	})
+	log.Printf("player gone: %v", err)
+}
+
+// --- framing
+
+func leb128(r *bufio.Reader) (uint64, []byte, error) {
+	var v uint64
+	var raw []byte
+	for i := 0; i < 8; i++ {
+		b, err := r.ReadByte()
+		if err != nil {
+			return 0, nil, err
+		}
+		raw = append(raw, b)
+		v |= uint64(b&0x7f) << (7 * i)
+		if b&0x80 == 0 {
+			return v, raw, nil
+		}
+	}
+	return 0, nil, errors.New("leb128 too long")
+}
+
+// splitAV1 cuts an OBU stream into temporal units (each begins with a
+// temporal delimiter); a unit with a sequence header is a keyframe.
+func splitAV1(r *bufio.Reader, emit func([]byte, bool) error) error {
+	var tu []byte
+	key := false
+	for {
+		h, err := r.ReadByte()
+		if err != nil {
+			return err
+		}
+		obu := []byte{h}
+		typ := (h >> 3) & 0xf
+		if h&0x04 != 0 { // extension header
+			e, err := r.ReadByte()
+			if err != nil {
+				return err
+			}
+			obu = append(obu, e)
+		}
+		if h&0x02 == 0 {
+			return errors.New("av1: OBU without a size field")
+		}
+		size, raw, err := leb128(r)
+		if err != nil {
+			return err
+		}
+		if size > 64<<20 {
+			return errors.New("av1: OBU too large")
+		}
+		obu = append(obu, raw...)
+		body := make([]byte, size)
+		if _, err := io.ReadFull(r, body); err != nil {
+			return err
+		}
+		obu = append(obu, body...)
+		if typ == 2 && len(tu) > 0 { // temporal delimiter: the previous unit is complete
+			if err := emit(tu, key); err != nil {
+				return err
+			}
+			tu, key = nil, false
+		}
+		if typ == 1 {
+			key = true
+		}
+		tu = append(tu, obu...)
+	}
+}
+
+// splitH264 cuts an Annex B stream into access units at access unit
+// delimiters; one with an IDR slice is a keyframe.
+func splitH264(r *bufio.Reader, emit func([]byte, bool) error) error {
+	var buf []byte
+	key := false
+	for {
+		b, err := r.ReadByte()
+		if err != nil {
+			return err
+		}
+		buf = append(buf, b)
+		n := len(buf)
+		// b is a NAL header if 00 00 01 came just before it.
+		if n < 4 || buf[n-4] != 0 || buf[n-3] != 0 || buf[n-2] != 1 {
+			continue
+		}
+		sc := n - 4
+		if sc > 0 && buf[sc-1] == 0 { // four-byte start code
+			sc--
+		}
+		switch b & 0x1f {
+		case 9: // an access unit delimiter: the previous unit is complete
+			if sc > 0 {
+				if err := emit(append([]byte(nil), buf[:sc]...), key); err != nil {
+					return err
+				}
+				buf, key = append([]byte(nil), buf[sc:]...), false
+			}
+		case 5:
+			key = true
+		}
+	}
+}
+
+// --- input: into gamescope's X server, nowhere else
+
+func xDisplay() string {
+	ms, _ := filepath.Glob("/tmp/.X11-unix/X*")
+	if len(ms) == 0 {
+		return ":0"
+	}
+	return ":" + strings.TrimPrefix(filepath.Base(ms[0]), "X")
+}
+
+var keyRE = regexp.MustCompile(`^[A-Za-z0-9_+]{1,32}$`)
+
+func input(ctx context.Context, r *bufio.Reader) {
+	type ev struct {
+		T    string  `json:"t"`
+		X    float64 `json:"x"`
+		Y    float64 `json:"y"`
+		DX   float64 `json:"dx"`
+		DY   float64 `json:"dy"`
+		B    int     `json:"b"`
+		Down bool    `json:"down"`
+		K    string  `json:"k"`
+		S    string  `json:"s"`
+	}
+	display := xDisplay()
+	run := func(args ...string) {
+		cmd := exec.CommandContext(ctx, "xdotool", args...)
+		cmd.Env = append(os.Environ(), "DISPLAY="+display)
+		cmd.Run()
+	}
+	// Pointer motion is coalesced: the latest position, at most every 8 ms.
+	var mu sync.Mutex
+	var moveTo *[2]float64
+	var rel [2]float64
+	go func() {
+		t := time.NewTicker(8 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			mu.Lock()
+			m, d := moveTo, rel
+			moveTo, rel = nil, [2]float64{}
+			mu.Unlock()
+			if m != nil {
+				run("mousemove", "--sync", strconv.Itoa(int(m[0])), strconv.Itoa(int(m[1])))
+			}
+			if d != [2]float64{} {
+				run("mousemove_relative", "--", strconv.Itoa(int(d[0])), strconv.Itoa(int(d[1])))
+			}
+		}
+	}()
+	for {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var e ev
+		if json.Unmarshal(line, &e) != nil {
+			continue
+		}
+		switch e.T {
+		case "move":
+			mu.Lock()
+			moveTo = &[2]float64{e.X, e.Y}
+			mu.Unlock()
+		case "rel":
+			mu.Lock()
+			rel[0] += e.DX
+			rel[1] += e.DY
+			mu.Unlock()
+		case "btn":
+			if e.B >= 1 && e.B <= 9 {
+				run(map[bool]string{true: "mousedown", false: "mouseup"}[e.Down], strconv.Itoa(e.B))
+			}
+		case "wheel":
+			b := "5"
+			if e.DY < 0 {
+				b = "4"
+			}
+			run("click", b)
+		case "key":
+			if keyRE.MatchString(e.K) {
+				run(map[bool]string{true: "keydown", false: "keyup"}[e.Down], e.K)
+			}
+		case "text":
+			if len(e.S) <= 256 {
+				run("type", "--", e.S)
+			}
+		}
+	}
+}

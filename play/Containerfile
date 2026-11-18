@@ -1,0 +1,20 @@
+# The play-session image (COMPUTE.md): headless gamescope on the host's
+# GPU, Steam, PipeWire and the hardware encoders, driven by ratlines-play.
+#
+# RPM Fusion supplies what Fedora can't ship: Mesa's H.264/H.265 VA
+# encoders (the fallback for players without AV1) and Steam.
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf install -y \
+      https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-44.noarch.rpm \
+      https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-44.noarch.rpm \
+ && dnf swap -y mesa-va-drivers mesa-va-drivers-freeworld \
+ && dnf install -y --setopt=install_weak_deps=False \
+      gamescope mesa-vulkan-drivers mesa-dri-drivers vulkan-tools libva-utils \
+      pipewire wireplumber pipewire-gstreamer dbus-daemon \
+      gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free \
+      xdotool procps-ng steam \
+ && dnf clean all
+COPY ratlines-play /usr/local/bin/ratlines-play
+# Steam and everything it keeps live in the guest's /data.
+ENV HOME=/data
+ENTRYPOINT ["/usr/local/bin/ratlines-play"]
