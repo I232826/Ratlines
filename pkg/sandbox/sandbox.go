@@ -134,6 +134,9 @@ func RunArgs(s Spec, gpu []string) []string {
 		"--memory=" + strconv.Itoa(mem) + "m", "--memory-swap=" + strconv.Itoa(mem) + "m",
 		"--pids-limit=" + strconv.Itoa(pids),
 		"--label=ratlines.sandbox=" + s.ID,
+		// Output in a file Podman can read back for the guest (the
+		// journald default isn't readable by a system account).
+		"--log-driver=k8s-file", "--log-opt=max-size=10mb",
 		"--pull=missing",
 	}
 	for k, v := range s.Labels {
@@ -331,4 +334,30 @@ func (r Runner) NetNS(ctx context.Context) (path string, release func(), err err
 		stop()
 		return "", nil, errors.New("sandbox: network namespace: no answer")
 	}
+}
+
+// DataDir makes (if needed) the directory for one guest's /data, owned by
+// the sandbox account, under its home (guests/), and returns it.
+func (r Runner) DataDir(guest string) (string, error) {
+	if r.User == "" {
+		d := filepath.Join(os.TempDir(), "ratlines-guests", guest)
+		return d, os.MkdirAll(d, 0o700)
+	}
+	u, err := user.Lookup(r.User)
+	if err != nil {
+		return "", err
+	}
+	uid, _ := strconv.Atoi(u.Uid)
+	gid, _ := strconv.Atoi(u.Gid)
+	root := filepath.Join(u.HomeDir, "guests")
+	d := filepath.Join(root, guest)
+	for _, p := range []string{root, d} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			return "", err
+		}
+		if err := os.Chown(p, uid, gid); err != nil {
+			return "", err
+		}
+	}
+	return d, nil
 }

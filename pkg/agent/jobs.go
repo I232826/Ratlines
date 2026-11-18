@@ -12,8 +12,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -37,6 +35,7 @@ type Runner interface {
 	Logs(ctx context.Context, id string, tail int) (string, error)
 	Running(ctx context.Context) ([]string, error)
 	NetNS(ctx context.Context) (string, func(), error)
+	DataDir(guest string) (string, error)
 }
 
 // JobRequest is what a guest's device sends a host.
@@ -74,9 +73,6 @@ type JobHost struct {
 	Offers  *Offers
 	Runner  Runner
 	Anchors cert.TrustAnchors
-	// DataRoot holds each guest owner's /data (default
-	// /var/lib/ratlines/guests).
-	DataRoot string
 	Logger   *slog.Logger
 
 	replays coord.ReplayCache
@@ -87,9 +83,6 @@ type JobHost struct {
 
 // Serve takes jobs on the mesh address until ctx ends.
 func (h *JobHost) Serve(ctx context.Context) {
-	if h.DataRoot == "" {
-		h.DataRoot = "/var/lib/ratlines/guests"
-	}
 	h.jobs, h.nets = map[string]*Job{}, map[string]func(){}
 	var ip string
 	for ctx.Err() == nil {
@@ -281,8 +274,8 @@ func (h *JobHost) start(ctx context.Context, m roles.Member, owner, dev string, 
 	rand.Read(b)
 	id := "j" + hex.EncodeToString(b)
 	sum := sha256.Sum256([]byte(owner))
-	data := filepath.Join(h.DataRoot, hex.EncodeToString(sum[:8]))
-	if err := os.MkdirAll(data, 0o700); err != nil {
+	data, err := h.Runner.DataDir(hex.EncodeToString(sum[:8]))
+	if err != nil {
 		return Job{}, http.StatusInternalServerError, err
 	}
 	spec := sandbox.Spec{ID: id, Image: req.Image, Cmd: req.Cmd, Env: req.Env, CPUs: req.CPUs, MemoryMB: req.MemoryMB,
