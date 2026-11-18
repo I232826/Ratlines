@@ -276,8 +276,10 @@ func (n *Node) Sync(ctx context.Context) error {
 			n.logger.Warn("netshare gateway failed", "err", err)
 		}
 	}
-	if err := n.link.SetRoutes(ShareRoutes(state, n.cfg.DeviceName)); err != nil {
-		n.logger.Warn("netshare routes failed", "err", err)
+	if n.link != nil {
+		if err := n.link.SetRoutes(ShareRoutes(state, n.cfg.DeviceName)); err != nil {
+			n.logger.Warn("netshare routes failed", "err", err)
+		}
 	}
 
 	n.logger.Info("synced", "peers", len(peers), "allowed_sources", len(allowed))
