@@ -205,6 +205,14 @@ func (h *HTTPSource) PeerRequest(ctx context.Context, method, url string, body [
 	return h.client.Do(req)
 }
 
+// SignPeer signs req (with body) as this device, for another device's API.
+func (h *HTTPSource) SignPeer(req *http.Request, body []byte) error {
+	if h.deviceCert == nil || h.signer == nil {
+		return errors.New("coord: this device has no certificate to sign with")
+	}
+	return SignRequest(req, body, *h.deviceCert, h.signer)
+}
+
 // DeviceCert is this device's certificate, if it signs its requests.
 func (h *HTTPSource) DeviceCert() *cert.Certificate { return h.deviceCert }
 

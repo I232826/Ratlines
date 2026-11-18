@@ -46,6 +46,9 @@ type Spec struct {
 	// DNS is the sandbox's only nameserver (the guest's own; never the
 	// host's).
 	DNS string
+	// SessionDir is a host directory shared at /session (a play session's
+	// socket).
+	SessionDir string
 }
 
 // Defaults for limits.
@@ -83,6 +86,9 @@ func (s Spec) Validate() error {
 	}
 	if s.NetNS != "" && (!strings.HasPrefix(s.NetNS, "/proc/") || strings.ContainsAny(s.NetNS, ": ")) {
 		return fmt.Errorf("sandbox: netns %q", s.NetNS)
+	}
+	if s.SessionDir != "" && (!filepath.IsAbs(s.SessionDir) || strings.Contains(s.SessionDir, ":")) {
+		return fmt.Errorf("sandbox: session dir %q", s.SessionDir)
 	}
 	if s.DataDir != "" && (!filepath.IsAbs(s.DataDir) || strings.Contains(s.DataDir, ":")) {
 		return fmt.Errorf("sandbox: data dir %q", s.DataDir)
@@ -153,6 +159,9 @@ func RunArgs(s Spec, gpu []string) []string {
 		// U: owned by the container's root; Z: SELinux label for this
 		// container only (ignored without SELinux).
 		a = append(a, "--volume="+s.DataDir+":/data:U,Z", "--workdir=/data")
+	}
+	if s.SessionDir != "" {
+		a = append(a, "--volume="+s.SessionDir+":/session:U,Z")
 	}
 	switch {
 	case s.DNS != "":

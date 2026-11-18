@@ -3,6 +3,7 @@ package roles
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -37,6 +38,20 @@ type Resource struct {
 	// machine offers itself (its owner switched "offer" on), and never
 	// while someone is at it.
 	Volunteer bool `json:"volunteer,omitempty"`
+	// Play makes it a cloud-gaming machine: whoever holds it gets a play
+	// session (COMPUTE.md) in a container on it.
+	Play *PlaySpec `json:"play,omitempty"`
+}
+
+// PlaySpec is how a resource's play sessions run.
+type PlaySpec struct {
+	// Image has ratlines-play as its entrypoint (play/Containerfile).
+	Image   string   `json:"image"`
+	Width   int      `json:"width,omitempty"`   // default 1920
+	Height  int      `json:"height,omitempty"`  // default 1080
+	FPS     int      `json:"fps,omitempty"`     // default 60
+	Bitrate int      `json:"bitrate,omitempty"` // kbit/s, default 20000
+	Command []string `json:"command,omitempty"` // default: Steam's gamepad UI
 }
 
 // Class is a priority class of a resource.
@@ -184,8 +199,8 @@ func (p Policy) validateResources() error {
 			return fmt.Errorf("roles: duplicate resource %q", r.Name)
 		}
 		names[r.Name] = true
-		if len(r.Shares) == 0 {
-			return fmt.Errorf("roles: resource %q: no shares reach it", r.Name)
+		if len(r.Shares) == 0 && r.Play == nil {
+			return fmt.Errorf("roles: resource %q: no shares reach it (and it's no play machine)", r.Name)
 		}
 		for _, sn := range r.Shares {
 			s, ok := p.Share(sn)
@@ -218,6 +233,9 @@ func (p Policy) validateResources() error {
 				}
 				return fmt.Errorf("roles: resource %q class %q: unknown role or owner %q", r.Name, c.Name, f)
 			}
+		}
+		if r.Play != nil && (r.Play.Image == "" || strings.HasPrefix(r.Play.Image, "-") || r.Play.Width < 0 || r.Play.Height < 0 || r.Play.FPS < 0 || r.Play.FPS > 240 || r.Play.Bitrate < 0) {
+			return fmt.Errorf("roles: resource %q: play needs an image and sane picture settings", r.Name)
 		}
 		if r.Presence != "" && r.Presence != "blocks" && r.Presence != "ignore" {
 			return fmt.Errorf("roles: resource %q: presence must be blocks or ignore", r.Name)

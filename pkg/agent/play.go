@@ -1,0 +1,344 @@
+package agent
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"ratlines/pkg/roles"
+	"ratlines/pkg/sandbox"
+)
+
+// Play sessions (COMPUTE.md): a resource with a play spec runs its
+// holder's session in a container on the host; the holder's player gets
+// the picture and sends input through the host's job service, which only
+// lets the current holder in.
+
+// PlayRequest opens (or rejoins) a play session.
+type PlayRequest struct {
+	Codecs []string `json:"codecs"`
+	// Exit is the session's way out (Steam needs internet), through the
+	// player's own device; ignored when the session already runs.
+	Exit *JobExit `json:"exit,omitempty"`
+}
+
+type playSession struct {
+	owner   string
+	id      string
+	dir     string // the shared /session directory
+	release func()
+}
+
+// playSessions are a host's running sessions, by resource.
+type playSessions struct {
+	mu sync.Mutex
+	m  map[string]*playSession
+}
+
+func safeID(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {
+			return r
+		}
+		if r >= 'A' && r <= 'Z' {
+			return r + 32
+		}
+		return '-'
+	}, s)
+	if len(s) > 30 {
+		s = s[:30]
+	}
+	return s
+}
+
+// play handles POST /v1/play/{resource}: start or rejoin the caller's
+// session, then turn the connection into the session's stream.
+func (h *JobHost) play(w http.ResponseWriter, r *http.Request, m roles.Member, owner, dev, resource string) {
+	nw := h.N.Network()
+	res, ok := nw.Policy.Resource(resource)
+	if !ok || res.Play == nil || res.Device != h.N.Status().Name {
+		http.Error(w, "no play resource here by that name", http.StatusNotFound)
+		return
+	}
+	if hold, held := nw.Policy.HoldOf(resource); !held || hold.Owner != owner {
+		http.Error(w, "you don't hold it right now (book it first)", http.StatusForbidden)
+		return
+	}
+	var req PlayRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	s, err := h.ensureSession(r.Context(), res, owner, dev, req.Exit)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	sock := filepath.Join(s.dir, "play.sock")
+	var sc net.Conn
+	for i := 0; i < 90; i++ { // the game's compositor takes a moment
+		if sc, err = (&net.Dialer{}).DialContext(r.Context(), "unix", sock); err == nil {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if sc == nil {
+		http.Error(w, "the session didn't come up: "+fmt.Sprint(err), http.StatusGatewayTimeout)
+		return
+	}
+	defer sc.Close()
+	hello, _ := json.Marshal(map[string]any{"codecs": req.Codecs})
+	if _, err := sc.Write(append(hello, '\n')); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "no streaming here", http.StatusInternalServerError)
+		return
+	}
+	c, buf, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ratlines-play\r\n\r\n")
+	h.Logger.Info("player connected", "resource", resource, "for", dev)
+	pipeBoth(c, buf.Reader, sc)
+}
+
+// pipeBoth copies both ways until either side ends.
+func pipeBoth(a net.Conn, ar io.Reader, b net.Conn) {
+	done := make(chan struct{}, 2)
+	go func() { io.Copy(b, ar); done <- struct{}{} }()
+	go func() { io.Copy(a, b); done <- struct{}{} }()
+	<-done
+}
+
+// ensureSession runs owner's session on res, replacing another owner's.
+func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, dev string, exit *JobExit) (*playSession, error) {
+	h.plays.mu.Lock()
+	defer h.plays.mu.Unlock()
+	if h.plays.m == nil {
+		h.plays.m = map[string]*playSession{}
+	}
+	if s := h.plays.m[res.Name]; s != nil {
+		if s.owner == owner && h.sessionAlive(ctx, s) {
+			return s, nil
+		}
+		h.stopSession(res.Name, s)
+	}
+	sum := sha256.Sum256([]byte(owner))
+	guest := hex.EncodeToString(sum[:8])
+	data, err := h.Runner.DataDir(guest)
+	if err != nil {
+		return nil, err
+	}
+	id := "play-" + safeID(res.Name)
+	sdir, err := h.Runner.DataDir(guest + "-session-" + safeID(res.Name))
+	if err != nil {
+		return nil, err
+	}
+	os.Remove(filepath.Join(sdir, "play.sock"))
+	p := res.Play
+	args := []string{}
+	for _, kv := range [][2]int{{p.Width, 0}, {p.Height, 1}, {p.FPS, 2}, {p.Bitrate, 3}} {
+		if kv[0] > 0 {
+			args = append(args, "-"+[]string{"width", "height", "fps", "bitrate"}[kv[1]], strconv.Itoa(kv[0]))
+		}
+	}
+	if len(p.Command) > 0 {
+		args = append(append(args, "--"), p.Command...)
+	}
+	spec := sandbox.Spec{ID: id, Image: p.Image, Cmd: args, GPU: true, DataDir: data, SessionDir: sdir,
+		CPUs: 0, MemoryMB: 0, Labels: map[string]string{"owner": guest, "play": safeID(res.Name)}}
+	// A game wants more than a batch job's defaults.
+	spec.CPUs, spec.MemoryMB, spec.PIDs = 8, 12288, 4096
+	var release func()
+	if exit != nil {
+		jn, err := JobNetFrom(*exit)
+		if err != nil {
+			return nil, err
+		}
+		ns, rel, err := h.Runner.NetNS(ctx)
+		if err != nil {
+			return nil, err
+		}
+		jn.Name = "rlp-" + guest[:8]
+		if err := jn.Attach(ns); err != nil {
+			rel()
+			return nil, fmt.Errorf("the session's way out: %w", err)
+		}
+		spec.NetNS, spec.DNS, release = ns, exit.DNS, rel
+	}
+	if _, err := h.Runner.Start(ctx, spec); err != nil {
+		if release != nil {
+			release()
+		}
+		return nil, fmt.Errorf("the session didn't start: %w", err)
+	}
+	s := &playSession{owner: owner, id: id, dir: sdir, release: release}
+	h.plays.m[res.Name] = s
+	h.Logger.Info("play session started", "resource", res.Name, "for", dev, "network", exit != nil)
+	return s, nil
+}
+
+func (h *JobHost) sessionAlive(ctx context.Context, s *playSession) bool {
+	ids, err := h.Runner.Running(ctx)
+	if err != nil {
+		return false
+	}
+	for _, id := range ids {
+		if id == s.id {
+			return true
+		}
+	}
+	return false
+}
+
+// stopSession ends a session. Callers hold h.plays.mu.
+func (h *JobHost) stopSession(resource string, s *playSession) {
+	h.Runner.Stop(context.Background(), s.id)
+	if s.release != nil {
+		s.release()
+	}
+	delete(h.plays.m, resource)
+	h.Logger.Info("play session ended", "resource", resource)
+}
+
+// watchPlays ends sessions whose holder no longer holds the resource.
+func (h *JobHost) watchPlays(ctx context.Context) {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		nw := h.N.Network()
+		h.plays.mu.Lock()
+		for res, s := range h.plays.m {
+			hold, held := nw.Policy.HoldOf(res)
+			if !held || hold.Owner != s.owner {
+				h.stopSession(res, s)
+			}
+		}
+		h.plays.mu.Unlock()
+	}
+}
+
+// --- the player's side
+
+// Play opens a session stream on host for resource: signed as this
+// device, with this device as the session's way out when egress is set.
+// The returned connection carries the session protocol (cmd/ratlines-play)
+// after its header line.
+func (c *JobClient) Play(ctx context.Context, host, resource string, codecs []string, egress bool) (net.Conn, error) {
+	base, err := c.hostURL(host)
+	if err != nil {
+		return nil, err
+	}
+	req := PlayRequest{Codecs: codecs}
+	key := host + "/play/" + resource
+	if egress {
+		c.mu.Lock()
+		_, have := c.mine[key]
+		c.mu.Unlock()
+		if !have {
+			if c.Offers == nil {
+				return nil, errors.New("this device can't be the session's way out (it doesn't forward)")
+			}
+			name := "play-" + safeID(resource)
+			if len(name) > 20 {
+				name = name[:20]
+			}
+			c.Offers.RemoveJobExit(name) // a stale one from before
+			je, err := c.Offers.AddJobExit(name)
+			if err != nil {
+				return nil, err
+			}
+			req.Exit = &je
+			time.Sleep(2 * time.Second)
+			c.mu.Lock()
+			if c.mine == nil {
+				c.mine = map[string]string{}
+			}
+			c.mine[key] = name
+			c.mu.Unlock()
+		}
+	}
+	body, _ := json.Marshal(req)
+	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/jobs/play/"+resource, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	hr.Header.Set("Content-Type", "application/json")
+	if err := c.Src.SignPeer(hr, body); err != nil {
+		return nil, err
+	}
+	conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", hr.URL.Host)
+	if err != nil {
+		return nil, err
+	}
+	if err := hr.Write(conn); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, hr)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		conn.Close()
+		return nil, fmt.Errorf("%s: %s", host, strings.TrimSpace(string(msg)))
+	}
+	return &bufConn{Conn: conn, r: br}, nil
+}
+
+// bufConn is a connection whose first bytes were already buffered.
+type bufConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
+
+// closePlayExits closes the exits of sessions this owner no longer holds.
+func (c *JobClient) closePlayExits() {
+	nw := c.N.Network()
+	me, ok := nw.Device(c.N.Status().Name)
+	if !ok {
+		return
+	}
+	owner := roles.MemberKey(me.Member())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, exit := range c.mine {
+		_, res, ok := strings.Cut(k, "/play/")
+		if !ok {
+			continue
+		}
+		if h, held := nw.Policy.HoldOf(res); !held || h.Owner != owner {
+			c.Offers.RemoveJobExit(exit)
+			delete(c.mine, k)
+		}
+	}
+}

@@ -79,6 +79,7 @@ type JobHost struct {
 	mu      sync.Mutex
 	jobs    map[string]*Job
 	nets    map[string]func() // job → release of its network namespace
+	plays   playSessions
 }
 
 // Serve takes jobs on the mesh address until ctx ends.
@@ -97,6 +98,7 @@ func (h *JobHost) Serve(ctx context.Context) {
 		srv.Close()
 	}()
 	go h.reap(ctx)
+	go h.watchPlays(ctx)
 	for ctx.Err() == nil {
 		if err := srv.ListenAndServe(); err != nil && ctx.Err() == nil {
 			h.Logger.Warn("job service", "err", err)
@@ -168,6 +170,8 @@ func (h *JobHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	owner := roles.MemberKey(m)
 	path := strings.TrimPrefix(r.URL.Path, "/v1/jobs")
 	switch {
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/play/"):
+		h.play(w, r, m, owner, dev, strings.TrimPrefix(path, "/play/"))
 	case r.Method == http.MethodPost && path == "":
 		var req JobRequest
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
@@ -460,6 +464,9 @@ func (c *JobClient) closeFinished(seen []Job) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for k, exit := range c.mine {
+		if strings.Contains(k, "/play/") {
+			continue // play sessions' exits end with the hold (closePlayExits)
+		}
 		if !running[k] {
 			c.Offers.RemoveJobExit(exit)
 			delete(c.mine, k)
@@ -503,6 +510,7 @@ func (c *JobClient) Sweep(ctx context.Context) {
 			c.mu.Unlock()
 			if n > 0 {
 				c.List(ctx)
+				c.closePlayExits()
 			}
 		}
 	}
@@ -532,3 +540,7 @@ func (a jobsAPI) Logs(ctx context.Context, host, id string) (string, error) {
 	return a.c.Logs(ctx, host, id)
 }
 func (a jobsAPI) Stop(ctx context.Context, host, id string) error { return a.c.Stop(ctx, host, id) }
+
+func (a jobsAPI) Play(ctx context.Context, host, resource string, codecs []string, egress bool) (net.Conn, error) {
+	return a.c.Play(ctx, host, resource, codecs, egress)
+}

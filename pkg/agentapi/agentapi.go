@@ -140,6 +140,8 @@ type JobsControl interface {
 	List(ctx context.Context) any
 	Logs(ctx context.Context, host, id string) (string, error)
 	Stop(ctx context.Context, host, id string) error
+	// Play opens a play session's stream (see cmd/ratlines-play).
+	Play(ctx context.Context, host, resource string, codecs []string, egress bool) (net.Conn, error)
 }
 
 // ResourcesControl is the agent's side of exclusive resources.
@@ -359,6 +361,47 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, v)
+	})
+	// POST /play {"host","resource","codecs","egress"}: on success the
+	// connection becomes the session's stream (after a 200 header).
+	mux.HandleFunc("POST /play", func(w http.ResponseWriter, r *http.Request) {
+		if !jobsOr(w) {
+			return
+		}
+		var req struct {
+			Host     string   `json:"host"`
+			Resource string   `json:"resource"`
+			Codecs   []string `json:"codecs"`
+			Egress   bool     `json:"egress"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil || req.Host == "" || req.Resource == "" {
+			http.Error(w, "host and resource are required", http.StatusBadRequest)
+			return
+		}
+		if len(req.Codecs) == 0 {
+			req.Codecs = []string{"av1", "h264"}
+		}
+		remote, err := s.Jobs.Play(context.Background(), req.Host, req.Resource, req.Codecs, req.Egress)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer remote.Close()
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "no streaming here", http.StatusInternalServerError)
+			return
+		}
+		c, buf, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ratlines-play\r\n\r\n")
+		done := make(chan struct{}, 2)
+		go func() { io.Copy(remote, buf.Reader); done <- struct{}{} }()
+		go func() { io.Copy(c, remote); done <- struct{}{} }()
+		<-done
 	})
 	mux.HandleFunc("GET /jobs", func(w http.ResponseWriter, r *http.Request) {
 		if s.Jobs == nil {
