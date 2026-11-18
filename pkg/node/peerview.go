@@ -168,7 +168,7 @@ func ShareUsers(n coord.Network, self string) ([]roles.Netshare, map[string][]ne
 	users := map[string][]net.IP{}
 	for _, s := range shares {
 		for _, d := range n.Devices {
-			if d.Name == self || n.IsCutOff(d.PublicKey) || !s.UsableBy(d.Member(), n.OwnerOf(self)) {
+			if d.Name == self || n.IsCutOff(d.PublicKey) || !n.Policy.ShareUsable(s, d.Member(), n.OwnerOf(self)) {
 				continue
 			}
 			if ip := net.ParseIP(d.MeshIP); ip != nil {

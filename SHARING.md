@@ -261,7 +261,7 @@ a VM with GPU passthrough. These are **exclusive resources**:
    community exits as an explicit opt-in.
 2a. ✓ Energy metering (RAPL/GPU/smart plugs/IPMI) and cost statements
    (coordinator mode; decentralized statements still to come).
-2b. Exclusive resources: booking, priority, volunteer mode (cloud gaming
+2b. ✓ Exclusive resources: booking, priority, volunteer mode (cloud gaming
    via Sunshine/Moonlight over a netshare).
 3. Offers & grants + quotas: the general "who may use what of mine" layer.
 4. Zero-knowledge cloud (client-side keys, erasure coding, proofs,

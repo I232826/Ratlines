@@ -149,7 +149,7 @@ func (s Netshare) UsableBy(m Member, gatewayOwner string) bool {
 func (p Policy) SharesFor(m Member, ownerOf func(device string) string) []Netshare {
 	var out []Netshare
 	for _, s := range p.Netshares {
-		if s.Via != m.Name && s.UsableBy(m, ownerOf(s.Via)) {
+		if s.Via != m.Name && p.ShareUsable(s, m, ownerOf(s.Via)) {
 			out = append(out, s)
 		}
 	}
@@ -179,7 +179,7 @@ func (p Policy) validateNetshares() error {
 			return fmt.Errorf("roles: duplicate netshare %q", s.Name)
 		}
 		names[s.Name] = true
-		if len(s.For) == 0 {
+		if _, exclusive := p.ResourceOfShare(s.Name); len(s.For) == 0 && !exclusive {
 			return fmt.Errorf("roles: netshare %q: \"for\" (who may use it) is empty", s.Name)
 		}
 		for _, r := range s.For {

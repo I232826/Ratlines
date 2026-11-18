@@ -506,6 +506,64 @@ owner writes a small file and starts the agent with `-energy FILE`:
 - **The apps** show this machine's statement and what you owe.
 - **Money changes hands outside Ratlines.**
 
+## Exclusive resources: a shared gaming PC
+
+Some hardware only one person can use at a time. A **resource** in the
+policy names the machine, the netshares that reach it (for a gaming PC,
+Sunshine's ports on the PC itself) and who may book it, by priority class:
+
+```json
+"netshares": [
+  {"name": "sunshine", "via": "rig", "kind": "port", "target": "192.168.1.50",
+   "ports": ["47984-47990/tcp", "48010/tcp", "47998-48000/udp"]}
+],
+"resources": [
+  {"name": "rig", "device": "rig", "shares": ["sunshine"],
+   "classes": [
+     {"name": "co-owners", "for": ["@host-owner", "user:…", "user:…"]},
+     {"name": "members",   "for": ["member"], "weekly_hours": 6}
+   ],
+   "volunteer": true}
+]
+```
+
+- **Only the holder gets in.** The resource's shares carry no `for`.
+  Whoever holds the resource right now is the only one the gateway
+  forwards to; everyone else is dropped. When a session ends, its open
+  connections are cut too, not just new ones. This also holds when the
+  target is the gateway itself.
+- **Bookings:**
+  - `ratlines-agent -book rig:90` books 90 minutes from now; add
+    `-at "2026-11-20 19:00"` to book ahead;
+  - `-resources` shows who has what, and the bookings;
+  - `-release ID` gives a booking back.
+  - Limits: a session is at most `max_session_minutes` (240), and
+    `weekly_hours` caps a class per person.
+- **Priority:**
+  - A higher class's booking ends a lower one's session after
+    `warn_minutes` (10) of notice.
+  - Within a class, the first booking stands.
+- **Idle release:** no traffic from the holder for
+  `idle_release_minutes` (15) frees the slot.
+- **Presence:**
+  - Someone at the machine blocks remote sessions (`"presence":
+    "ignore"` turns this off).
+  - The agent watches physical keyboards, mice and pads in
+    `/dev/input`. Virtual devices don't count, so Sunshine's injected
+    input never looks like a person sitting there.
+- **Volunteer mode:**
+  - With `volunteer`, classes below the first get the machine only
+    while its owner offers it (`ratlines-agent -offer on`) and nobody is
+    at it.
+  - `-offer off`, or sitting down at it, ends their sessions.
+- **Cloud gaming:** Sunshine on the PC, Moonlight on the player, pointed
+  at the share's address (`10.45.x.y`). Ratlines provides the tunnel and
+  the lock.
+- **Coordinator mode for now.** The coordinator computes who holds what
+  and sends it with the network.
+
+`testnet/run-resources.sh` covers this end to end.
+
 ## The Android app
 
 `android/` is Ratlines for Android 10+ (Kotlin, Compose, the Burrowfolk

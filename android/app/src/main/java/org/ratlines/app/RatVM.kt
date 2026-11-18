@@ -279,6 +279,29 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         _owes.value = if (code == 200) (body as? JSONObject)?.optJSONArray("owes").objects() else emptyList()
     }
 
+    // --- exclusive resources (a shared gaming PC)
+
+    private val _resources = MutableStateFlow<List<JSONObject>>(emptyList())
+    /** Machines this phone's owner may book, with who holds them. */
+    val resources: StateFlow<List<JSONObject>> = _resources.asStateFlow()
+
+    fun loadResources() = act(busy = false) {
+        val (code, body) = runCatching { io { Core.api("GET", "/resources") } }.getOrElse { 0 to null }
+        _resources.value = if (code == 200) (body as? JSONArray).objects() else emptyList()
+    }
+
+    fun book(resource: String, minutes: Int) = act {
+        val (code, body) = io { Core.api("POST", "/bookings", JSONObject().put("resource", resource).put("minutes", minutes)) }
+        if (code != 200) notify(body?.toString() ?: "booking failed") else notify("Booked $resource for $minutes minutes")
+        loadResources()
+    }
+
+    fun release(id: String) = act {
+        val (code, body) = io { Core.api("DELETE", "/bookings/${enc(id)}") }
+        if (code >= 300) notify(body?.toString() ?: "release failed")
+        loadResources()
+    }
+
     // --- autopanic
 
     private val _autopanic = MutableStateFlow<JSONObject?>(null)

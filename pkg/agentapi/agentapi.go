@@ -111,6 +111,18 @@ type Server struct {
 	Upkeep func() any
 	// UpkeepMine asks the network what this device's owner owes (nil: unknown).
 	UpkeepMine func(ctx context.Context) (any, error)
+	// Resources books exclusive resources and runs this machine's
+	// volunteer offer (nil: none).
+	Resources ResourcesControl
+}
+
+// ResourcesControl is the agent's side of exclusive resources.
+type ResourcesControl interface {
+	List(ctx context.Context) (any, error)
+	Book(ctx context.Context, req json.RawMessage) (any, error)
+	Release(ctx context.Context, id string) error
+	Offer() any
+	SetOffer(on bool) error
 }
 
 // AutopanicControl is the agent's autopanic guard, as the API sees it.
@@ -177,6 +189,63 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("GET /resources", func(w http.ResponseWriter, r *http.Request) {
+		if s.Resources == nil {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		v, err := s.Resources.List(r.Context())
+		if errors.Is(err, ErrNotFound) {
+			writeJSON(w, http.StatusOK, []any{}) // no coordinator: nothing to book
+			return
+		}
+		reply(w, v, err)
+	})
+	mux.HandleFunc("POST /bookings", func(w http.ResponseWriter, r *http.Request) {
+		if s.Resources == nil {
+			http.Error(w, "bookings need a coordinator", http.StatusNotFound)
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+		if err != nil || !json.Valid(raw) {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		v, err := s.Resources.Book(r.Context(), raw)
+		if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrForbidden) {
+			http.Error(w, err.Error(), http.StatusConflict) // the coordinator said why
+			return
+		}
+		reply(w, v, err)
+	})
+	mux.HandleFunc("DELETE /bookings/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if s.Resources == nil {
+			http.Error(w, "bookings need a coordinator", http.StatusNotFound)
+			return
+		}
+		reply(w, nil, s.Resources.Release(r.Context(), r.PathValue("id")))
+	})
+	mux.HandleFunc("GET /offer", func(w http.ResponseWriter, r *http.Request) {
+		if s.Resources == nil {
+			writeJSON(w, http.StatusOK, struct{}{})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Resources.Offer())
+	})
+	mux.HandleFunc("PUT /offer", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Offer bool `json:"offer"`
+		}
+		if s.Resources == nil || json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if err := s.Resources.SetOffer(req.Offer); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Resources.Offer())
 	})
 	mux.HandleFunc("GET /autopanic", func(w http.ResponseWriter, r *http.Request) {
 		if s.Autopanic == nil {

@@ -77,7 +77,7 @@ func CanShareTunnel(p roles.Policy, a, b Device) bool {
 
 func usesShareVia(p roles.Policy, user, gateway Device) bool {
 	for _, s := range p.Netshares {
-		if s.Via == gateway.Name && s.Via != user.Name && s.UsableBy(user.Member(), gateway.Owner) {
+		if s.Via == gateway.Name && s.Via != user.Name && p.ShareUsable(s, user.Member(), gateway.Owner) {
 			return true
 		}
 	}

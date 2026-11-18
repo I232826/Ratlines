@@ -85,6 +85,7 @@ const App = {
     if (hash === '#/roles') return this.renderPage('roles', renderRoles);
     if (hash === '#/netshares') return this.renderPage('netshares', renderNetshares);
     if (hash === '#/upkeep') return this.renderPage('upkeep', renderUpkeep);
+    if (hash === '#/resources') return this.renderPage('resources', renderResources);
     if (hash === '#/revocations') return this.renderPage('revocations', renderRevocations);
     if (hash === '#/topology') return this.renderPage('topology', renderTopology);
     if (hash.startsWith('#/chats')) return this.renderPage('chats', renderChats);
@@ -134,6 +135,7 @@ const App = {
       ['#/roles', 'Roles'],
       ['#/netshares', 'Netshares'],
       ['#/upkeep', 'Upkeep'],
+      ['#/resources', 'Resources'],
       ['#/revocations', 'Revocations'],
       ['#/topology', 'Topology'],
       ['#/chats', 'Chats'],
@@ -1166,6 +1168,46 @@ async function renderUpkeep(container) {
         el('div', { style: 'margin-top:.3rem' }, 'Split (' + st.split + '): ',
           ...(st.parts || []).map(p => el('span', { className: 'badge badge-role', style: 'margin-right:.3rem' },
             name(p.owner) + (p.host ? ' (host)' : '') + ': ' + money(p.amount, st.currency))))));
+    container.appendChild(card);
+  });
+}
+
+// --- Resources: exclusive hardware (a shared gaming PC), who holds it, bookings.
+async function renderResources(container) {
+  const rs = (await this.api('/v1/admin/resources')) || [];
+  const { el } = this;
+  container.innerHTML = '';
+  container.appendChild(el('h1', null, 'Resources'));
+  container.appendChild(el('p', { className: 'ap-hint' },
+    'Hardware one person uses at a time. Define resources in the policy (Roles → JSON, or PUT /v1/admin/policy); people book them from their devices (ratlines-agent -book NAME:MINUTES).'));
+  if (!rs.length) {
+    container.appendChild(el('p', null, 'No resources defined.'));
+    return;
+  }
+  const t = s => new Date(s).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  rs.forEach(r => {
+    let state = 'free';
+    if (r.present) state = 'someone is at the machine';
+    else if (r.hold) state = 'held by ' + r.hold.who + ' (' + r.hold.class + ') until ' + t(r.hold.until);
+    else if (!r.offered) state = 'not offered right now (volunteer mode)';
+    const card = el('div', { className: 'role-card' },
+      el('h3', null, r.name, el('span', { style: 'font-weight:400;color:var(--text-dim);margin-left:.5rem;font-size:.85rem' }, 'on ' + r.host + ' · ' + state)),
+      el('div', { className: 'meta' },
+        'Classes: ' + r.classes.map(c => c.name + ' (' + c.for.join(', ') + (c.weekly_hours ? ', ' + c.weekly_hours + ' h/week' : '') + ')').join(' > ') +
+        ' · shares: ' + (r.shares || []).join(', ') + (r.volunteer ? ' · volunteer mode' : '')));
+    const list = el('div', { style: 'margin-top:.4rem' });
+    if (!r.bookings.length) list.appendChild(el('div', { className: 'meta' }, 'No bookings.'));
+    r.bookings.forEach(b => {
+      const rel = el('button', { className: 'btn btn-sm', style: 'margin-left:.5rem' }, 'Release');
+      rel.onclick = async () => {
+        rel.disabled = true;
+        try { await this.api('/v1/bookings/' + encodeURIComponent(b.id), { method: 'DELETE' }); }
+        catch (e) { rel.textContent = e.message; return; }
+        this.render();
+      };
+      list.appendChild(el('div', { className: 'meta' }, t(b.from) + ' – ' + t(b.until) + ' · ' + b.who + ' (' + b.class + ')', rel));
+    });
+    card.appendChild(list);
     container.appendChild(card);
   });
 }

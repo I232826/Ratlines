@@ -42,6 +42,12 @@ type Announcement struct {
 	// Upkeep is this machine's current-month upkeep statement, if it
 	// measures one (pkg/energy).
 	Upkeep *energy.Statement `json:"upkeep,omitempty"`
+	// Presence: a resource's machine reports local input and its owner's
+	// offer (resources.go).
+	Presence *Presence `json:"presence,omitempty"`
+	// Activity: a gateway reports when each user (mesh IP) last moved
+	// traffic through its shares, for idle release.
+	Activity map[string]time.Time `json:"activity,omitempty"`
 }
 
 // maxLocalEndpoints caps what a node may announce, so a misbehaving
@@ -253,6 +259,9 @@ type Server struct {
 	anchors   *cert.TrustAnchors
 	statePath string
 	upkeep    map[string]energy.Statement // by host device name
+	presence  map[string]Presence         // by device name
+	activity  map[string]time.Time        // by mesh IP
+	holdSince map[string]time.Time        // by booking ID
 	lastSeen  map[string]time.Time
 	// restoredAt restarts a device's dead-man's switch on restore
 	// without faking a check-in in lastSeen.
@@ -277,6 +286,9 @@ func NewServer(n Network, token, statePath string) *Server {
 		token:      token,
 		statePath:  statePath,
 		upkeep:     map[string]energy.Statement{},
+		presence:   map[string]Presence{},
+		activity:   map[string]time.Time{},
+		holdSince:  map[string]time.Time{},
 		lastSeen:   make(map[string]time.Time),
 		restoredAt: make(map[string]time.Time),
 		certs:      make(map[string]*cert.Certificate),
@@ -417,6 +429,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/panic", s.handlePanic)
 	mux.HandleFunc("/v1/quarantine-self", s.handleQuarantineSelf)
 	mux.HandleFunc("/v1/upkeep", s.handleUpkeep)
+	mux.HandleFunc("/v1/resources", s.handleResources)
+	mux.HandleFunc("/v1/bookings", s.handleBookings)
+	mux.HandleFunc("/v1/bookings/", s.handleBookings)
 	mux.HandleFunc("/v1/relay", s.handleRelay)
 	mux.Handle("/v1/admin/", s.adminHandler())
 	mux.Handle("/v1/admin/rooms", s.chatHandler())
@@ -509,6 +524,16 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 		}
 		if a.Upkeep != nil && energy.ValidMonth(a.Upkeep.Month) {
 			s.upkeep[a.Name] = *a.Upkeep
+		}
+		if a.Activity != nil && !s.gatewaysResource(a.Name) {
+			a.Activity = nil // only a resource's gateway speaks for its users
+		}
+		if len(a.Activity) > 256 {
+			a.Activity = nil
+		}
+		s.notePresence(a.Name, a.Presence, a.Activity, time.Now())
+		if s.refreshHolds(time.Now()) {
+			defer s.broadcast(Event{Type: "holds"})
 		}
 		s.broadcast(Event{Type: "announce", Data: map[string]string{"name": a.Name, "endpoint": s.net.Devices[i].Endpoint}})
 		w.WriteHeader(http.StatusOK)

@@ -465,7 +465,7 @@ class OverviewPage(Page):
                 self.netshares = agent("GET", "/netshares")
             except ApiError:
                 self.netshares = None
-            for attr, path in (("upkeep", "/upkeep"), ("upkeep_mine", "/upkeep/mine")):
+            for attr, path in (("upkeep", "/upkeep"), ("upkeep_mine", "/upkeep/mine"), ("resources", "/resources"), ("offer", "/offer")):
                 try:
                     setattr(self, attr, agent("GET", path))
                 except ApiError:
@@ -548,6 +548,8 @@ class OverviewPage(Page):
                 self.body.append(sl)
             if ns.get("gateway_for"):
                 self.body.append(label("This device shares: " + ", ".join(f"{g['name']} ({g['kind']})" for g in ns["gateway_for"]), ("dim",), wrap=True))
+
+        self.show_resources()
 
         up, mine = getattr(self, "upkeep", None), getattr(self, "upkeep_mine", None)
         owes = (mine or {}).get("owes") or []
@@ -1355,6 +1357,79 @@ class App(Adw.Application):
         (self.get_active_window() or Window(self)).present()
 
 
+def _overview_show_resources(self):
+    """Exclusive resources (a shared gaming PC): who has it, book, release, offer."""
+    rs = getattr(self, "resources", None) or []
+    offer = getattr(self, "offer", None) or {}
+    if not rs and not offer.get("is_machine"):
+        return
+    self.body.append(label("Shared machines", ("section",)))
+    if offer.get("is_machine"):
+        row = Gtk.Box(spacing=10)
+        on = offer.get("offer")
+        row.append(label("This machine is offered to others while nobody is at it." if on
+                         else "This machine is yours alone right now.", wrap=True))
+        b = pill_button("Stop offering" if on else "Offer it", primary=not on)
+
+        def toggle(_b, want=not on):
+            b.set_sensitive(False)
+            run(lambda: agent("PUT", "/offer", {"offer": want}), lambda _r: self.refresh(),
+                lambda msg, _st: self.body.append(notice(msg, "error")))
+        b.connect("clicked", toggle)
+        row.append(b)
+        self.body.append(row)
+    for r in rs:
+        hold = r.get("hold")
+        if r.get("present"):
+            state = "someone is at it"
+        elif hold and hold.get("mine"):
+            state = "yours until " + hhmm(hold["until"])
+        elif hold:
+            state = f"in use by {hold['who']} until {hhmm(hold['until'])}"
+        elif not r.get("offered"):
+            state = "not offered right now"
+        else:
+            state = "free"
+        row = Gtk.Box(spacing=10)
+        shares = r.get("share_details") or []
+        where = ", ".join(f"{sh.get('address') or ''} {' '.join(sh.get('ports') or [])}".strip() for sh in shares)
+        row.append(label(f"{r['name']} on {r['host']}: {state}" + (f" — connect to {where}" if where and hold and hold.get('mine') else ""), wrap=True))
+        mine = [b for b in r.get("bookings") or [] if b.get("mine")]
+        if mine:
+            btn = pill_button("Release", danger=True)
+
+            def release(_b, bid=mine[0]["id"], btn=btn):
+                btn.set_sensitive(False)
+                run(lambda: agent("DELETE", "/bookings/" + bid), lambda _r: self.refresh(),
+                    lambda msg, _st: self.body.append(notice(msg, "error")))
+            btn.connect("clicked", release)
+            row.append(btn)
+        elif r.get("my_class"):
+            btn = pill_button("Book 1 hour", primary=True)
+
+            def book(_b, name=r["name"], btn=btn):
+                btn.set_sensitive(False)
+                run(lambda: agent("POST", "/bookings", {"resource": name, "minutes": 60}), lambda _r: self.refresh(),
+                    lambda msg, _st: (self.body.append(notice(msg, "error")), btn.set_sensitive(True)))
+            btn.connect("clicked", book)
+            row.append(btn)
+        self.body.append(row)
+        for b in r.get("bookings") or []:
+            who = "you" if b.get("mine") else b["who"]
+            self.body.append(label(f"  {hhmm(b['from'])}–{hhmm(b['until'])}  {who} ({b['class']})", ("dim",)))
+
+
+def hhmm(ts):
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().strftime("%a %H:%M")
+    except ValueError:
+        return ts
+
+
+OverviewPage.show_resources = _overview_show_resources
+
+
 def main():
     global SETTINGS, CLOUD
     SETTINGS = Settings()
@@ -1364,3 +1439,4 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

@@ -24,6 +24,7 @@ import (
 	"ratlines/pkg/agentapi"
 	"ratlines/pkg/blobstore"
 	"ratlines/pkg/cert"
+	"ratlines/pkg/coord"
 	"ratlines/pkg/energy"
 	"ratlines/pkg/identity"
 	"ratlines/pkg/mesh"
@@ -70,6 +71,11 @@ func main() {
 		energyCfg = flag.String("energy", "", "measure this machine's power and keep upkeep statements, with the settings in this JSON file (price per kWh, meter: shelly/tasmota/fritz/ipmi/nut/command/estimate, wear, split)")
 		apCancel  = flag.Bool("autopanic-cancel", false, "tell the running agent all is well: stops autopanic countdowns")
 		apStatus  = flag.Bool("autopanic", false, "show this device's autopanic settings and any countdowns")
+		resList   = flag.Bool("resources", false, "list the exclusive resources (a shared gaming PC…) you can book, who has them, and the bookings")
+		resBook   = flag.String("book", "", "book an exclusive resource: NAME or NAME:MINUTES (default 60), now or -at")
+		resAt     = flag.String("at", "", "with -book: start at \"YYYY-MM-DD HH:MM\" local time")
+		resFree   = flag.String("release", "", "release a booking (its ID)")
+		resOffer  = flag.String("offer", "", "on/off: offer this machine (an exclusive resource) to others while nobody is at it")
 		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
@@ -110,6 +116,14 @@ func main() {
 			err = runBackup(dir, *backupTo, *backupK)
 		}
 		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *resList || *resBook != "" || *resFree != "" || *resOffer != "" {
+		if err := runResourcesCLI(controlSocket(dir, *ctlSocket), *resList, *resBook, *resAt, *resFree, *resOffer); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -267,7 +281,14 @@ func main() {
 		gateway = gw
 	}
 	var upkeep *agent.Upkeep
+	var resources *agent.Resources
 	n := node.New(node.Config{
+		Presence: func() *coord.Presence {
+			if resources == nil {
+				return nil
+			}
+			return resources.Presence()
+		},
 		Upkeep: func() *energy.Statement {
 			if upkeep == nil {
 				return nil
@@ -313,6 +334,8 @@ func main() {
 		os.Exit(0)
 	}
 	api.Netshares = func() any { return agent.Netshares(n, *useExit) }
+	resources = agent.NewResources(ctx, n, src, dir)
+	api.Resources = resources
 	if *energyCfg != "" {
 		up, err := agent.NewUpkeep(*energyCfg, dir, n, logger)
 		if err != nil {

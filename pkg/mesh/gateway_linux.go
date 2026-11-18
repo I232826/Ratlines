@@ -5,10 +5,12 @@ package mesh
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"ratlines/pkg/roles"
 )
@@ -36,7 +38,9 @@ type Gateway struct {
 	installed  bool
 	prevFwd    string // ip_forward before we changed it
 	changedFwd bool
-	usage      map[string]int64 // byte counters per source, last read
+	last       map[string]int64     // accounting counters at the last read
+	pending    map[string]int64     // bytes not yet handed to Usage
+	active     map[string]time.Time // when each user last moved traffic
 }
 
 // NewGateway handles shares for the mesh interface iface.
@@ -47,6 +51,9 @@ const (
 	nsFwd  = "RL-NS-FWD"
 	nsPre  = "RL-NS-PRE"
 	nsPost = "RL-NS-POST"
+	// nsIn handles shares whose target is this machine itself (Sunshine on
+	// the gaming PC): after DNAT they arrive on INPUT, not FORWARD.
+	nsIn = "RL-NS-IN"
 )
 
 // meshSources is where mesh traffic comes from (devices and, later,
@@ -81,13 +88,16 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 	if g.installed && key == g.lastKey {
 		return nil
 	}
+	// Keep what the old rules counted: rebuilding zeroes the counters.
+	g.poll()
+	g.last = nil
 	if err := g.enableForwarding(); err != nil {
 		return err
 	}
 	if err := g.ensureChains(); err != nil {
 		return err
 	}
-	for _, c := range [][]string{{"-t", "filter", "-F", nsAcct}, {"-t", "filter", "-F", nsFwd}, {"-t", "nat", "-F", nsPre}, {"-t", "nat", "-F", nsPost}} {
+	for _, c := range [][]string{{"-t", "filter", "-F", nsAcct}, {"-t", "filter", "-F", nsFwd}, {"-t", "filter", "-F", nsIn}, {"-t", "nat", "-F", nsPre}, {"-t", "nat", "-F", nsPost}} {
 		if err := iptables(c...); err != nil {
 			return err
 		}
@@ -95,6 +105,11 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 	fwd := func(args ...string) error { return iptables(append([]string{"-t", "filter", "-A", nsFwd}, args...)...) }
 	pre := func(args ...string) error { return iptables(append([]string{"-t", "nat", "-A", nsPre}, args...)...) }
 	post := func(args ...string) error { return iptables(append([]string{"-t", "nat", "-A", nsPost}, args...)...) }
+	in := func(args ...string) error { return iptables(append([]string{"-t", "filter", "-A", nsIn}, args...)...) }
+	local := localAddrs()
+	if err := in("-j", nsAcct); err != nil {
+		return err
+	}
 
 	// Accounting first: a rule with no target only counts. Every packet
 	// a user sends (-s) or receives (-d) through the shares is seen here,
@@ -116,8 +131,13 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 	if err := fwd("-j", nsAcct); err != nil {
 		return err
 	}
-	if err := fwd("-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"); err != nil {
-		return err
+	// Replies only to current users: someone whose access ended (an
+	// exclusive resource's session, a revoked share) loses their open
+	// connections too, not just new ones.
+	for ip := range acct {
+		if err := fwd("-o", g.iface, "-d", ip, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"); err != nil {
+			return err
+		}
 	}
 	// Shares first, exits last: an exit's "no private nets" must not
 	// swallow a subnet share.
@@ -130,6 +150,13 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 			for _, m := range portMatches(s) {
 				if err := pre(append(append([]string{"-i", g.iface, "-d", addr}, m...), "-j", "DNAT", "--to-destination", target)...); err != nil {
 					return err
+				}
+				if local[target] {
+					for _, src := range srcs {
+						if err := in(append(append([]string{"-s", src.String(), "-d", target}, m...), "-m", "conntrack", "--ctstate", "DNAT", "-j", "ACCEPT")...); err != nil {
+							return err
+						}
+					}
 				}
 				for _, src := range srcs {
 					if err := fwd(append(append([]string{"-i", g.iface, "-s", src.String(), "-d", target}, m...), "-j", "ACCEPT")...); err != nil {
@@ -164,6 +191,12 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 				return err
 			}
 		}
+	}
+	// Share traffic to this machine from anyone else — including a
+	// session that just ended, whose connections the node's own filter
+	// would otherwise let through as established — stops here.
+	if err := in("-m", "conntrack", "--ctstate", "DNAT", "-j", "DROP"); err != nil {
+		return err
 	}
 	// Nothing else crosses between the mesh and anything else.
 	if err := fwd("-i", g.iface, "-j", "DROP"); err != nil {
@@ -216,7 +249,7 @@ func gatewayKey(shares []roles.Netshare, users map[string][]net.IP, exit bool) s
 }
 
 func (g *Gateway) ensureChains() error {
-	for _, c := range [][2]string{{"filter", nsAcct}, {"filter", nsFwd}, {"nat", nsPre}, {"nat", nsPost}} {
+	for _, c := range [][2]string{{"filter", nsAcct}, {"filter", nsFwd}, {"filter", nsIn}, {"nat", nsPre}, {"nat", nsPost}} {
 		if iptables("-t", c[0], "-S", c[1]) != nil {
 			if err := iptables("-t", c[0], "-N", c[1]); err != nil {
 				return err
@@ -228,6 +261,14 @@ func (g *Gateway) ensureChains() error {
 		{"-t", "filter", "FORWARD", "-o", g.iface, "-j", nsFwd},
 		{"-t", "nat", "PREROUTING", "-i", g.iface, "-j", nsPre},
 		{"-t", "nat", "POSTROUTING", "-j", nsPost},
+		{"-t", "filter", "OUTPUT", "-o", g.iface, "-j", nsAcct}, // replies from this machine
+	}
+	// RL-NS-IN goes first on INPUT, before the node's filter (which lets
+	// established connections through).
+	for iptables("-t", "filter", "-D", "INPUT", "-i", g.iface, "-j", nsIn) == nil {
+	}
+	if err := iptables("-t", "filter", "-I", "INPUT", "1", "-i", g.iface, "-j", nsIn); err != nil {
+		return err
 	}
 	for _, j := range jumps {
 		check := append([]string{j[0], j[1], "-C"}, j[2:]...)
@@ -249,19 +290,23 @@ func (g *Gateway) Delete() error {
 }
 
 func (g *Gateway) remove() error {
+	g.poll() // keep the last counts for Usage
+	g.last = nil
 	for _, j := range [][]string{
 		{"-t", "filter", "-D", "FORWARD", "-i", g.iface, "-j", nsFwd},
 		{"-t", "filter", "-D", "FORWARD", "-o", g.iface, "-j", nsFwd},
 		{"-t", "nat", "-D", "PREROUTING", "-i", g.iface, "-j", nsPre},
 		{"-t", "nat", "-D", "POSTROUTING", "-j", nsPost},
+		{"-t", "filter", "-D", "INPUT", "-i", g.iface, "-j", nsIn},
+		{"-t", "filter", "-D", "OUTPUT", "-o", g.iface, "-j", nsAcct},
 	} {
 		for iptables(j...) == nil { // remove duplicates too
 		}
 	}
-	for _, c := range [][2]string{{"filter", nsFwd}, {"filter", nsAcct}, {"nat", nsPre}, {"nat", nsPost}} {
+	for _, c := range [][2]string{{"filter", nsFwd}, {"filter", nsIn}, {"filter", nsAcct}, {"nat", nsPre}, {"nat", nsPost}} {
 		_ = iptables("-t", c[0], "-F", c[1])
 	}
-	for _, c := range [][2]string{{"filter", nsFwd}, {"filter", nsAcct}, {"nat", nsPre}, {"nat", nsPost}} {
+	for _, c := range [][2]string{{"filter", nsFwd}, {"filter", nsIn}, {"filter", nsAcct}, {"nat", nsPre}, {"nat", nsPost}} {
 		_ = iptables("-t", c[0], "-X", c[1])
 	}
 	if g.changedFwd {
@@ -287,19 +332,15 @@ func (g *Gateway) enableForwarding() error {
 	return nil
 }
 
-// Usage reports the bytes each user moved through the shares (sent and
-// received) since the previous call, from the accounting chain's
-// counters.
-func (g *Gateway) Usage() map[string]int64 {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	out := map[string]int64{}
+// poll reads the accounting counters into pending and active. Callers
+// hold g.mu.
+func (g *Gateway) poll() {
 	if !g.installed {
-		return out
+		return
 	}
 	raw, err := iptablesOutput("-t", "filter", "-L", nsAcct, "-nvx")
 	if err != nil {
-		return out
+		return
 	}
 	now := map[string]int64{}
 	for _, line := range strings.Split(raw, "\n") {
@@ -312,7 +353,18 @@ func (g *Gateway) Usage() map[string]int64 {
 		if _, err := fmt.Sscan(f[1], &b); err != nil {
 			continue
 		}
-		src, dst := f[len(f)-2], f[len(f)-1]
+		var addrs []string
+		for _, x := range f[2:] {
+			if _, err := netip.ParsePrefix(x); err == nil {
+				addrs = append(addrs, x)
+			} else if _, err := netip.ParseAddr(x); err == nil {
+				addrs = append(addrs, x)
+			}
+		}
+		if len(addrs) < 2 {
+			continue
+		}
+		src, dst := addrs[0], addrs[1]
 		switch {
 		case src != "0.0.0.0/0":
 			now[src] += b
@@ -320,15 +372,65 @@ func (g *Gateway) Usage() map[string]int64 {
 			now[dst] += b
 		}
 	}
+	if g.pending == nil {
+		g.pending, g.active = map[string]int64{}, map[string]time.Time{}
+	}
+	t := time.Now()
 	// The counters start at zero when the rules are made (by us), so the
 	// first read counts everything since.
 	for src, b := range now {
-		if d := b - g.usage[src]; d > 0 {
-			out[src] = d
-		} else if d < 0 { // rules were rebuilt: counters restarted
-			out[src] = b
+		d := b - g.last[src]
+		if d < 0 { // counters restarted under us
+			d = b
+		}
+		if d > 0 {
+			g.pending[src] += d
+			g.active[src] = t
 		}
 	}
-	g.usage = now
+	g.last = now
+}
+
+// Usage reports the bytes each user moved through the shares (sent and
+// received) since the previous call, from the accounting chain's
+// counters.
+func (g *Gateway) Usage() map[string]int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.poll()
+	out := g.pending
+	g.pending = map[string]int64{}
+	if out == nil {
+		out = map[string]int64{}
+	}
+	return out
+}
+
+// Activity reports when each user last moved traffic through the shares
+// (in the last hour), for releasing idle sessions.
+func (g *Gateway) Activity() map[string]time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.poll()
+	out := map[string]time.Time{}
+	for ip, t := range g.active {
+		if time.Since(t) < time.Hour {
+			out[ip] = t
+		} else {
+			delete(g.active, ip)
+		}
+	}
+	return out
+}
+
+// localAddrs are this machine's own IPv4 addresses.
+func localAddrs() map[string]bool {
+	out := map[string]bool{}
+	as, _ := net.InterfaceAddrs()
+	for _, a := range as {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
+			out[n.IP.String()] = true
+		}
+	}
 	return out
 }

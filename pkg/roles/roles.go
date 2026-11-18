@@ -102,6 +102,11 @@ type Policy struct {
 	// Handouts are plain WireGuard configs given to non-Ratlines devices,
 	// each for one share.
 	Handouts []Handout `json:"handouts,omitempty"`
+	// Resources are exclusive hardware (resource.go), booked by owners.
+	Resources []Resource `json:"resources,omitempty"`
+	// Holds are who holds each resource now. The coordinator computes
+	// them; they are never edited by hand.
+	Holds []Hold `json:"holds,omitempty"`
 }
 
 // Lookup returns the named role, or false if it isn't defined.
@@ -140,6 +145,9 @@ func (p Policy) Validate() error {
 		}
 	}
 	if err := p.validateNetshares(); err != nil {
+		return err
+	}
+	if err := p.validateResources(); err != nil {
 		return err
 	}
 	if err := p.validateHandouts(); err != nil {

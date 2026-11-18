@@ -40,10 +40,15 @@ func (s *Server) RunWatchdog(ctx context.Context, interval time.Duration, logger
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	// Bookings start and end on the minute: holds are checked more often.
+	holds := time.NewTicker(5 * time.Second)
+	defer holds.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case now := <-holds.C:
+			s.RefreshHolds(now)
 		case now := <-t.C:
 			for _, a := range s.CheckDeadMansSwitch(now) {
 				logger.Warn("dead-man's switch", "device", a.Name, "action", a.Action, "silent_for", a.SilentFor.Round(time.Second))

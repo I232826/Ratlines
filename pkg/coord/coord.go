@@ -86,6 +86,9 @@ type Network struct {
 	// restore them. The dead-man's switch quarantines a device that stops
 	// checking in for longer than its role's heartbeat_grace.
 	Quarantined []Quarantine `json:"quarantined,omitempty"`
+	// Bookings of exclusive resources (resources.go). Kept by the
+	// coordinator; devices see only the resulting Policy.Holds.
+	Bookings []roles.Booking `json:"bookings,omitempty"`
 }
 
 // Quarantine records why and since when a device is cut off.

@@ -48,6 +48,15 @@ type Config struct {
 	// Upkeep, if set, gives this machine's current upkeep statement to
 	// send with announcements.
 	Upkeep func() *energy.Statement
+	// Presence, if set, reports local input and the owner's offer when
+	// this machine is an exclusive resource.
+	Presence func() *coord.Presence
+}
+
+// activityReporter is a gateway that knows when each user last moved
+// traffic (mesh.Gateway).
+type activityReporter interface {
+	Activity() map[string]time.Time
 }
 
 // ShareGateway is the forwarding end of netshare (mesh.Gateway on Linux).
@@ -87,6 +96,8 @@ type Node struct {
 
 	peerMu   sync.RWMutex
 	peerKeys map[wgtypes.Key]bool // peers as of the last applied sync
+
+	syncMu sync.Mutex // one sync at a time
 
 	stMu     sync.RWMutex
 	last     coord.Network // network state as of the last fetch
@@ -182,6 +193,8 @@ func (n *Node) bringUp(ctx context.Context) error {
 
 // Sync fetches current network state and reprograms WireGuard to match.
 func (n *Node) Sync(ctx context.Context) error {
+	n.syncMu.Lock()
+	defer n.syncMu.Unlock()
 	localNets := localPrefixes(n.cfg.InterfaceName)
 	if a, ok := n.src.(Announcer); ok {
 		err := a.Announce(ctx, coord.Announcement{
@@ -191,6 +204,8 @@ func (n *Node) Sync(ctx context.Context) error {
 			ListenPort:     n.cfg.ListenPort,
 			LocalEndpoints: localEndpoints(localNets, n.cfg.ListenPort),
 			Upkeep:         n.upkeep(),
+			Presence:       n.presence(),
+			Activity:       n.activity(),
 		})
 		if err != nil {
 			n.logger.Warn("announce failed", "err", err)
@@ -419,6 +434,33 @@ func (n *Node) Close() error {
 	err := n.wg.Close()
 	n.link.Close()
 	return err
+}
+
+func (n *Node) presence() *coord.Presence {
+	if n.cfg.Presence == nil {
+		return nil
+	}
+	return n.cfg.Presence()
+}
+
+// activity is reported only by a gateway of an exclusive resource.
+func (n *Node) activity() map[string]time.Time {
+	a, ok := n.cfg.Gateway.(activityReporter)
+	if !ok {
+		return nil
+	}
+	net := n.Network()
+	for _, r := range net.Policy.Resources {
+		for _, sn := range r.Shares {
+			if s, ok := net.Policy.Share(sn); ok && s.Via == n.cfg.DeviceName {
+				if m := a.Activity(); len(m) > 0 {
+					return m
+				}
+				return nil
+			}
+		}
+	}
+	return nil
 }
 
 func (n *Node) upkeep() *energy.Statement {

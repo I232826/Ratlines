@@ -554,6 +554,7 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 	api := agent.NewAPI(s.node, s.src, s.rt)
 	api.AfterPanic = func() { e.afterPanic(api.Mode) }
 	api.Netshares = func() any { return agent.Netshares(s.node, s.cfg.Exit) }
+	api.Resources = agent.NewResources(s.ctx, s.node, s.src, e.dir)
 	// Autopanic: every trigger, fed by the app's events (unlocks, SIM, ...).
 	s.guard = agent.NewGuard(s.node, api, agent.AllTriggers, e.logger)
 	s.guard.Wipe = func() { e.afterPanic("") }
