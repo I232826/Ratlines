@@ -10,7 +10,7 @@ RUN dnf install -y \
  && dnf swap -y mesa-va-drivers mesa-va-drivers-freeworld \
  && dnf install -y --setopt=install_weak_deps=False \
       gamescope mesa-vulkan-drivers mesa-dri-drivers vulkan-tools libva-utils \
-      pipewire wireplumber pipewire-gstreamer dbus-daemon \
+      pipewire wireplumber pipewire-gstreamer pipewire-pulseaudio pulseaudio-utils dbus-daemon \
       gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free \
       xdotool procps-ng util-linux glibc-langpack-en steam \
  && dnf clean all

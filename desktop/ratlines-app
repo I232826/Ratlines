@@ -1316,14 +1316,26 @@ class PlayerWindow(Adw.Window):
             GLib.idle_add(self.build, caps, dec, codec, ready)
             ready.wait()
             src = self.pipe.get_by_name("src")
+            asrc = None
+            if hdr.get("audio") and Gst.ElementFactory.find("opusdec"):
+                self.audio = Gst.parse_launch(
+                    'appsrc name=asrc is-live=true do-timestamp=true format=time '
+                    'caps="audio/x-opus,channel-mapping-family=0,channels=2,rate=48000" '
+                    '! opusdec ! audioconvert ! audioresample ! autoaudiosink sync=false')
+                asrc = self.audio.get_by_name("asrc")
+                self.audio.set_state(Gst.State.PLAYING)
             while True:
                 h = f.read(5)
                 if len(h) < 5:
                     break
-                n, _flags = struct.unpack(">IB", h)
+                n, flags = struct.unpack(">IB", h)
                 data = f.read(n)
                 if len(data) < n:
                     break
+                if flags & 2:
+                    if asrc:
+                        asrc.emit("push-buffer", Gst.Buffer.new_wrapped(data))
+                    continue
                 src.emit("push-buffer", Gst.Buffer.new_wrapped(data))
             GLib.idle_add(self.ended, "The session ended.")
         except (ApiError, OSError, ValueError) as e:
@@ -1360,8 +1372,9 @@ class PlayerWindow(Adw.Window):
         return False
 
     def stop(self):
-        if getattr(self, "pipe", None):
-            self.pipe.set_state(Gst.State.NULL)
+        for p in (getattr(self, "pipe", None), getattr(self, "audio", None)):
+            if p:
+                p.set_state(Gst.State.NULL)
         if self.sock:
             try:
                 self.sock.close()

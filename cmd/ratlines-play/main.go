@@ -13,10 +13,12 @@
 //	                  {"t":"rel","dx":…,"dy":…}, {"t":"btn","b":1,"down":true},
 //	                  {"t":"wheel","dy":±1}, {"t":"key","k":"Return","down":true},
 //	                  {"t":"text","s":"…"}
-//	session → player: one JSON line {"codec","width","height","fps"}, then
-//	                  frames: 4-byte big-endian length, 1 flag byte (1 =
-//	                  keyframe), the frame (an AV1 temporal unit, or an H.264
-//	                  access unit in Annex B).
+//	session → player: one JSON line {"codec","width","height","fps","audio"},
+//	                  then frames: 4-byte big-endian length, 1 flag byte,
+//	                  the payload. Flag 1: a video keyframe; flag 2: audio
+//	                  (one Opus packet, 48 kHz stereo); otherwise a video
+//	                  frame (an AV1 temporal unit, or an H.264 access unit
+//	                  in Annex B).
 package main
 
 import (
@@ -75,13 +77,21 @@ func main() {
 		log.Print("stopping")
 		os.Exit(0)
 	}()
-	for _, c := range [][]string{{"pipewire"}, {"wireplumber"}} {
+	for _, c := range [][]string{{"pipewire"}, {"wireplumber"}, {"pipewire-pulse"}} {
 		cmd := exec.CommandContext(ctx, c[0], c[1:]...)
 		if err := cmd.Start(); err != nil {
 			log.Fatalf("%s: %v", c[0], err)
 		}
 		time.Sleep(time.Second)
 	}
+	// The game plays into a virtual device; players hear its monitor.
+	audio := exec.Command("pactl", "load-module", "module-null-sink", "sink_name=ratlines",
+		"sink_properties=device.description=Ratlines").Run() == nil &&
+		exec.Command("pactl", "set-default-sink", "ratlines").Run() == nil
+	if !audio {
+		log.Print("no sound: couldn't make the virtual sound device")
+	}
+	soundOK = audio
 	node, err := startGamescope(ctx, app)
 	if err != nil {
 		log.Fatal(err)
@@ -119,6 +129,9 @@ func main() {
 		}()
 	}
 }
+
+// soundOK: the virtual sound device exists.
+var soundOK bool
 
 var nodeRE = regexp.MustCompile(`stream available on node ID: (\d+)`)
 
@@ -216,13 +229,26 @@ func serve(ctx context.Context, c net.Conn, node int) {
 		return
 	}
 	defer enc.Wait()
-	hdr, _ := json.Marshal(map[string]any{"codec": codec, "width": *width, "height": *height, "fps": *fps})
+	hdr, _ := json.Marshal(map[string]any{"codec": codec, "width": *width, "height": *height, "fps": *fps, "audio": soundOK})
 	var wmu sync.Mutex
-	wmu.Lock()
-	_, err = c.Write(append(hdr, '\n'))
-	wmu.Unlock()
-	if err != nil {
+	if _, err = c.Write(append(hdr, '\n')); err != nil {
 		return
+	}
+	send := func(flag byte, payload []byte) error {
+		var h [5]byte
+		binary.BigEndian.PutUint32(h[:4], uint32(len(payload)))
+		h[4] = flag
+		wmu.Lock()
+		defer wmu.Unlock()
+		c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		if _, err := c.Write(h[:]); err != nil {
+			return err
+		}
+		_, err := c.Write(payload)
+		return err
+	}
+	if soundOK {
+		go sound(sctx, send)
 	}
 	log.Printf("player connected (%s)", codec)
 	go input(sctx, r)
@@ -231,19 +257,74 @@ func serve(ctx context.Context, c net.Conn, node int) {
 		split = splitH264
 	}
 	err = split(bufio.NewReaderSize(out, 1<<20), func(frame []byte, key bool) error {
-		var h [5]byte
-		binary.BigEndian.PutUint32(h[:4], uint32(len(frame)))
+		var flag byte
 		if key {
-			h[4] = 1
+			flag = 1
 		}
-		c.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		if _, err := c.Write(h[:]); err != nil {
-			return err
-		}
-		_, err := c.Write(frame)
-		return err
+		return send(flag, frame)
 	})
 	log.Printf("player gone: %v", err)
+}
+
+// --- sound
+
+// sound streams the virtual device's monitor as Opus packets (flag 2).
+func sound(ctx context.Context, send func(byte, []byte) error) {
+	cmd := exec.CommandContext(ctx, "gst-launch-1.0", "-q", "pulsesrc", "device=ratlines.monitor", "buffer-time=20000", "latency-time=10000",
+		"!", "audio/x-raw,rate=48000,channels=2", "!", "opusenc", "bitrate=128000", "frame-size=10",
+		"!", "oggmux", "max-delay=0", "max-page-delay=0", "!", "fdsink", "fd=1")
+	cmd.Stderr = os.Stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		log.Printf("sound: %v", err)
+		return
+	}
+	defer cmd.Wait()
+	n := 0
+	err = oggPackets(bufio.NewReader(out), func(p []byte) error {
+		n++
+		if n <= 2 { // OpusHead and OpusTags: the player knows the format
+			return nil
+		}
+		return send(2, p)
+	})
+	if ctx.Err() == nil {
+		log.Printf("sound stopped: %v", err)
+	}
+}
+
+// oggPackets reads Ogg pages and hands out the packets in them.
+func oggPackets(r *bufio.Reader, emit func([]byte) error) error {
+	var hdr [27]byte
+	var pkt []byte
+	for {
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return err
+		}
+		if string(hdr[:4]) != "OggS" {
+			return errors.New("ogg: lost sync")
+		}
+		segs := make([]byte, hdr[26])
+		if _, err := io.ReadFull(r, segs); err != nil {
+			return err
+		}
+		for _, l := range segs {
+			b := make([]byte, l)
+			if _, err := io.ReadFull(r, b); err != nil {
+				return err
+			}
+			pkt = append(pkt, b...)
+			if l < 255 { // the packet ends here
+				if err := emit(pkt); err != nil {
+					return err
+				}
+				pkt = nil
+			}
+		}
+	}
 }
 
 // --- framing

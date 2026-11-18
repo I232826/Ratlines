@@ -55,3 +55,24 @@ func TestSplitH264(t *testing.T) {
 		t.Fatalf("unit bytes:\n%x\n%x", out[0].frame, out[1].frame)
 	}
 }
+
+func TestOggPackets(t *testing.T) {
+	page := func(lacing []byte, data []byte) []byte {
+		h := []byte("OggS\x00\x00")
+		h = append(h, make([]byte, 20)...) // granule, serial, sequence, crc
+		h = append(h, byte(len(lacing)))
+		return append(append(h, lacing...), data...)
+	}
+	big := bytes.Repeat([]byte{7}, 300) // spans two lacing values
+	var s []byte
+	s = append(s, page([]byte{3, 255, 45}, append([]byte("abc"), big...))...)
+	s = append(s, page([]byte{2}, []byte("xy"))...)
+	var got [][]byte
+	oggPackets(bufio.NewReader(bytes.NewReader(s)), func(p []byte) error {
+		got = append(got, append([]byte(nil), p...))
+		return nil
+	})
+	if len(got) != 3 || string(got[0]) != "abc" || !bytes.Equal(got[1], big) || string(got[2]) != "xy" {
+		t.Fatalf("packets: %d %q", len(got), got)
+	}
+}
