@@ -83,6 +83,7 @@ const App = {
     if (hash === '#/login') return this.renderLogin();
     if (hash === '#/nodes') return this.renderPage('nodes', renderNodes);
     if (hash === '#/roles') return this.renderPage('roles', renderRoles);
+    if (hash === '#/netshares') return this.renderPage('netshares', renderNetshares);
     if (hash === '#/revocations') return this.renderPage('revocations', renderRevocations);
     if (hash === '#/topology') return this.renderPage('topology', renderTopology);
     if (hash.startsWith('#/chats')) return this.renderPage('chats', renderChats);
@@ -130,6 +131,7 @@ const App = {
       ['#/', 'Dashboard'],
       ['#/nodes', 'Nodes'],
       ['#/roles', 'Roles'],
+      ['#/netshares', 'Netshares'],
       ['#/revocations', 'Revocations'],
       ['#/topology', 'Topology'],
       ['#/chats', 'Chats'],
@@ -1037,3 +1039,100 @@ function donutChart(segments, total) {
 // Boot
 window.addEventListener('hashchange', () => App.render());
 App.render();
+
+// --- Netshares: what devices share through the mesh, and plain WireGuard
+// configs handed out for them.
+async function renderNetshares(container) {
+  const [policy, devs] = await Promise.all([this.api('/v1/admin/policy'), this.api('/v1/admin/devices')]);
+  const { el } = this;
+  const shares = policy.netshares || [];
+  const handouts = policy.handouts || [];
+  container.innerHTML = '';
+  container.appendChild(el('h1', null, 'Netshares'));
+  container.appendChild(el('p', { className: 'ap-hint' },
+    'A device shares a host, ports on a host, a whole subnet, or its internet connection (exit). Users route only that share into the mesh; ' +
+    'the gateway forwards exactly it and drops everything else. A device must agree: it refuses with -share=false, and is never an exit without -allow-exit.'));
+
+  const save = async (next, msgEl) => {
+    try {
+      await this.api('/v1/admin/policy', { method: 'PUT', body: JSON.stringify(next) });
+      this.render();
+    } catch (e) { msgEl.textContent = 'Not saved: ' + e.message; }
+  };
+
+  // The shares
+  const table = el('table', { className: 'table' },
+    el('thead', null, el('tr', null, ...['Name', 'Via', 'Kind', 'Target', 'Reached at', 'For', ''].map(h => el('th', null, h)))),
+    el('tbody', null, ...shares.map(sh => {
+      const del = el('button', { className: 'btn' }, 'Remove');
+      const msg = el('span', { className: 'ap-hint' });
+      del.onclick = () => {
+        if (!confirm('Remove share ' + sh.name + '? Its handed-out configs stop working too.')) return;
+        const next = JSON.parse(JSON.stringify(policy));
+        next.netshares = shares.filter(x => x.name !== sh.name);
+        next.handouts = handouts.filter(h => h.share !== sh.name);
+        save(next, msg);
+      };
+      return el('tr', null, el('td', null, sh.name), el('td', null, sh.via), el('td', null, sh.kind),
+        el('td', null, (sh.target || '—') + (sh.ports ? ' : ' + sh.ports.join(', ') : '')),
+        el('td', null, sh.kind === 'exit' ? 'internet' : sh.kind === 'subnet' ? sh.target : (sh.address || '(derived)')),
+        el('td', null, (sh.for || []).join(', ')), el('td', null, del, msg));
+    })));
+  const wrap = el('div', { className: 'table-wrap' });
+  wrap.appendChild(table);
+  container.appendChild(wrap);
+
+  // Add a share
+  const f = {
+    name: el('input', { placeholder: 'name, e.g. jellyfin' }),
+    via: el('select', null, ...devs.map(d => el('option', { value: d.name }, d.name))),
+    kind: el('select', null, ...['port', 'host', 'subnet', 'exit'].map(k => el('option', { value: k }, k))),
+    target: el('input', { placeholder: 'IP, or CIDR for a subnet' }),
+    ports: el('input', { placeholder: 'ports, e.g. 8096/tcp, 8920' }),
+    forr: el('input', { placeholder: 'roles, e.g. mobile, desktop (or *)' }),
+  };
+  const addMsg = el('span', { className: 'ap-hint' });
+  const add = el('button', { className: 'btn' }, 'Add share');
+  add.onclick = () => {
+    const list = v => v.split(',').map(x => x.trim()).filter(Boolean);
+    const sh = { name: f.name.value.trim(), via: f.via.value, kind: f.kind.value, for: list(f.forr.value) };
+    if (sh.kind !== 'exit') sh.target = f.target.value.trim();
+    if (sh.kind === 'port') sh.ports = list(f.ports.value);
+    const next = JSON.parse(JSON.stringify(policy));
+    next.netshares = [...shares, sh];
+    save(next, addMsg);
+  };
+  container.appendChild(el('h3', null, 'Add a share'));
+  container.appendChild(el('div', { className: 'ap-row' }, f.name, f.via, f.kind, f.target, f.ports, f.forr, add, addMsg));
+
+  // Handouts
+  container.appendChild(el('h3', null, 'Handed-out WireGuard configs'));
+  container.appendChild(el('p', { className: 'ap-hint' },
+    'For devices without Ratlines (a TV, a friend\'s laptop, the WireGuard app). Each reaches one share and nothing else. The config is shown once.'));
+  handouts.forEach(h => {
+    const rev = el('button', { className: 'btn' }, 'Revoke');
+    rev.onclick = async () => {
+      if (!confirm('Revoke ' + h.name + '?')) return;
+      await this.api('/v1/admin/handouts/' + encodeURIComponent(h.name), { method: 'DELETE' });
+      this.render();
+    };
+    container.appendChild(el('div', { className: 'ap-row' }, el('label', null, h.name), el('span', null, h.share + ' · ' + h.address), rev));
+  });
+  const hName = el('input', { placeholder: 'name, e.g. living-room-tv' });
+  const hShare = el('select', null, ...shares.map(sh => el('option', { value: sh.name }, sh.name)));
+  const hMsg = el('span', { className: 'ap-hint' });
+  const out = el('pre', { className: 'handout-config', style: 'display:none' });
+  const hBtn = el('button', { className: 'btn' }, 'Hand out a config');
+  hBtn.onclick = async () => {
+    try {
+      const r = await this.api('/v1/admin/handouts', { method: 'POST', body: JSON.stringify({ name: hName.value.trim(), share: hShare.value }) });
+      out.textContent = r.config;
+      out.style.display = 'block';
+      const dl = el('a', { className: 'btn', download: r.name + '.conf', href: 'data:text/plain;charset=utf-8,' + encodeURIComponent(r.config) }, 'Download ' + r.name + '.conf');
+      hMsg.textContent = 'Shown once — save it now. ';
+      hMsg.appendChild(dl);
+    } catch (e) { hMsg.textContent = 'Not created: ' + e.message; }
+  };
+  if (shares.length) container.appendChild(el('div', { className: 'ap-row' }, hName, hShare, hBtn, hMsg));
+  container.appendChild(out);
+}

@@ -31,7 +31,7 @@ FAIL=0
 cleanup() {
   echo
   echo "--- cleaning up ---"
-  for c in coord nas other site $NODES; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
+  for c in coord nas other site outsider $NODES; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
   docker network rm "$NET" "$LAN" "$WAN" >/dev/null 2>&1 || true
   docker run --rm -v "$WORK:/w" alpine:3.20 sh -c 'rm -rf /w/*' >/dev/null 2>&1
   rm -rf "$WORK"
@@ -174,6 +174,24 @@ check "...but the exit's LAN stays unreachable through it" no nas_page roam 192.
 check "phone (no exit chosen) can't reach the website"     no site phone
 check "gw never consented (-allow-exit): no exit rules"     no docker exec "$P-gw" sh -c '(iptables -S RL-NS-FWD || iptables-legacy -S RL-NS-FWD) 2>/dev/null | grep -q "! -o rat0"'
 check "roam2, sent to that exit, gets no internet (fails closed)" no site roam2
+
+echo
+echo "=== a handed-out WireGuard config, on a device without Ratlines ==="
+RESP=$(docker exec "$P-coord" curl -s -H "Authorization: Bearer t" -d '{"name":"tv","share":"web"}' http://localhost:8080/v1/admin/handouts)
+CONF=$(echo "$RESP" | jq -r .config)
+echo "$CONF" | grep -q "PrivateKey" && ok "the coordinator hands out a config for \"web\"" || bad "no config: $RESP"
+check "the policy keeps only its public key" no bash -c "docker exec $P-coord curl -s -H 'Authorization: Bearer t' http://localhost:8080/v1/admin/policy | grep -q \"$(echo "$CONF" | awk '/PrivateKey/{print $3}')\""
+# A plain container: just the wg tool, set up from the config by hand.
+docker run -d --name "$P-outsider" --network "$NET" --cap-add NET_ADMIN "$IMAGE" sleep 3600 >/dev/null
+PK=$(echo "$CONF" | awk '/PrivateKey/{print $3}'); ADDR=$(echo "$CONF" | awk '/^Address/{print $3}')
+PUB=$(echo "$CONF" | awk '/^PublicKey/{print $3}'); EP=$(echo "$CONF" | awk '/^Endpoint/{print $3}'); AIP=$(echo "$CONF" | awk '/^AllowedIPs/{print $3}')
+docker exec "$P-outsider" sh -c "echo $PK > /k && ip link add wg0 type wireguard && wg set wg0 private-key /k && ip addr add $ADDR dev wg0 && \
+  wg set wg0 peer $PUB endpoint $EP allowed-ips $AIP persistent-keepalive 25 && ip link set wg0 up && ip route add $AIP dev wg0"
+eventually "the outsider reaches the NAS page through its config" 40 nas_page outsider "$WEB"
+check "...and nothing else: the other LAN host (forged route)" no bash -c "docker exec $P-outsider sh -c 'wg set wg0 peer $PUB allowed-ips $AIP,192.168.77.0/24 && ip route add 192.168.77.0/24 dev wg0' && docker exec $P-outsider curl -s -m 4 http://192.168.77.30/ | grep -q other"
+docker exec "$P-coord" curl -s -X DELETE -H "Authorization: Bearer t" http://localhost:8080/v1/admin/handouts/tv >/dev/null
+revoked() { ! nas_page outsider "$WEB"; }
+eventually "revoked: the outsider is cut off" 30 revoked
 
 echo
 echo "======================================="

@@ -99,6 +99,9 @@ type Policy struct {
 	// Netshares are things devices share through the mesh (see
 	// netshare.go). Like the roles, they're local policy, never gossiped.
 	Netshares []Netshare `json:"netshares,omitempty"`
+	// Handouts are plain WireGuard configs given to non-Ratlines devices,
+	// each for one share.
+	Handouts []Handout `json:"handouts,omitempty"`
 }
 
 // Lookup returns the named role, or false if it isn't defined.
@@ -137,6 +140,9 @@ func (p Policy) Validate() error {
 		}
 	}
 	if err := p.validateNetshares(); err != nil {
+		return err
+	}
+	if err := p.validateHandouts(); err != nil {
 		return err
 	}
 	for _, r := range p.Roles {

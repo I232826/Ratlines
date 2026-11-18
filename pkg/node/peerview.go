@@ -99,6 +99,19 @@ func BuildPeers(n coord.Network, self string, opts PeerOptions) ([]mesh.Peer, er
 			AllowedIPs: extra,
 		})
 	}
+	// Handed-out configs for shares this device is the gateway for: plain
+	// WireGuard peers, dialling in, allowed only their own address.
+	for _, h := range n.Policy.HandoutsVia(self) {
+		key, err := wgtypes.ParseKey(h.PublicKey)
+		if err != nil {
+			continue
+		}
+		a, err := netip.ParseAddr(h.Address)
+		if err != nil {
+			continue
+		}
+		peers = append(peers, mesh.Peer{PublicKey: key, AllowedIPs: []net.IPNet{{IP: a.AsSlice(), Mask: net.CIDRMask(32, 32)}}})
+	}
 	return peers, nil
 }
 
@@ -141,6 +154,10 @@ func ShareRoutes(n coord.Network, self string) []netip.Prefix {
 			out = append(out, s.Prefix())
 		}
 	}
+	// A gateway with handed-out clients routes replies back to them.
+	if len(n.Policy.HandoutsVia(self)) > 0 {
+		out = append(out, roles.HandoutNet)
+	}
 	return out
 }
 
@@ -157,6 +174,11 @@ func ShareUsers(n coord.Network, self string) ([]roles.Netshare, map[string][]ne
 			if ip := net.ParseIP(d.MeshIP); ip != nil {
 				users[s.Name] = append(users[s.Name], ip)
 			}
+		}
+	}
+	for _, h := range n.Policy.HandoutsVia(self) {
+		if ip := net.ParseIP(h.Address); ip != nil {
+			users[h.Share] = append(users[h.Share], ip)
 		}
 	}
 	return shares, users

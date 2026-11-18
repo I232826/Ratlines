@@ -219,3 +219,90 @@ func (p Policy) validateNetshares() error {
 	}
 	return nil
 }
+
+// Handout is a plain WireGuard config handed to a device that doesn't run
+// Ratlines (a TV, a friend's laptop, a phone with just the WireGuard
+// app). It reaches exactly one share, through that share's gateway, and
+// nothing else. Only its public key is kept; the private key is given out
+// once, in the config.
+type Handout struct {
+	Name      string `json:"name"`
+	Share     string `json:"share"`
+	PublicKey string `json:"public_key"`
+	// Address is the client's address, in HandoutNet.
+	Address string `json:"address"`
+}
+
+// HandoutNet is where handed-out clients get their addresses: inside the
+// mesh range (so gateways treat them like mesh traffic), away from the
+// devices' own addresses.
+var HandoutNet = netip.MustParsePrefix("10.44.192.0/18")
+
+// HandoutsVia lists the handouts whose share this device is the gateway for.
+func (p Policy) HandoutsVia(device string) []Handout {
+	via := map[string]bool{}
+	for _, s := range p.SharesVia(device) {
+		via[s.Name] = true
+	}
+	var out []Handout
+	for _, h := range p.Handouts {
+		if via[h.Share] {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// Share returns the named share.
+func (p Policy) Share(name string) (Netshare, bool) {
+	for _, s := range p.Netshares {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return Netshare{}, false
+}
+
+// NextHandoutAddress is the first free address in HandoutNet.
+func (p Policy) NextHandoutAddress() (netip.Addr, bool) {
+	used := map[netip.Addr]bool{}
+	for _, h := range p.Handouts {
+		if a, err := netip.ParseAddr(h.Address); err == nil {
+			used[a] = true
+		}
+	}
+	for a := HandoutNet.Addr().Next(); HandoutNet.Contains(a); a = a.Next() {
+		if b := a.As4(); b[3] == 0 || b[3] == 255 {
+			continue
+		}
+		if !used[a] {
+			return a, true
+		}
+	}
+	return netip.Addr{}, false
+}
+
+func (p Policy) validateHandouts() error {
+	names, addrs, keys := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, h := range p.Handouts {
+		if h.Name == "" || names[h.Name] {
+			return fmt.Errorf("roles: handout needs a unique name (%q)", h.Name)
+		}
+		names[h.Name] = true
+		if _, ok := p.Share(h.Share); !ok {
+			return fmt.Errorf("roles: handout %q: no share %q", h.Name, h.Share)
+		}
+		a, err := netip.ParseAddr(h.Address)
+		if err != nil || !HandoutNet.Contains(a) {
+			return fmt.Errorf("roles: handout %q: address must be in %s", h.Name, HandoutNet)
+		}
+		if addrs[h.Address] || keys[h.PublicKey] {
+			return fmt.Errorf("roles: handout %q: address or key used twice", h.Name)
+		}
+		addrs[h.Address], keys[h.PublicKey] = true, true
+		if len(h.PublicKey) != 44 {
+			return fmt.Errorf("roles: handout %q: bad public key", h.Name)
+		}
+	}
+	return nil
+}
