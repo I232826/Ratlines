@@ -3,6 +3,7 @@ package coord
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -211,6 +212,38 @@ func (s *Server) handlePanic(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Revoke(d.PublicKey)
 	s.broadcast(Event{Type: "revoke", Data: map[string]string{"name": d.Name, "public_key": d.PublicKey, "reason": "panic: revoked by the device itself"}})
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleQuarantineSelf: a device quarantining itself (autopanic). Like
+// panic, it needs a request signed by the device; unlike panic, an admin
+// can undo it.
+func (s *Server) handleQuarantineSelf(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	p, err := s.principal(r)
+	if err != nil || p.device == "" {
+		http.Error(w, "unauthorized: needs a request signed by the device itself", http.StatusUnauthorized)
+		return
+	}
+	s.mu.RLock()
+	d, ok := s.net.Device(p.device)
+	s.mu.RUnlock()
+	if !ok {
+		http.Error(w, "unknown device", http.StatusNotFound)
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	reason := "autopanic: quarantined by the device itself"
+	if body.Reason != "" {
+		reason = "autopanic: " + body.Reason
+	}
+	s.Quarantine(d.PublicKey, reason)
 	w.WriteHeader(http.StatusOK)
 }
 

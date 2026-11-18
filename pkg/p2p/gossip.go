@@ -605,6 +605,25 @@ func (g *Gossip) RevokeSelf(reason string) error {
 	return nil
 }
 
+// LastHeard is when a valid record last arrived from another device.
+func (g *Gossip) LastHeard() time.Time {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.lastHeardAny
+}
+
+// QuarantineSelf quarantines this device (autopanic). Any node accepts it,
+// since the tombstone carries this device's own certificate.
+func (g *Gossip) QuarantineSelf(reason string) error {
+	ts, err := revocation.SignSelf(revocation.KindQuarantine, g.deviceCert, reason, g.signer)
+	if err != nil {
+		return err
+	}
+	g.revoked.Add(ts)
+	g.publishSoon()
+	return nil
+}
+
 func (g *Gossip) issue(kind revocation.Kind, publicKey, reason string) error {
 	if !g.canRevoke() {
 		return fmt.Errorf("p2p: this device's roles don't grant revoke or admin")

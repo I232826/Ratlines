@@ -54,6 +54,10 @@ type Role struct {
 	// ActionQuarantine (default; an admin can restore the device) or
 	// ActionHardRevoke (permanent; the device must re-enroll).
 	TimeoutAction TimeoutAction `json:"timeout_action,omitempty"`
+
+	// Autopanic is what a device with this role does on its own when it
+	// looks lost or seized (see autopanic.go). Nil: nothing.
+	Autopanic *Autopanic `json:"autopanic,omitempty"`
 }
 
 // TimeoutAction is the dead-man's switch response.
@@ -124,6 +128,9 @@ func (p Policy) Validate() error {
 		case "", ActionQuarantine, ActionHardRevoke:
 		default:
 			return fmt.Errorf("roles: role %q: timeout_action must be %q or %q", r.Name, ActionQuarantine, ActionHardRevoke)
+		}
+		if err := r.Autopanic.validate(r.Name); err != nil {
+			return err
 		}
 	}
 	for _, r := range p.Roles {

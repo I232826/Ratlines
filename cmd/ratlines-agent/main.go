@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -61,6 +62,8 @@ func main() {
 		recoverID = flag.Bool("recover", false, "restore an identity into the state dir: -recover BACKUP, or -recover SHARE SHARE... (with at least K shares)")
 		overwrite = flag.Bool("overwrite", false, "with -recover: replace an identity already in the state dir")
 		btSpec    = flag.String("bluetooth", "auto", "gossip network state over Bluetooth when IP is down (decentralized mode): auto (if an adapter is up), off, or an adapter like hci0")
+		apCancel  = flag.Bool("autopanic-cancel", false, "tell the running agent all is well: stops autopanic countdowns")
+		apStatus  = flag.Bool("autopanic", false, "show this device's autopanic settings and any countdowns")
 		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
@@ -99,6 +102,32 @@ func main() {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
+		}
+		return
+	}
+
+	if *apCancel || *apStatus {
+		c := agentapi.Client(controlSocket(dir, *ctlSocket))
+		var resp *http.Response
+		if *apCancel {
+			resp, err = c.Post("http://agent/autopanic/cancel", "application/json", nil)
+		} else {
+			resp, err = c.Get("http://agent/autopanic")
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "can't reach the running agent:", err)
+			os.Exit(1)
+		}
+		defer resp.Body.Close()
+		if err := agentapi.ReadError(resp); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if *apCancel {
+			fmt.Println("autopanic: countdowns stopped, clocks reset")
+		} else {
+			io.Copy(os.Stdout, resp.Body)
+			fmt.Println()
 		}
 		return
 	}
@@ -238,6 +267,21 @@ func main() {
 		}
 		os.Exit(0)
 	}
+	guard := agent.NewGuard(n, api, agent.LinuxTriggers, logger)
+	guard.SSID = currentSSID
+	if rt != nil {
+		guard.Contact = rt.Gossip().LastHeard
+	}
+	guard.Wipe = func() {
+		logger.Warn("AUTOPANIC: wiping keys and shutting down")
+		agent.Wipe(dir, logger)
+		if err := link.Delete(); err != nil {
+			logger.Warn("could not remove the WireGuard interface", "err", err)
+		}
+		os.Exit(0)
+	}
+	go guard.Run(ctx)
+
 	if err := agentapi.Serve(ctx, api.Handler(), controlSocket(dir, *ctlSocket), *ctlOwner); err != nil {
 		logger.Warn("control API unavailable", "err", err)
 	} else {

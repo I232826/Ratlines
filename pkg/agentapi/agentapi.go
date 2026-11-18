@@ -76,6 +76,9 @@ type Chat interface {
 type Safety interface {
 	// Panic revokes this device; the caller then wipes and exits.
 	Panic(ctx context.Context) error
+	// QuarantineSelf quarantines this device (autopanic); an admin can
+	// restore it.
+	QuarantineSelf(ctx context.Context, reason string) error
 	Quarantine(ctx context.Context, name string) error
 	Restore(ctx context.Context, name string) error
 	Revoke(ctx context.Context, name string) error
@@ -97,6 +100,16 @@ type Server struct {
 	AfterPanic func()       // wipe keys, remove the interface, exit
 	// Bluetooth reports Bluetooth gossip (nil: off).
 	Bluetooth func() *Bluetooth
+	// Autopanic reports and cancels this device's autopanic (nil: none).
+	Autopanic AutopanicControl
+}
+
+// AutopanicControl is the agent's autopanic guard, as the API sees it.
+type AutopanicControl interface {
+	// Status is the settings in force and any countdowns.
+	Status() any
+	// Cancel is the owner saying all is well.
+	Cancel()
 }
 
 // Bluetooth is this device's Bluetooth gossip: its address and the
@@ -129,6 +142,21 @@ func (s *Server) Handler() http.Handler {
 			HasAdmin  bool       `json:"has_admin"`
 			Bluetooth *Bluetooth `json:"bluetooth,omitempty"`
 		}{st, s.Mode, s.Chat != nil, s.Admin != nil, bt})
+	})
+	mux.HandleFunc("GET /autopanic", func(w http.ResponseWriter, r *http.Request) {
+		if s.Autopanic == nil {
+			writeJSON(w, http.StatusOK, struct{}{})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Autopanic.Status())
+	})
+	mux.HandleFunc("POST /autopanic/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if s.Autopanic == nil {
+			http.Error(w, "no autopanic", http.StatusNotFound)
+			return
+		}
+		s.Autopanic.Cancel()
+		writeJSON(w, http.StatusOK, struct{}{})
 	})
 	mux.HandleFunc("GET /devices", func(w http.ResponseWriter, r *http.Request) {
 		n := s.Node.Network()

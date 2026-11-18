@@ -131,11 +131,22 @@ func TestSelfRevocation(t *testing.T) {
 		t.Error("a device revoked someone else using its own cert")
 	}
 
-	// A device can't quarantine or restore itself this way.
-	q, _ := Sign(KindQuarantine, c.PublicKey, "", dev)
-	q.Cert = &c
-	if err := q.Verify(anchors, nil); err == nil {
-		t.Error("a device quarantined itself with a self cert")
+	// It may quarantine itself (autopanic)…
+	q, err := SignSelf(KindQuarantine, c, "autopanic", dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Verify(anchors, nil); err != nil {
+		t.Errorf("self-quarantine rejected: %v", err)
+	}
+	// …but never restore itself, however the tombstone is made.
+	if _, err := SignSelf(KindRestore, c, "", dev); err == nil {
+		t.Error("SignSelf made a self-restore")
+	}
+	r, _ := Sign(KindRestore, c.PublicKey, "", dev)
+	r.Cert = &c
+	if err := r.Verify(anchors, nil); err == nil {
+		t.Error("a device restored itself with a self cert")
 	}
 
 	// A cert from an untrusted owner doesn't count.

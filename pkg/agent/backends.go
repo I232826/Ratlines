@@ -99,6 +99,10 @@ func (s coordSafety) Panic(ctx context.Context) error {
 	return coordChat(s).do(ctx, http.MethodPost, "/v1/panic", nil, nil)
 }
 
+func (s coordSafety) QuarantineSelf(ctx context.Context, reason string) error {
+	return coordChat(s).do(ctx, http.MethodPost, "/v1/quarantine-self", map[string]string{"reason": reason}, nil)
+}
+
 func (s coordSafety) key(name string) (string, error) {
 	n, err := s.src.FetchAdmin()
 	if err != nil {
@@ -221,6 +225,10 @@ type p2pSafety struct{ g *p2p.Gossip }
 
 func (s p2pSafety) Panic(context.Context) error {
 	return s.g.RevokeSelf("panic: revoked by the device itself")
+}
+
+func (s p2pSafety) QuarantineSelf(_ context.Context, reason string) error {
+	return s.g.QuarantineSelf("autopanic: " + reason)
 }
 
 func (s p2pSafety) withKey(name string, do func(key string) error) error {

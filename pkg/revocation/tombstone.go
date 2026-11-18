@@ -77,7 +77,15 @@ func SignTombstone(revokedKey, reason string, signer *cert.SigningIdentity) (Tom
 // carries the device's cert so any node can check the issuer really is
 // that device, without needing the issuer to hold revoke rights.
 func SignSelfRevocation(deviceCert cert.Certificate, reason string, signer *cert.SigningIdentity) (Tombstone, error) {
-	t, err := Sign(KindRevoke, deviceCert.PublicKey, reason, signer)
+	return SignSelf(KindRevoke, deviceCert, reason, signer)
+}
+
+// SignSelf is a device revoking or quarantining itself (autopanic).
+func SignSelf(kind Kind, deviceCert cert.Certificate, reason string, signer *cert.SigningIdentity) (Tombstone, error) {
+	if kind == KindRestore {
+		return Tombstone{}, fmt.Errorf("revocation: a device can't restore itself")
+	}
+	t, err := Sign(kind, deviceCert.PublicKey, reason, signer)
 	if err != nil {
 		return t, err
 	}
@@ -141,10 +149,10 @@ func (t Tombstone) Verify(anchors cert.TrustAnchors, revokers []string) error {
 			}
 		}
 	}
-	// Self-revocation: the attached cert, signed by an owner, binds the
-	// issuing signing key to the revoked WireGuard key. Only for revoke —
-	// a device can't quarantine or restore itself.
-	if !trusted && t.Kind == KindRevoke && t.Cert != nil &&
+	// Self-revocation and self-quarantine (panic, autopanic): the attached
+	// cert, signed by an owner, binds the issuing signing key to the
+	// revoked WireGuard key. A device can't restore itself.
+	if !trusted && (t.Kind == KindRevoke || t.Kind == KindQuarantine) && t.Cert != nil &&
 		t.Cert.Verify(anchors) == nil && t.Cert.SigningKey == t.Issuer && t.Cert.PublicKey == t.RevokedKey {
 		trusted = true
 	}

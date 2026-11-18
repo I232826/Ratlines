@@ -52,9 +52,10 @@ func (f *fakeChat) SetRoom(context.Context, string, string) error { return nil }
 
 type fakeSafety struct{ panicked atomic.Bool }
 
-func (f *fakeSafety) Panic(context.Context) error              { f.panicked.Store(true); return nil }
-func (f *fakeSafety) Quarantine(context.Context, string) error { return nil }
-func (f *fakeSafety) Restore(context.Context, string) error    { return nil }
+func (f *fakeSafety) Panic(context.Context) error                  { f.panicked.Store(true); return nil }
+func (f *fakeSafety) QuarantineSelf(context.Context, string) error { return nil }
+func (f *fakeSafety) Quarantine(context.Context, string) error     { return nil }
+func (f *fakeSafety) Restore(context.Context, string) error        { return nil }
 func (f *fakeSafety) Revoke(_ context.Context, name string) error {
 	if name == "ghost" {
 		return ErrNotFound

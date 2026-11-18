@@ -408,6 +408,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/network", s.handleNetwork)
 	mux.HandleFunc("/v1/announce", s.handleAnnounce)
 	mux.HandleFunc("/v1/panic", s.handlePanic)
+	mux.HandleFunc("/v1/quarantine-self", s.handleQuarantineSelf)
 	mux.HandleFunc("/v1/relay", s.handleRelay)
 	mux.Handle("/v1/admin/", s.adminHandler())
 	mux.Handle("/v1/admin/rooms", s.chatHandler())
