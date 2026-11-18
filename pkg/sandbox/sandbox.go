@@ -140,7 +140,9 @@ func RunArgs(s Spec, gpu []string) []string {
 		a = append(a, "--label=ratlines."+k+"="+v)
 	}
 	if s.DataDir != "" {
-		a = append(a, "--volume="+s.DataDir+":/data:U", "--workdir=/data")
+		// U: owned by the container's root; Z: SELinux label for this
+		// container only (ignored without SELinux).
+		a = append(a, "--volume="+s.DataDir+":/data:U,Z", "--workdir=/data")
 	}
 	devs := append([]string(nil), s.Devices...)
 	if s.GPU {
@@ -178,7 +180,11 @@ func (r Runner) cmd(ctx context.Context, args ...string) (*exec.Cmd, error) {
 		if os.Geteuid() == 0 {
 			return nil, errors.New("sandbox: refusing to run guests' containers as root; set a sandbox user")
 		}
-		return exec.CommandContext(ctx, podman, args...), nil
+		c := exec.CommandContext(ctx, podman, args...)
+		if conf, err := podmanConf(); err == nil {
+			c.Env = append(os.Environ(), "CONTAINERS_CONF_OVERRIDE="+conf)
+		}
+		return c, nil
 	}
 	u, err := user.Lookup(r.User)
 	if err != nil {
@@ -189,12 +195,32 @@ func (r Runner) cmd(ctx context.Context, args ...string) (*exec.Cmd, error) {
 	}
 	c := exec.CommandContext(ctx, "runuser", append([]string{"-u", r.User, "--", podman}, args...)...)
 	c.Env = append(os.Environ(), "XDG_RUNTIME_DIR=/run/user/"+u.Uid, "HOME="+u.HomeDir)
+	if conf, err := podmanConf(); err == nil {
+		c.Env = append(c.Env, "CONTAINERS_CONF_OVERRIDE="+conf)
+	}
 	if fi, err := os.Stat(u.HomeDir); err == nil && fi.IsDir() {
 		c.Dir = u.HomeDir
 	} else {
 		c.Dir = "/"
 	}
 	return c, nil
+}
+
+// podmanConf is Podman's configuration for sandboxes: no default
+// sysctls, which Podman would otherwise write into the prepared network
+// namespace, where the container's nested user namespace may not
+// (OCI permission denied, seen on Fedora).
+func podmanConf() (string, error) {
+	p := filepath.Join(os.TempDir(), "ratlines-podman.conf")
+	want := "[containers]\ndefault_sysctls = []\n"
+	if b, err := os.ReadFile(p); err == nil && string(b) == want {
+		return p, nil
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, []byte(want), 0o644); err != nil {
+		return "", err
+	}
+	return p, os.Rename(tmp, p)
 }
 
 func (r Runner) run(ctx context.Context, args ...string) (string, error) {

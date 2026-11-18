@@ -15,7 +15,7 @@ func TestRunArgsLockDown(t *testing.T) {
 	a := RunArgs(s, []string{"/dev/dri/renderD128"})
 	for _, must := range []string{"--userns=auto", "--network=none", "--cap-drop=all", "--security-opt=no-new-privileges", "--read-only",
 		"--cpus=2", "--memory=2048m", "--pids-limit=512", "--device=/dev/dri/renderD128", "--device=/dev/input/event40",
-		"--volume=/var/lib/ratlines/guests/x:/data:U"} {
+		"--volume=/var/lib/ratlines/guests/x:/data:U,Z"} {
 		if !slices.Contains(a, must) {
 			t.Errorf("missing %s in %v", must, a)
 		}
