@@ -41,6 +41,32 @@ workloads only go to:
 
 Ratlines will say which is which; it won't pretend.
 
+## Owners: pseudonymous, but real
+
+Sharing needs to know *whose* devices are whose: for grants, for
+quotas, for egress, and for the record a host keeps. Real names would
+defeat the purpose, so owners are pseudonyms tied to keys:
+
+- **A user key per person, numbered.** Every person has a user key
+  (Ed25519). Their **user number** is derived from it (a short hash), and
+  their **username** is chosen freely, e.g. `burrowfox #48213`. The name
+  can be anything and needn't be unique; the number is what can't be
+  faked or reused, because it *is* the key.
+- **Devices carry their owner.** A device's certificate names its owner
+  (user number + username), signed when the device is enrolled. The user
+  key also signs "this device is mine", so ownership can be checked even
+  across networks.
+- **No real identity is stored.** With sign-in enrollment, the
+  GitHub/Google/Microsoft account only gates joining. It's never written
+  into a certificate or shown to other members.
+- **Unlinkable by default.** A person uses a separate user key per
+  network, so networks can't link them. They can deliberately use the
+  same key in several networks so their reputation carries over.
+
+Owners are what grants, quotas and fair-exchange accounting count, so
+nobody gets around a limit by splitting their use across devices. They're
+also what a host's private record names.
+
 ## Never the host's line: bring your own egress
 
 In Germany (and elsewhere) the owner of an internet connection gets the
@@ -52,11 +78,18 @@ isn't a setting a guest can change; it's how guest workloads are wired:
 - **No route out of the host.** A guest's workload (a container, a VM, a
   download job) gets no route to the internet through the host. Its
   network namespace has exactly one way out: a tunnel through Ratlines
-  back to the **guest's own device**.
-- **The guest is its own exit.** That device acts as the exit for its
-  own workloads only, and nothing else. Downloads leave from the guest's
-  connection, with the guest's IP.
-- **Offline means no internet.** If the guest's device is offline, the
+  to an egress the **guest** chose. In order of preference:
+  1. **One of the guest's own devices:** their PC, or one of their own
+     servers in any of their networks (same owner number). It acts as
+     the exit for its owner's workloads only.
+  2. **A community exit:** a device whose owner has explicitly
+     volunteered to be an exit for others, knowing what that means. It's
+     shown with its owner, its rules and its limits.
+  3. **None:** the workload has no internet.
+- **Who is accountable.** Downloads leave from the chosen egress's
+  connection, never the host's. With option 1 that's the guest's own
+  line and IP.
+- **Offline means no internet.** If the chosen egress is offline, the
   workload has no internet. It fails closed and never falls back to the
   host's line.
 - **Enforced on the host:** the workload's namespace routes only into
@@ -143,15 +176,17 @@ an exit.
 1. Netshare (shares with their own addresses, exits, hand-out configs,
    Android). The "exit for my own workloads only" mode is built here too,
    ready for compute.
-2. Offers & grants + quotas: the general "who may use what of mine" layer.
-3. Zero-knowledge cloud (client-side keys, erasure coding, proofs,
+2. Owners: user keys, user numbers, owner in device certificates,
+   community exits as an explicit opt-in.
+3. Offers & grants + quotas: the general "who may use what of mine" layer.
+4. Zero-knowledge cloud (client-side keys, erasure coding, proofs,
    repair).
-4. GPU/AI endpoint sharing (netshare + grants + quotas: a quick, useful
+5. GPU/AI endpoint sharing (netshare + grants + quotas: a quick, useful
    win).
-5. Compute sharing (sandboxed, metered).
-6. Federation between networks.
-7. Fair-exchange accounting.
-8. Host hardening (TPM), continuously alongside.
+6. Compute sharing (sandboxed, metered).
+7. Federation between networks.
+8. Fair-exchange accounting.
+9. Host hardening (TPM), continuously alongside.
 
 Each step is checked against the table above before it ships: what can a
 curious host, a malicious guest, a thief and an eavesdropper each do?
