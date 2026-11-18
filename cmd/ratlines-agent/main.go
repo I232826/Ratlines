@@ -75,6 +75,16 @@ func main() {
 		resBook   = flag.String("book", "", "book an exclusive resource: NAME or NAME:MINUTES (default 60), now or -at")
 		resAt     = flag.String("at", "", "with -book: start at \"YYYY-MM-DD HH:MM\" local time")
 		resFree   = flag.String("release", "", "release a booking (its ID)")
+		zkPut     = flag.String("zk-put", "", "store a file in the zero-knowledge cloud: encrypted here, coded k-of-n over the storage nodes")
+		zkGet     = flag.String("zk-get", "", "fetch a file from the zero-knowledge cloud (to -o, or stdout)")
+		zkOut     = flag.String("o", "", "with -zk-get: write to this file")
+		zkName    = flag.String("zk-name", "", "with -zk-put: the name to store it under (default: the file's base name)")
+		zkLs      = flag.Bool("zk-ls", false, "list your files in the zero-knowledge cloud")
+		zkRm      = flag.String("zk-rm", "", "delete a file from the zero-knowledge cloud")
+		zkCheck   = flag.Bool("zk-check", false, "challenge every storage node to prove it still holds its pieces, and rebuild lost ones")
+		zkNodes   = flag.String("zk-nodes", os.Getenv("RATLINES_STORAGE_NODES"), "storage nodes for the zero-knowledge cloud, comma-separated URLs (env RATLINES_STORAGE_NODES)")
+		zkK       = flag.Int("zk-k", 3, "pieces needed to rebuild (k)")
+		zkM       = flag.Int("zk-m", 2, "extra pieces: how many nodes may vanish (n-k)")
 		offList   = flag.Bool("offers", false, "list what this machine offers, its grants and their use")
 		offAdd    = flag.String("add-offer", "", "offer a share from this machine: a netshare as JSON, e.g. '{\"name\":\"jellyfin\",\"kind\":\"port\",\"target\":\"192.168.1.20\",\"ports\":[\"8096/tcp\"]}'")
 		offDel    = flag.String("remove-offer", "", "stop offering a share (and drop its grants)")
@@ -125,6 +135,15 @@ func main() {
 			err = runBackup(dir, *backupTo, *backupK)
 		}
 		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *zkPut != "" || *zkGet != "" || *zkLs || *zkRm != "" || *zkCheck {
+		if err := runZK(dir, zkCLI{put: *zkPut, name: *zkName, get: *zkGet, out: *zkOut, ls: *zkLs, rm: *zkRm, check: *zkCheck,
+			nodes: *zkNodes, k: *zkK, m: *zkM}); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

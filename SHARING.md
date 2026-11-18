@@ -265,8 +265,9 @@ a VM with GPU passthrough. These are **exclusive resources**:
    via Sunshine/Moonlight over a netshare).
 3. ✓ Offers & grants + quotas: the general "who may use what of mine" layer
    (coordinator mode; gossip discovery comes with federation).
-4. Zero-knowledge cloud (client-side keys, erasure coding, proofs,
-   repair).
+4. ◐ Zero-knowledge cloud (client-side keys, erasure coding, proofs,
+   repair): done in the agent (`-zk-*`); app and web-cloud integration and
+   CRDT metadata still to come.
 5. GPU/AI endpoint sharing (netshare + grants + quotas: a quick, useful
    win).
 6. Compute sharing (sandboxed, metered).

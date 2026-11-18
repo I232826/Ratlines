@@ -11,6 +11,8 @@
 //	GET    /blobs/{sha256}   fetch
 //	HEAD   /blobs/{sha256}   exists?
 //	DELETE /blobs/{sha256}   remove
+//	POST   /prove/{sha256}   body: a hex nonce → hex SHA-256(nonce ‖ blob):
+//	                         proof the node still holds the blob
 //	GET    /health           {"free": bytes, "blobs": n}
 //
 // Every request needs the shared bearer token the cloud server holds.
@@ -73,6 +75,10 @@ func (s *Store) Handler() http.Handler {
 		}
 		if r.URL.Path == "/health" {
 			s.health(w)
+			return
+		}
+		if h, ok := strings.CutPrefix(r.URL.Path, "/prove/"); ok && r.Method == http.MethodPost && validHash(h) {
+			s.prove(w, r, h)
 			return
 		}
 		hash, ok := strings.CutPrefix(r.URL.Path, "/blobs/")
@@ -178,4 +184,28 @@ func freeBytes(dir string) (uint64, error) {
 		return 0, err
 	}
 	return st.Bavail * uint64(st.Bsize), nil
+}
+
+// prove answers a storage challenge: only a node holding the blob can
+// hash it together with a nonce it has never seen.
+func (s *Store) prove(w http.ResponseWriter, r *http.Request, hash string) {
+	raw, _ := io.ReadAll(io.LimitReader(r.Body, 128))
+	nonce, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(nonce) < 16 {
+		http.Error(w, "nonce: at least 16 bytes, hex", http.StatusBadRequest)
+		return
+	}
+	f, err := os.Open(s.path(hash))
+	if err != nil {
+		http.Error(w, "no such blob", http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+	h := sha256.New()
+	h.Write(nonce)
+	if _, err := io.Copy(h, f); err != nil {
+		http.Error(w, "read failed", http.StatusInternalServerError)
+		return
+	}
+	fmt.Fprint(w, hex.EncodeToString(h.Sum(nil)))
 }

@@ -1,0 +1,107 @@
+package zk
+
+import (
+	"bytes"
+	"context"
+	"math/rand"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"ratlines/pkg/blobstore"
+)
+
+func nodes(t *testing.T, n int) ([]string, []string, []*httptest.Server) {
+	var urls, dirs []string
+	var srvs []*httptest.Server
+	for i := 0; i < n; i++ {
+		dir := t.TempDir()
+		bs, err := blobstore.New(dir, "tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(bs.Handler())
+		t.Cleanup(srv.Close)
+		urls, dirs, srvs = append(urls, srv.URL), append(dirs, dir), append(srvs, srv)
+	}
+	return urls, dirs, srvs
+}
+
+func TestStoreSurvivesLostNodesAndRepairs(t *testing.T) {
+	ctx := context.Background()
+	urls, dirs, srvs := nodes(t, 6)
+	home := t.TempDir()
+	s := &Store{Nodes: urls[:5], Token: "tok", K: 3, M: 2, Dir: home}
+	data := make([]byte, SegmentSize+12345) // two segments
+	rand.New(rand.NewSource(2)).Read(data)
+	if err := s.Put(ctx, "photos.tar", bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	// Nodes never see the plaintext or the name.
+	for _, d := range dirs {
+		filepath.Walk(d, func(p string, info os.FileInfo, err error) error {
+			if info != nil && !info.IsDir() {
+				b, _ := os.ReadFile(p)
+				if bytes.Contains(b, data[:64]) || bytes.Contains(b, []byte("photos.tar")) {
+					t.Fatalf("plaintext on a node: %s", p)
+				}
+			}
+			return nil
+		})
+	}
+	// A fresh client with the same key and root finds it.
+	s2 := &Store{Nodes: urls[:5], Token: "tok", K: 3, M: 2, Dir: home}
+	if l, err := s2.List(); err != nil || len(l) != 1 || l[0].Size != int64(len(data)) {
+		t.Fatalf("list: %v %v", l, err)
+	}
+	// Two nodes vanish: still readable.
+	srvs[0].Close()
+	srvs[1].Close()
+	var out bytes.Buffer
+	if err := s2.Get(ctx, "photos.tar", &out); err != nil || !bytes.Equal(out.Bytes(), data) {
+		t.Fatalf("get with two nodes gone: %v", err)
+	}
+	// Check with a new node: the pieces on the lost nodes are rebuilt.
+	s2.Nodes = append(s2.Nodes, urls[5])
+	rep, err := s2.Check(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Failed) == 0 || rep.Repaired != len(rep.Failed) || len(rep.Lost) != 0 {
+		t.Fatalf("check: %+v", rep)
+	}
+	// Then a node silently loses its pieces: caught by the proofs and
+	// rebuilt again.
+	filepath.Walk(dirs[2], func(p string, info os.FileInfo, err error) error {
+		if info != nil && !info.IsDir() && strings.Contains(p, "blobs") {
+			os.Remove(p)
+		}
+		return nil
+	})
+	rep, err = s2.Check(ctx)
+	if err != nil || len(rep.Failed) == 0 || len(rep.Lost) != 0 || rep.Repaired != len(rep.Failed) {
+		t.Fatalf("silent loss: %+v %v", rep, err)
+	}
+	if rep, _ = s2.Check(ctx); len(rep.Failed) != 0 {
+		t.Fatalf("still failing after repair: %+v", rep)
+	}
+	out.Reset()
+	if err := s2.Get(ctx, "photos.tar", &out); err != nil || !bytes.Equal(out.Bytes(), data) {
+		t.Fatalf("get after repairs: %v", err)
+	}
+	// A wrong key opens nothing.
+	other := t.TempDir()
+	b, _ := os.ReadFile(filepath.Join(home, "zk.root"))
+	os.WriteFile(filepath.Join(other, "zk.root"), b, 0o600)
+	if _, err := (&Store{Nodes: urls, Token: "tok", Dir: other}).List(); err == nil {
+		t.Fatal("a different key opened the manifest")
+	}
+	if err := s2.Delete(ctx, "photos.tar"); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := s2.List(); len(l) != 0 {
+		t.Fatal("not deleted")
+	}
+}

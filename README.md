@@ -396,6 +396,39 @@ first start too — **back it up**: without it no file can be decrypted.
 Listen on the mesh (or add `tls_cert`/`tls_key`) so passwords don't
 cross a network in the clear.
 
+## A cloud that knows nothing
+
+`ratlines-cloud` (above) keeps a master key on the cloud server. For files
+nobody else can read, the agent stores them itself. Each file is
+encrypted on the device and erasure-coded k-of-n over the storage nodes:
+
+```bash
+export RATLINES_STORAGE_NODES=http://10.44.0.11:7070,http://10.44.0.12:7070,…  RATLINES_STORAGE_TOKEN=…
+ratlines-agent -zk-put photos.tar           # any 3 of 5 pieces bring it back (-zk-k, -zk-m)
+ratlines-agent -zk-ls
+ratlines-agent -zk-get photos.tar -o photos.tar
+ratlines-agent -zk-check                    # proofs and repair; run it from a timer
+```
+
+- **Encrypted on the device:**
+  - every file has its own key and is sealed with XChaCha20-Poly1305;
+  - the file list is encrypted too, under `zk.key`.
+  - The key never leaves the device, except in the identity backup,
+    which includes `zk.key` and `zk.root`.
+- **What storage nodes see:** opaque pieces addressed by their hash. No
+  names, no sizes beyond the piece's own, no contents.
+- **Erasure coding** (Reed-Solomon, k data plus m parity pieces per
+  4 MiB segment) on different nodes: any m nodes can vanish.
+- **Storage proofs:**
+  - each piece has a few challenges kept back on the device;
+  - a node must hash the piece with a nonce it has never seen;
+  - once they run out, the piece is fetched whole and given new ones.
+- **Repair:** failed pieces are rebuilt from the others and stored on
+  nodes that hold none of that segment.
+
+Not yet: these apps don't use it, and decentralized mode doesn't keep
+the file list in the CRDT. The web cloud still works as before.
+
 ## Owners: who a device belongs to
 
 Devices name their owner: a **username** anyone can pick, and a **user

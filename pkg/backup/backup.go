@@ -47,6 +47,8 @@ var Files = []string{
 	"chat.json",        // the chat replica, with this device's wrapped room keys
 	"known-peers.json", // where peers were last seen
 	"devices.json",     // the device records last heard (decentralized mode)
+	"zk.key",           // the key to this device's files in the zero-knowledge cloud
+	"zk.root",          // where that cloud's (encrypted) file list is
 }
 
 // Bundle is a device identity in transit.
