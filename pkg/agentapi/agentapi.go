@@ -107,6 +107,10 @@ type Server struct {
 	Autopanic AutopanicControl
 	// Netshares reports the shares this device uses and offers (nil: none).
 	Netshares func() any
+	// Upkeep reports this machine's power and statements (nil: not metered).
+	Upkeep func() any
+	// UpkeepMine asks the network what this device's owner owes (nil: unknown).
+	UpkeepMine func(ctx context.Context) (any, error)
 }
 
 // AutopanicControl is the agent's autopanic guard, as the API sees it.
@@ -154,6 +158,25 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, s.Netshares())
+	})
+	mux.HandleFunc("GET /upkeep", func(w http.ResponseWriter, r *http.Request) {
+		if s.Upkeep == nil {
+			http.Error(w, "this machine doesn't measure its upkeep (start the agent with -energy FILE)", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Upkeep())
+	})
+	mux.HandleFunc("GET /upkeep/mine", func(w http.ResponseWriter, r *http.Request) {
+		if s.UpkeepMine == nil {
+			http.Error(w, "upkeep statements need a coordinator", http.StatusNotFound)
+			return
+		}
+		v, err := s.UpkeepMine(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
 	})
 	mux.HandleFunc("GET /autopanic", func(w http.ResponseWriter, r *http.Request) {
 		if s.Autopanic == nil {

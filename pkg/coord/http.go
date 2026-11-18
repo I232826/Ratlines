@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"ratlines/pkg/cert"
+	"ratlines/pkg/energy"
 	"ratlines/pkg/netmark"
 	"ratlines/pkg/relay"
 )
@@ -38,6 +39,9 @@ type Announcement struct {
 	// behind the same NAT.
 	LocalEndpoints []string          `json:"local_endpoints,omitempty"`
 	Cert           *cert.Certificate `json:"cert,omitempty"`
+	// Upkeep is this machine's current-month upkeep statement, if it
+	// measures one (pkg/energy).
+	Upkeep *energy.Statement `json:"upkeep,omitempty"`
 }
 
 // maxLocalEndpoints caps what a node may announce, so a misbehaving
@@ -248,6 +252,7 @@ type Server struct {
 	token     string
 	anchors   *cert.TrustAnchors
 	statePath string
+	upkeep    map[string]energy.Statement // by host device name
 	lastSeen  map[string]time.Time
 	// restoredAt restarts a device's dead-man's switch on restore
 	// without faking a check-in in lastSeen.
@@ -271,6 +276,7 @@ func NewServer(n Network, token, statePath string) *Server {
 		net:        n,
 		token:      token,
 		statePath:  statePath,
+		upkeep:     map[string]energy.Statement{},
 		lastSeen:   make(map[string]time.Time),
 		restoredAt: make(map[string]time.Time),
 		certs:      make(map[string]*cert.Certificate),
@@ -410,6 +416,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/announce", s.handleAnnounce)
 	mux.HandleFunc("/v1/panic", s.handlePanic)
 	mux.HandleFunc("/v1/quarantine-self", s.handleQuarantineSelf)
+	mux.HandleFunc("/v1/upkeep", s.handleUpkeep)
 	mux.HandleFunc("/v1/relay", s.handleRelay)
 	mux.Handle("/v1/admin/", s.adminHandler())
 	mux.Handle("/v1/admin/rooms", s.chatHandler())
@@ -499,6 +506,9 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 					s.net.Devices[i].Owner, s.net.Devices[i].OwnerName = a.Cert.Owner, a.Cert.OwnerName
 				}
 			}
+		}
+		if a.Upkeep != nil && energy.ValidMonth(a.Upkeep.Month) {
+			s.upkeep[a.Name] = *a.Upkeep
 		}
 		s.broadcast(Event{Type: "announce", Data: map[string]string{"name": a.Name, "endpoint": s.net.Devices[i].Endpoint}})
 		w.WriteHeader(http.StatusOK)

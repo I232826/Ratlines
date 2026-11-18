@@ -85,7 +85,9 @@ func usesShareVia(p roles.Policy, user, gateway Device) bool {
 }
 
 // Member is the device as share rules see it.
-func (d Device) Member() roles.Member { return roles.Member{Name: d.Name, Roles: d.Roles, Owner: d.Owner} }
+func (d Device) Member() roles.Member {
+	return roles.Member{Name: d.Name, Roles: d.Roles, Owner: d.Owner}
+}
 
 // OwnerOf is the named device's owner ("" if unknown).
 func (n Network) OwnerOf(name string) string {

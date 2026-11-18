@@ -24,6 +24,7 @@ import (
 	"ratlines/pkg/agentapi"
 	"ratlines/pkg/blobstore"
 	"ratlines/pkg/cert"
+	"ratlines/pkg/energy"
 	"ratlines/pkg/identity"
 	"ratlines/pkg/mesh"
 	"ratlines/pkg/netmark"
@@ -66,6 +67,7 @@ func main() {
 		shareGW   = flag.Bool("share", true, "forward the netshares (host, port, subnet) the policy routes through this device; -share=false refuses all")
 		allowExit = flag.Bool("allow-exit", false, "consent to being an exit: forward allowed devices' internet traffic through this device's connection (off: an admin can't make you one)")
 		useExit   = flag.String("exit", "", "send this device's internet traffic through the named exit share")
+		energyCfg = flag.String("energy", "", "measure this machine's power and keep upkeep statements, with the settings in this JSON file (price per kWh, meter: shelly/tasmota/fritz/ipmi/nut/command/estimate, wear, split)")
 		apCancel  = flag.Bool("autopanic-cancel", false, "tell the running agent all is well: stops autopanic countdowns")
 		apStatus  = flag.Bool("autopanic", false, "show this device's autopanic settings and any countdowns")
 		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
@@ -264,7 +266,15 @@ func main() {
 		gw.AllowExit = *allowExit
 		gateway = gw
 	}
+	var upkeep *agent.Upkeep
 	n := node.New(node.Config{
+		Upkeep: func() *energy.Statement {
+			if upkeep == nil {
+				return nil
+			}
+			st := upkeep.Statement()
+			return &st
+		},
 		Gateway:           gateway,
 		Exit:              *useExit,
 		DeviceName:        *name,
@@ -303,6 +313,19 @@ func main() {
 		os.Exit(0)
 	}
 	api.Netshares = func() any { return agent.Netshares(n, *useExit) }
+	if *energyCfg != "" {
+		up, err := agent.NewUpkeep(*energyCfg, dir, n, logger)
+		if err != nil {
+			fatal(logger, err)
+		}
+		if gw, ok := gateway.(*mesh.Gateway); ok {
+			up.Usage = gw.Usage
+		}
+		upkeep = up
+		api.Upkeep = func() any { return up.View() }
+		go up.Run(ctx)
+		logger.Info("measuring upkeep", "config", *energyCfg)
+	}
 	guard := agent.NewGuard(n, api, agent.LinuxTriggers, logger)
 	guard.SSID = currentSSID
 	if rt != nil {

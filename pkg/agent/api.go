@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"context"
+	"encoding/json"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -19,6 +22,10 @@ func NewAPI(n *node.Node, src coord.Source, rt *P2PRuntime) *agentapi.Server {
 	switch s := src.(type) {
 	case *coord.HTTPSource:
 		api.Mode, api.Chat, api.Safety, api.Admin = "coordinator", coordChat{s}, coordSafety{s}, coordAdmin{s}
+		api.UpkeepMine = func(ctx context.Context) (any, error) {
+			var out json.RawMessage
+			return out, coordChat{s}.do(ctx, http.MethodGet, "/v1/upkeep", nil, &out)
+		}
 	default:
 		if rt != nil {
 			api.Mode, api.Chat, api.Safety = "p2p", rt.chat, p2pSafety{rt.gossip}

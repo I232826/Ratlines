@@ -141,3 +141,12 @@ func iptables(args ...string) error {
 	}
 	return nil
 }
+
+// iptablesOutput runs iptables and returns its output.
+func iptablesOutput(args ...string) (string, error) {
+	out, err := exec.Command(iptablesCommand(), args...).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("iptables %s: %s (%w)", strings.Join(args, " "), strings.TrimSpace(string(out)), err)
+	}
+	return string(out), nil
+}

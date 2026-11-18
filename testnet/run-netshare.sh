@@ -121,7 +121,11 @@ start() { # start <node> [docker args...] -- [agent args...]
     ratlines-agent -name "$n" -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 \
       -advertise "$P-$n:51820" -sync-interval 3s -relay=false "${a[@]}" >/dev/null || exit 1
 }
-start gw   --sysctl net.ipv4.ip_forward=1
+# gw measures its upkeep: a "wall meter" that always reads 150 W.
+cat > "$WORK/gw/energy.json" <<'JSON'
+{"price_per_kwh": 0.40, "currency": "EUR", "meter": {"kind": "command", "command": ["sh", "-c", "echo 150"]}, "split": "even"}
+JSON
+start gw   --sysctl net.ipv4.ip_forward=1 -- -energy /state/energy.json
 start gw2  --sysctl net.ipv4.ip_forward=1 -- -share=false
 docker network connect "$LAN" "$P-gw"
 docker network connect "$LAN" "$P-gw2"
@@ -194,6 +198,22 @@ check "a stranger's server asking for that exit gets nothing" no site strangesrv
 check "...not even a tunnel to the PC" no bash -c "docker exec $P-strangesrv wg show rat0 peers | grep -q '${KEY[home]}'"
 NUM=$(docker exec "$P-minesrv" curl -s --unix-socket /state/agent.sock http://a/devices | jq -r '.[] | select(.name=="home") | .owner')
 echo "$NUM" | grep -q "^rafe #[0-9]\{4\}-[0-9]\{4\}$" && ok "devices show their owner: $NUM" || bad "owner not shown: '$NUM'"
+
+echo
+echo "=== upkeep: gw measures its power and splits the cost with its users ==="
+upkeep() { docker exec "$P-$1" curl -s --unix-socket /state/agent.sock "http://a/upkeep${2:-}"; }
+for _ in $(seq 1 5); do nas_page phone "$WEB" >/dev/null 2>&1; done   # the phone uses gw's share
+big() { docker exec "$P-gw" sh -c '(iptables -L RL-NS-ACCT -nvx || iptables-legacy -L RL-NS-ACCT -nvx) 2>/dev/null' | awk '$NF=="10.44.0.2" || $(NF-1)=="10.44.0.2" {s+=$2} END {exit !(s > 200)}'; }
+check "every packet is counted, both directions (not just each connection's first)" yes big
+measured() { upkeep gw | jq -e '.watts == 150 and (.source | test("command")) and .this_month.kwh > 0'; }
+eventually "gw measures 150 W and books kWh" 60 measured
+phone_booked() { upkeep gw | jq -e '.this_month.parts | map(.owner) | index("device:phone") != null'; }
+eventually "gw books the phone as a user of its share (within a minute)" 90 phone_booked
+admin_sees() { docker exec "$P-coord" curl -s -H "Authorization: Bearer t" http://localhost:8080/v1/admin/upkeep | jq -e '.[] | select(.host=="gw") | .statement.currency == "EUR"'; }
+eventually "the coordinator has gw's statement" 20 admin_sees
+owes() { upkeep phone /mine | jq -e '.owes | map(select(.host=="gw" and .amount >= 0)) | length == 1'; }
+check "the phone sees what it owes gw" yes owes
+check "an even split: the phone's part equals the host's" yes bash -c "docker exec $P-gw curl -s --unix-socket /state/agent.sock http://a/upkeep | jq -e '[.this_month.parts[].amount] | unique | length == 1'"
 
 echo
 echo "=== a handed-out WireGuard config, on a device without Ratlines ==="

@@ -19,6 +19,7 @@ func (s *Server) adminHandler() http.Handler {
 	mux.HandleFunc("/v1/admin/devices/", s.handleAdminDevice)
 	mux.HandleFunc("/v1/admin/policy", s.handleAdminPolicy)
 	mux.HandleFunc("/v1/admin/handouts", s.handleAdminHandouts)
+	mux.HandleFunc("/v1/admin/upkeep", s.handleAdminUpkeep)
 	mux.HandleFunc("/v1/admin/handouts/", s.handleAdminHandout)
 	mux.HandleFunc("/v1/admin/revoked", s.handleAdminRevoked)
 	mux.HandleFunc("/v1/admin/revoke", s.handleAdminRevoke)

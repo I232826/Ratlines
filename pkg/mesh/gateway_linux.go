@@ -36,12 +36,14 @@ type Gateway struct {
 	installed  bool
 	prevFwd    string // ip_forward before we changed it
 	changedFwd bool
+	usage      map[string]int64 // byte counters per source, last read
 }
 
 // NewGateway handles shares for the mesh interface iface.
 func NewGateway(iface string) *Gateway { return &Gateway{iface: iface} }
 
 const (
+	nsAcct = "RL-NS-ACCT" // per-user byte counters, both directions
 	nsFwd  = "RL-NS-FWD"
 	nsPre  = "RL-NS-PRE"
 	nsPost = "RL-NS-POST"
@@ -85,7 +87,7 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 	if err := g.ensureChains(); err != nil {
 		return err
 	}
-	for _, c := range [][]string{{"-t", "filter", "-F", nsFwd}, {"-t", "nat", "-F", nsPre}, {"-t", "nat", "-F", nsPost}} {
+	for _, c := range [][]string{{"-t", "filter", "-F", nsAcct}, {"-t", "filter", "-F", nsFwd}, {"-t", "nat", "-F", nsPre}, {"-t", "nat", "-F", nsPost}} {
 		if err := iptables(c...); err != nil {
 			return err
 		}
@@ -94,6 +96,26 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 	pre := func(args ...string) error { return iptables(append([]string{"-t", "nat", "-A", nsPre}, args...)...) }
 	post := func(args ...string) error { return iptables(append([]string{"-t", "nat", "-A", nsPost}, args...)...) }
 
+	// Accounting first: a rule with no target only counts. Every packet
+	// a user sends (-s) or receives (-d) through the shares is seen here,
+	// not just the first of each connection.
+	acct := map[string]bool{}
+	for _, s := range active {
+		for _, src := range users[s.Name] {
+			acct[src.String()] = true
+		}
+	}
+	for ip := range acct {
+		if err := iptables("-t", "filter", "-A", nsAcct, "-s", ip); err != nil {
+			return err
+		}
+		if err := iptables("-t", "filter", "-A", nsAcct, "-d", ip); err != nil {
+			return err
+		}
+	}
+	if err := fwd("-j", nsAcct); err != nil {
+		return err
+	}
 	if err := fwd("-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"); err != nil {
 		return err
 	}
@@ -194,7 +216,7 @@ func gatewayKey(shares []roles.Netshare, users map[string][]net.IP, exit bool) s
 }
 
 func (g *Gateway) ensureChains() error {
-	for _, c := range [][2]string{{"filter", nsFwd}, {"nat", nsPre}, {"nat", nsPost}} {
+	for _, c := range [][2]string{{"filter", nsAcct}, {"filter", nsFwd}, {"nat", nsPre}, {"nat", nsPost}} {
 		if iptables("-t", c[0], "-S", c[1]) != nil {
 			if err := iptables("-t", c[0], "-N", c[1]); err != nil {
 				return err
@@ -236,8 +258,10 @@ func (g *Gateway) remove() error {
 		for iptables(j...) == nil { // remove duplicates too
 		}
 	}
-	for _, c := range [][2]string{{"filter", nsFwd}, {"nat", nsPre}, {"nat", nsPost}} {
+	for _, c := range [][2]string{{"filter", nsFwd}, {"filter", nsAcct}, {"nat", nsPre}, {"nat", nsPost}} {
 		_ = iptables("-t", c[0], "-F", c[1])
+	}
+	for _, c := range [][2]string{{"filter", nsFwd}, {"filter", nsAcct}, {"nat", nsPre}, {"nat", nsPost}} {
 		_ = iptables("-t", c[0], "-X", c[1])
 	}
 	if g.changedFwd {
@@ -261,4 +285,50 @@ func (g *Gateway) enableForwarding() error {
 	}
 	g.prevFwd, g.changedFwd = strings.TrimSpace(string(cur)), true
 	return nil
+}
+
+// Usage reports the bytes each user moved through the shares (sent and
+// received) since the previous call, from the accounting chain's
+// counters.
+func (g *Gateway) Usage() map[string]int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := map[string]int64{}
+	if !g.installed {
+		return out
+	}
+	raw, err := iptablesOutput("-t", "filter", "-L", nsAcct, "-nvx")
+	if err != nil {
+		return out
+	}
+	now := map[string]int64{}
+	for _, line := range strings.Split(raw, "\n") {
+		f := strings.Fields(line)
+		// pkts bytes [no target] prot opt in out source destination
+		if len(f) < 8 {
+			continue
+		}
+		var b int64
+		if _, err := fmt.Sscan(f[1], &b); err != nil {
+			continue
+		}
+		src, dst := f[len(f)-2], f[len(f)-1]
+		switch {
+		case src != "0.0.0.0/0":
+			now[src] += b
+		case dst != "0.0.0.0/0":
+			now[dst] += b
+		}
+	}
+	// The counters start at zero when the rules are made (by us), so the
+	// first read counts everything since.
+	for src, b := range now {
+		if d := b - g.usage[src]; d > 0 {
+			out[src] = d
+		} else if d < 0 { // rules were rebuilt: counters restarted
+			out[src] = b
+		}
+	}
+	g.usage = now
+	return out
 }

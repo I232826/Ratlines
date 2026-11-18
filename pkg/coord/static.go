@@ -34,4 +34,3 @@ func (s *StaticSource) Fetch(_ context.Context) (Network, error) {
 	}
 	return n, nil
 }
-

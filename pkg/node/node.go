@@ -12,6 +12,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"ratlines/pkg/coord"
+	"ratlines/pkg/energy"
 	"ratlines/pkg/identity"
 	"ratlines/pkg/mesh"
 	"ratlines/pkg/roles"
@@ -44,6 +45,9 @@ type Config struct {
 	Gateway ShareGateway
 	// Exit is the exit share this device sends internet traffic through.
 	Exit string
+	// Upkeep, if set, gives this machine's current upkeep statement to
+	// send with announcements.
+	Upkeep func() *energy.Statement
 }
 
 // ShareGateway is the forwarding end of netshare (mesh.Gateway on Linux).
@@ -186,6 +190,7 @@ func (n *Node) Sync(ctx context.Context) error {
 			Endpoint:       n.endpoint(),
 			ListenPort:     n.cfg.ListenPort,
 			LocalEndpoints: localEndpoints(localNets, n.cfg.ListenPort),
+			Upkeep:         n.upkeep(),
 		})
 		if err != nil {
 			n.logger.Warn("announce failed", "err", err)
@@ -414,4 +419,11 @@ func (n *Node) Close() error {
 	err := n.wg.Close()
 	n.link.Close()
 	return err
+}
+
+func (n *Node) upkeep() *energy.Statement {
+	if n.cfg.Upkeep == nil {
+		return nil
+	}
+	return n.cfg.Upkeep()
 }
