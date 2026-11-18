@@ -202,6 +202,9 @@ func (o *Offers) Run(ctx context.Context) {
 type OfferView struct {
 	Netshares []roles.Netshare `json:"netshares"`
 	Grants    []GrantView      `json:"grants"`
+	Compute   *ComputeOffer    `json:"compute,omitempty"`
+	// Names maps grantees' owner IDs to how people see them.
+	Names map[string]string `json:"names"`
 }
 
 // GrantView is a grant with what each grantee used this period.
@@ -221,7 +224,12 @@ func (o *Offers) View() OfferView {
 		m := d.Member()
 		members[roles.MemberKey(m)] = m
 	}
-	v := OfferView{Netshares: cur.Netshares, Grants: []GrantView{}}
+	v := OfferView{Netshares: []roles.Netshare{}, Grants: []GrantView{}, Compute: o.state.Compute, Names: OwnerNames(o.n)}
+	for _, sh := range cur.Netshares {
+		if sh.Name != jobExitShare(o.n.Status().Name) { // internal: jobs' exits
+			v.Netshares = append(v.Netshares, sh)
+		}
+	}
 	for _, g := range cur.Grants {
 		gv := GrantView{Grant: g, Used: map[string]int64{}}
 		for grantee := range o.grantees(now) {

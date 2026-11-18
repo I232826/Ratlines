@@ -275,6 +275,11 @@ a VM with GPU passthrough. These are **exclusive resources**:
 7. Federation between networks.
 8. Fair-exchange accounting.
 9. Host hardening (TPM), continuously alongside.
+10. Desktop app (Linux) with everything: sharing (offers, grants, compute),
+    jobs, bookings, upkeep, and the play-session client.
+11. Ship to Windows: the agent (Wintun/WireGuardNT, a WFP packet filter in
+    place of iptables), an installer, the desktop app, and play sessions
+    as a guest (a Windows player; Windows hosts later).
 
 Each step is checked against the table above before it ships: what can a
 curious host, a malicious guest, a thief and an eavesdropper each do?

@@ -14,6 +14,7 @@ import math
 import os
 import socket
 import ssl
+import shlex
 import threading
 import time
 import urllib.parse
@@ -969,6 +970,274 @@ class FilesPage(Page):
         self.refresh()
 
 
+def entry_row(title, text=""):
+    r = Adw.EntryRow(title=title)
+    r.set_text(text)
+    return r
+
+
+def human_bytes(n):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1000 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1000
+
+
+class SharingPage(Page):
+    """What this device offers others — shares, compute — and to whom."""
+    title, icon = "Sharing", "send-to-symbolic"
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.widget, self.box = page_scaffold("Sharing", "What this device offers, and who may use it. Nothing is open to "
+                                                         "anyone until you grant it; grants can have a quota and an end.")
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.box.append(self.body)
+
+    def refresh(self):
+        run(lambda: agent("GET", "/offers"), self.show,
+            lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+
+    def act(self, method, path, body=None, ok=None):
+        run(lambda: agent(method, path, body), lambda _r: (self.win.toast(ok) if ok else None, self.refresh()),
+            lambda m, _s: self.win.toast(m))
+
+    def show(self, v):
+        clear(self.body)
+        if not v or "netshares" not in v:
+            self.body.append(notice("This device doesn't forward anything (it runs with -share=false, or isn't Linux), "
+                                    "so it can't offer shares or compute.", "info"))
+            return
+        names = v.get("names") or {}
+        grants = v.get("grants") or []
+
+        def grant_rows(share):
+            out = []
+            for g in grants:
+                if g["share"] != share:
+                    continue
+                to = ", ".join(names.get(t, t) for t in g.get("to") or [])
+                quota = f"{g['quota_mb']} MB a {g.get('period') or 'month'}" if g.get("quota_mb") else "no quota"
+                until = f" · until {g['expires'][:16].replace('T', ' ')}" if g.get("expires") and not g["expires"].startswith("0001") else ""
+                used = ", ".join(f"{names.get(k, k)} {human_bytes(b)}" for k, b in (g.get("used_bytes") or {}).items())
+                row = Adw.ActionRow(title=GLib.markup_escape_text("→ " + to),
+                                    subtitle=GLib.markup_escape_text(quota + until + (f" · used: {used}" if used else "")))
+                if g.get("exhausted"):
+                    row.add_suffix(label("quota used up", ("chip", "chip-red")))
+                rv = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Revoke this grant")
+                rv.add_css_class("flat")
+                rv.connect("clicked", lambda _b, gid=g["id"]: self.act("DELETE", f"/grants/{gid}", ok="Grant revoked"))
+                row.add_suffix(rv)
+                out.append(row)
+            return out
+
+        # Shares
+        self.body.append(label("Shares", ("section",)))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        shares = v.get("netshares") or []
+        for sh in shares:
+            what = sh.get("target") or ""
+            if sh.get("ports"):
+                what += " " + " ".join(sh["ports"])
+            row = Adw.ActionRow(title=GLib.markup_escape_text(sh["name"]),
+                                subtitle=GLib.markup_escape_text(f"{sh['kind']} · {what}".strip(" ·")))
+            rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Stop offering it")
+            rm.add_css_class("flat")
+            rm.connect("clicked", lambda _b, n=sh["name"]: self.act("DELETE", f"/offers/{n}", ok="No longer offered"))
+            row.add_suffix(rm)
+            lst.append(row)
+            for r in grant_rows(sh["name"]):
+                lst.append(r)
+        if not shares:
+            lst.append(Adw.ActionRow(title="Nothing offered yet"))
+        self.body.append(lst)
+        self.body.append(self.add_share_form())
+
+        # Compute
+        self.body.append(label("Compute", ("section",)))
+        c = v.get("compute")
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        cpus = Adw.SpinRow.new_with_range(0.5, 64, 0.5)
+        cpus.set_title("CPUs per job")
+        cpus.set_value((c or {}).get("cpus", 2))
+        mem = Adw.SpinRow.new_with_range(256, 262144, 256)
+        mem.set_title("Memory per job (MB)")
+        mem.set_value((c or {}).get("memory_mb", 4096))
+        mins = Adw.SpinRow.new_with_range(5, 10080, 5)
+        mins.set_title("Longest job (minutes)")
+        mins.set_value((c or {}).get("max_minutes", 120))
+        conc = Adw.SpinRow.new_with_range(1, 64, 1)
+        conc.set_title("Jobs at once")
+        conc.set_value((c or {}).get("concurrent", 2))
+        gpu = Adw.SwitchRow(title="Offer the GPU")
+        gpu.set_active(bool((c or {}).get("gpu")))
+        for r in (cpus, mem, mins, conc, gpu):
+            lst.append(r)
+        self.body.append(lst)
+        row = Gtk.Box(spacing=10)
+        save = pill_button("Offer compute" if not c else "Update", primary=True)
+        save.connect("clicked", lambda _b: self.act("PUT", "/offers/compute", {
+            "cpus": cpus.get_value(), "memory_mb": int(mem.get_value()), "max_minutes": int(mins.get_value()),
+            "concurrent": int(conc.get_value()), "gpu": gpu.get_active()}, ok="Compute offered"))
+        row.append(save)
+        if c:
+            off = pill_button("Stop offering", danger=True)
+            off.connect("clicked", lambda _b: self.act("PUT", "/offers/compute", None, ok="Compute withdrawn"))
+            row.append(off)
+        self.body.append(row)
+        if c:
+            g = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            g.add_css_class("boxed-list")
+            rows = grant_rows("@compute")
+            for r in rows:
+                g.append(r)
+            if not rows:
+                g.append(Adw.ActionRow(title="Nobody may run jobs here yet: grant it below"))
+            self.body.append(g)
+
+        # Grant
+        self.body.append(label("Grant", ("section",)))
+        self.body.append(self.grant_form([s["name"] for s in shares] + (["@compute"] if c else []), names))
+
+    def add_share_form(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        name, target, ports = entry_row("Name, e.g. jellyfin"), entry_row("Target: an address on your network"), entry_row("Ports, e.g. 8096/tcp (port shares)")
+        kinds = ["port", "host", "subnet"]
+        kind = Adw.ComboRow(title="Kind", model=Gtk.StringList.new(["A port on a host", "A whole host", "A whole subnet"]))
+        for r in (name, kind, target, ports):
+            lst.append(r)
+        box.append(lst)
+        b = pill_button("Offer it")
+
+        def go(_b):
+            body = {"name": name.get_text().strip(), "kind": kinds[kind.get_selected()], "target": target.get_text().strip()}
+            if body["kind"] == "port":
+                body["ports"] = ports.get_text().split()
+            self.act("POST", "/offers", body, ok=f"{body['name']} offered — grant it to someone")
+        b.connect("clicked", go)
+        box.append(b)
+        return box
+
+    def grant_form(self, shares, names):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        if not shares:
+            box.append(label("Offer a share or compute first.", ("dim",)))
+            return box
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        share = Adw.ComboRow(title="What", model=Gtk.StringList.new(shares))
+        people = sorted(k for k in names if not k.startswith("handout:"))
+        to = Adw.ComboRow(title="To", model=Gtk.StringList.new([names[k] for k in people]))
+        quota = Adw.SpinRow.new_with_range(0, 10_000_000, 100)
+        quota.set_title("Quota (MB, 0 = none)")
+        period = Adw.ComboRow(title="Per", model=Gtk.StringList.new(["month", "day"]))
+        days = Adw.SpinRow.new_with_range(0, 3650, 1)
+        days.set_title("Lasts (days, 0 = until revoked)")
+        for r in (share, to, quota, period, days):
+            lst.append(r)
+        box.append(lst)
+        b = pill_button("Grant", primary=True)
+
+        def go(_b):
+            if not people:
+                return
+            body = {"share": shares[share.get_selected()], "to": [people[to.get_selected()]],
+                    "quota_mb": int(quota.get_value()), "period": ["month", "day"][period.get_selected()]}
+            if days.get_value() > 0:
+                body["expires_in"] = f"{int(days.get_value()) * 24}h"
+            self.act("POST", "/grants", body, ok="Granted")
+        b.connect("clicked", go)
+        box.append(b)
+        return box
+
+
+class JobsPage(Page):
+    """This owner's jobs on other people's hardware."""
+    title, icon = "Jobs", "system-run-symbolic"
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.widget, self.box = page_scaffold("Jobs", "Run containers on machines that granted you compute. "
+                                                      "With internet on, the job's traffic leaves through this device's own line, never the host's.")
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.box.append(self.body)
+
+    def refresh(self):
+        def load():
+            return agent("GET", "/jobs") or [], agent("GET", "/devices") or []
+        run(load, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+
+    def act(self, method, path, body=None, ok=None):
+        run(lambda: agent(method, path, body), lambda _r: (self.win.toast(ok) if ok else None, self.refresh()),
+            lambda m, _s: self.win.toast(m))
+
+    def show(self, result):
+        jobs, devs = result
+        clear(self.body)
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for j in jobs:
+            state = f"running until {hhmm(j['until'])}" if j.get("running") else "finished"
+            net = "internet through you" if j.get("network") else "no network"
+            row = Adw.ActionRow(title=GLib.markup_escape_text(f"{j['image']}"),
+                                subtitle=GLib.markup_escape_text(f"on {j['host']} · {state} · {net} · {j['id']}"))
+            row.add_prefix(dot("on" if j.get("running") else "idle"))
+            lg = Gtk.Button(icon_name="text-x-generic-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Output")
+            lg.add_css_class("flat")
+            lg.connect("clicked", lambda _b, j=j: self.logs(j))
+            row.add_suffix(lg)
+            if j.get("running"):
+                st = Gtk.Button(icon_name="media-playback-stop-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Stop")
+                st.add_css_class("flat")
+                st.connect("clicked", lambda _b, j=j: self.act("DELETE", f"/jobs/{j['host']}/{j['id']}", ok="Stopped"))
+                row.add_suffix(st)
+            lst.append(row)
+        if not jobs:
+            lst.append(Adw.ActionRow(title="No jobs"))
+        self.body.append(lst)
+
+        self.body.append(label("Run a job", ("section",)))
+        me = (self.win.status or {}).get("name")
+        hosts = [d["name"] for d in devs if d["name"] != me]
+        form = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        form.add_css_class("boxed-list")
+        host = Adw.ComboRow(title="On", model=Gtk.StringList.new(hosts or ["(no other devices)"]))
+        image = entry_row("Image, e.g. docker.io/library/python:3.12")
+        cmd = entry_row("Command (optional)")
+        egress = Adw.SwitchRow(title="Internet, through this device")
+        gpu = Adw.SwitchRow(title="Use the host's GPU")
+        for r in (host, image, cmd, egress, gpu):
+            form.append(r)
+        self.body.append(form)
+        b = pill_button("Run", primary=True)
+
+        def go(_b):
+            if not hosts:
+                return
+            body = {"host": hosts[host.get_selected()], "image": image.get_text().strip(),
+                    "cmd": shlex.split(cmd.get_text()), "egress": egress.get_active(), "gpu": gpu.get_active()}
+            self.act("POST", "/jobs", body, ok="Started")
+        b.connect("clicked", go)
+        self.body.append(b)
+
+    def logs(self, j):
+        def shown(text):
+            d = Adw.Dialog(title=f"{j['host']}/{j['id']}", content_width=720, content_height=480)
+            tv = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+            tv.get_buffer().set_text(text or "(no output yet)")
+            sw = Gtk.ScrolledWindow(child=tv, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+            tb = Adw.ToolbarView(content=sw)
+            tb.add_top_bar(Adw.HeaderBar())
+            d.set_child(tb)
+            d.present(self.win)
+        run(lambda: agent("GET", f"/jobs/{j['host']}/{j['id']}/logs"), shown, lambda m, _s: self.win.toast(m))
+
+
+
 class AdminPage(Page):
     title, icon = "Admin", "emblem-system-symbolic"
 
@@ -1106,7 +1375,7 @@ class Window(Adw.ApplicationWindow):
         self.status = None
         self.toasts = Adw.ToastOverlay()
 
-        self.pages = [OverviewPage(self), DevicesPage(self), ChatPage(self), FilesPage(self), AdminPage(self), SettingsPage(self)]
+        self.pages = [OverviewPage(self), DevicesPage(self), SharingPage(self), JobsPage(self), ChatPage(self), FilesPage(self), AdminPage(self), SettingsPage(self)]
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         for p in self.pages:
             self.stack.add_named(p.widget, p.title)
