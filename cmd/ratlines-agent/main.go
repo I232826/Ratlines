@@ -62,6 +62,9 @@ func main() {
 		recoverID = flag.Bool("recover", false, "restore an identity into the state dir: -recover BACKUP, or -recover SHARE SHARE... (with at least K shares)")
 		overwrite = flag.Bool("overwrite", false, "with -recover: replace an identity already in the state dir")
 		btSpec    = flag.String("bluetooth", "auto", "gossip network state over Bluetooth when IP is down (decentralized mode): auto (if an adapter is up), off, or an adapter like hci0")
+		shareGW   = flag.Bool("share", true, "forward the netshares (host, port, subnet) the policy routes through this device; -share=false refuses all")
+		allowExit = flag.Bool("allow-exit", false, "consent to being an exit: forward allowed devices' internet traffic through this device's connection (off: an admin can't make you one)")
+		useExit   = flag.String("exit", "", "send this device's internet traffic through the named exit share")
 		apCancel  = flag.Bool("autopanic-cancel", false, "tell the running agent all is well: stops autopanic countdowns")
 		apStatus  = flag.Bool("autopanic", false, "show this device's autopanic settings and any countdowns")
 		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
@@ -231,7 +234,15 @@ func main() {
 	link := mesh.NewLink(*iface)
 	link.Mode = *wgMode
 
+	var gateway node.ShareGateway
+	if *shareGW {
+		gw := mesh.NewGateway(*iface)
+		gw.AllowExit = *allowExit
+		gateway = gw
+	}
 	n := node.New(node.Config{
+		Gateway:           gateway,
+		Exit:              *useExit,
 		DeviceName:        *name,
 		InterfaceName:     *iface,
 		ListenPort:        listenPort,

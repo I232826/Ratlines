@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
+	"strings"
 
 	"github.com/vishvananda/netlink"
 )
@@ -30,6 +32,41 @@ type Link struct {
 	// external is a device someone else set up (Android's VpnService
 	// TUN); nothing to create, address or route here.
 	external *TUNDevice
+	// routes are the share routes SetRoutes installed.
+	routes []netip.Prefix
+}
+
+// SetRoutes routes exactly these prefixes into the interface (the shares
+// this device uses), removing ones it added before that are gone. The
+// system (Android's VpnService) does this itself for external devices.
+func (l *Link) SetRoutes(want []netip.Prefix) error {
+	if l.external != nil {
+		return nil
+	}
+	link, err := netlink.LinkByName(l.name)
+	if err != nil {
+		return err
+	}
+	keep := map[netip.Prefix]bool{}
+	var errs []string
+	for _, p := range want {
+		keep[p] = true
+		r := netlink.Route{LinkIndex: link.Attrs().Index, Dst: &net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())}}
+		if err := netlink.RouteReplace(&r); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", p, err))
+		}
+	}
+	for _, p := range l.routes {
+		if !keep[p] {
+			r := netlink.Route{LinkIndex: link.Attrs().Index, Dst: &net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())}}
+			_ = netlink.RouteDel(&r)
+		}
+	}
+	l.routes = append(l.routes[:0], want...)
+	if len(errs) > 0 {
+		return fmt.Errorf("mesh: routes: %s", strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 // WireGuard implementation modes for Link.Mode.

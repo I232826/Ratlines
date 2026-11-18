@@ -14,6 +14,7 @@ import (
 	"ratlines/pkg/coord"
 	"ratlines/pkg/identity"
 	"ratlines/pkg/mesh"
+	"ratlines/pkg/roles"
 )
 
 // Config is the local configuration of this node.
@@ -38,6 +39,17 @@ type Config struct {
 	// means iptables on InterfaceName (Linux); Android, with no iptables
 	// for apps, passes a filter inside its TUN device.
 	Filter PacketFilter
+	// Gateway forwards to the things this device shares (netshare). Nil:
+	// this device is never a gateway (Android, or the owner said no).
+	Gateway ShareGateway
+	// Exit is the exit share this device sends internet traffic through.
+	Exit string
+}
+
+// ShareGateway is the forwarding end of netshare (mesh.Gateway on Linux).
+type ShareGateway interface {
+	Apply(shares []roles.Netshare, users map[string][]net.IP) error
+	Delete() error
 }
 
 // PacketFilter lets in mesh traffic only from the allowed sources, plus
@@ -194,6 +206,7 @@ func (n *Node) Sync(ctx context.Context) error {
 	var wanted []string
 	if _, err := BuildPeers(state, n.cfg.DeviceName, PeerOptions{
 		LocalNets: localNets,
+		Exit:      n.cfg.Exit,
 		Resolve: func(ep string) *net.UDPAddr {
 			wanted = append(wanted, ep)
 			return nil
@@ -218,6 +231,7 @@ func (n *Node) Sync(ctx context.Context) error {
 	}
 	peers, err := BuildPeers(state, n.cfg.DeviceName, PeerOptions{
 		LocalNets: localNets,
+		Exit:      n.cfg.Exit,
 		Resolve:   func(ep string) *net.UDPAddr { return resolved[ep] },
 	})
 	if err != nil {
@@ -254,6 +268,16 @@ func (n *Node) Sync(ctx context.Context) error {
 	allowed := AllowedSources(state, n.cfg.DeviceName)
 	if err := n.filter.Apply(allowed); err != nil {
 		n.logger.Warn("packet filter failed — directionality not enforced", "err", err)
+	}
+	// Netshare: forward what this device shares; route what it uses.
+	if n.cfg.Gateway != nil {
+		shares, users := ShareUsers(state, n.cfg.DeviceName)
+		if err := n.cfg.Gateway.Apply(shares, users); err != nil {
+			n.logger.Warn("netshare gateway failed", "err", err)
+		}
+	}
+	if err := n.link.SetRoutes(ShareRoutes(state, n.cfg.DeviceName)); err != nil {
+		n.logger.Warn("netshare routes failed", "err", err)
 	}
 
 	n.logger.Info("synced", "peers", len(peers), "allowed_sources", len(allowed))
@@ -366,6 +390,9 @@ func (n *Node) endpoint() string {
 // (wireguard-go) interface lives in this process and goes away with it.
 func (n *Node) Close() error {
 	_ = n.filter.Delete()
+	if n.cfg.Gateway != nil {
+		_ = n.cfg.Gateway.Delete()
+	}
 	err := n.wg.Close()
 	n.link.Close()
 	return err

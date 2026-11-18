@@ -96,6 +96,9 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 // Policy is the full set of roles defined for a network.
 type Policy struct {
 	Roles []Role `json:"roles"`
+	// Netshares are things devices share through the mesh (see
+	// netshare.go). Like the roles, they're local policy, never gossiped.
+	Netshares []Netshare `json:"netshares,omitempty"`
 }
 
 // Lookup returns the named role, or false if it isn't defined.
@@ -132,6 +135,9 @@ func (p Policy) Validate() error {
 		if err := r.Autopanic.validate(r.Name); err != nil {
 			return err
 		}
+	}
+	if err := p.validateNetshares(); err != nil {
+		return err
 	}
 	for _, r := range p.Roles {
 		for _, rule := range r.Rules {

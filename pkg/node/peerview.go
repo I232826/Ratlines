@@ -14,6 +14,7 @@ import (
 
 	"ratlines/pkg/coord"
 	"ratlines/pkg/mesh"
+	"ratlines/pkg/roles"
 )
 
 // BuildPeers computes the WireGuard peers this device should have, given
@@ -75,6 +76,17 @@ func BuildPeers(n coord.Network, self string, opts PeerOptions) ([]mesh.Peer, er
 		// it — a /32 (or /128) per peer, so no peer can claim traffic
 		// destined for the rest of the mesh.
 		allowed := hostRoute(ip)
+		// Shares this device uses through that peer: their addresses (and an
+		// exit's 0.0.0.0/0, only for the one exit chosen) go into the tunnel
+		// to it too. Nothing else does: split tunnel.
+		extra := []net.IPNet{allowed}
+		for _, s := range n.Policy.SharesFor(self, me.Roles) {
+			if s.Via != d.Name || (s.Kind == roles.ShareExit && s.Name != opts.Exit) {
+				continue
+			}
+			pf := s.Prefix()
+			extra = append(extra, net.IPNet{IP: pf.Addr().AsSlice(), Mask: net.CIDRMask(pf.Bits(), 32)})
+		}
 
 		var endpoint *net.UDPAddr
 		if ep := chooseEndpoint(me, d, opts.LocalNets); ep != "" {
@@ -84,7 +96,7 @@ func BuildPeers(n coord.Network, self string, opts PeerOptions) ([]mesh.Peer, er
 		peers = append(peers, mesh.Peer{
 			PublicKey:  key,
 			Endpoint:   endpoint,
-			AllowedIPs: []net.IPNet{allowed},
+			AllowedIPs: extra,
 		})
 	}
 	return peers, nil
@@ -104,12 +116,52 @@ type PeerOptions struct {
 	// LocalNets are this device's LAN networks, used to prefer a peer's
 	// LAN address when both sit behind the same NAT.
 	LocalNets []netip.Prefix
+	// Exit is the exit share (by name) this device sends its internet
+	// traffic through, if any.
+	Exit string
 }
 
 // AllowedSources returns the mesh IPs of peers whose roles grant them
 // permission to reach this device. These are the peers that should be
 // allowed to send traffic to us — the rest have tunnels only because
 // we can reach them, not the other way around.
+// ShareRoutes are the prefixes this device sends into the mesh for the
+// shares it uses (not counting an exit's default route).
+func ShareRoutes(n coord.Network, self string) []netip.Prefix {
+	me, ok := n.Device(self)
+	if !ok {
+		return nil
+	}
+	var out []netip.Prefix
+	for _, s := range n.Policy.SharesFor(self, me.Roles) {
+		if s.Kind == roles.ShareExit {
+			continue
+		}
+		if gw, ok := n.Device(s.Via); ok && !n.IsCutOff(gw.PublicKey) {
+			out = append(out, s.Prefix())
+		}
+	}
+	return out
+}
+
+// ShareUsers maps each share this device is the gateway for to the mesh
+// addresses of the devices allowed to use it.
+func ShareUsers(n coord.Network, self string) ([]roles.Netshare, map[string][]net.IP) {
+	shares := n.Policy.SharesVia(self)
+	users := map[string][]net.IP{}
+	for _, s := range shares {
+		for _, d := range n.Devices {
+			if d.Name == self || n.IsCutOff(d.PublicKey) || !s.UsableBy(d.Roles) {
+				continue
+			}
+			if ip := net.ParseIP(d.MeshIP); ip != nil {
+				users[s.Name] = append(users[s.Name], ip)
+			}
+		}
+	}
+	return shares, users
+}
+
 func AllowedSources(n coord.Network, self string) []net.IP {
 	me, ok := n.Device(self)
 	if !ok {

@@ -66,5 +66,20 @@ func CanShareTunnel(p roles.Policy, a, b Device) bool {
 	if p.Resolve(a.Roles).CanReachDevice(b.Roles) {
 		return true
 	}
-	return p.Resolve(b.Roles).CanReachDevice(a.Roles)
+	if p.Resolve(b.Roles).CanReachDevice(a.Roles) {
+		return true
+	}
+	// Using a share needs a tunnel to its gateway. That doesn't open the
+	// gateway itself: its packet filter still decides who may connect to
+	// its own services, and its share rules what gets forwarded.
+	return usesShareVia(p, a, b) || usesShareVia(p, b, a)
+}
+
+func usesShareVia(p roles.Policy, user, gateway Device) bool {
+	for _, s := range p.SharesFor(user.Name, user.Roles) {
+		if s.Via == gateway.Name {
+			return true
+		}
+	}
+	return false
 }
