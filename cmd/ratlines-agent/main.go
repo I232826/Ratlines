@@ -26,6 +26,7 @@ import (
 	"ratlines/pkg/cert"
 	"ratlines/pkg/identity"
 	"ratlines/pkg/mesh"
+	"ratlines/pkg/netmark"
 	"ratlines/pkg/node"
 	"ratlines/pkg/p2p"
 	"ratlines/pkg/relay"
@@ -234,6 +235,10 @@ func main() {
 	link := mesh.NewLink(*iface)
 	link.Mode = *wgMode
 
+	if *useExit != "" {
+		// The agent's own connections (coordinator, relay) bypass the exit.
+		netmark.Set(mesh.ExitMark)
+	}
 	var gateway node.ShareGateway
 	if *shareGW {
 		gw := mesh.NewGateway(*iface)

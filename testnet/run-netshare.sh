@@ -21,17 +21,18 @@ WORK="$(mktemp -d ${RATLINES_WORK:+-p "$RATLINES_WORK"})"
 CTX="$WORK/ctx"
 NET=ratlines-ns
 LAN=ratlines-ns-lan
+WAN=ratlines-ns-wan
 IMAGE=ratlines-test:latest
 P=ratlines-ns
-NODES="gw phone desk visitor gw2"
+NODES="gw phone desk visitor gw2 exitgw roam roam2"
 PASS=0
 FAIL=0
 
 cleanup() {
   echo
   echo "--- cleaning up ---"
-  for c in coord nas other $NODES; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
-  docker network rm "$NET" "$LAN" >/dev/null 2>&1 || true
+  for c in coord nas other site $NODES; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
+  docker network rm "$NET" "$LAN" "$WAN" >/dev/null 2>&1 || true
   docker run --rm -v "$WORK:/w" alpine:3.20 sh -c 'rm -rf /w/*' >/dev/null 2>&1
   rm -rf "$WORK"
 }
@@ -59,6 +60,11 @@ docker build --network=host -q -t "$IMAGE" "$CTX" >/dev/null || exit 1
 docker network rm "$NET" "$LAN" >/dev/null 2>&1 || true
 docker network create --subnet 172.31.84.0/24 "$NET" >/dev/null || exit 1
 docker network create --internal --subnet 192.168.77.0/24 "$LAN" >/dev/null || exit 1
+# "The internet": a network only the exit gateway is on, with a website.
+docker network rm "$WAN" >/dev/null 2>&1 || true
+docker network create --internal --subnet 198.51.100.0/24 "$WAN" >/dev/null || exit 1
+docker run -d --name "$P-site" --network "$WAN" --ip 198.51.100.10 alpine:3.20 sh -c \
+  'while true; do printf "HTTP/1.0 200 OK\\r\\n\\r\\na website\\n" | nc -l -p 80; done' >/dev/null || exit 1
 
 # The LAN: a NAS (web + "ssh") and another host, neither a Ratlines device.
 docker run -d --name "$P-nas" --network "$LAN" --ip 192.168.77.20 alpine:3.20 sh -c \
@@ -67,7 +73,7 @@ docker run -d --name "$P-other" --network "$LAN" --ip 192.168.77.30 alpine:3.20 
   'while true; do printf "HTTP/1.0 200 OK\r\n\r\nother host\n" | nc -l -p 80; done' >/dev/null || exit 1
 
 agent() { docker run --rm --network none -v "$WORK/$1:/state" "$IMAGE" ratlines-agent -state-dir /state "${@:2}"; }
-declare -A KEY SIG IP=([gw]=1 [phone]=2 [desk]=3 [visitor]=4 [gw2]=5) ROLE=([gw]=server [phone]=mobile [desk]=desktop [visitor]=guest [gw2]=server)
+declare -A KEY SIG IP=([gw]=1 [phone]=2 [desk]=3 [visitor]=4 [gw2]=5 [exitgw]=6 [roam]=7 [roam2]=8) ROLE=([gw]=server [phone]=mobile [desk]=desktop [visitor]=guest [gw2]=server [exitgw]=server [roam]=mobile [roam2]=mobile)
 mkdir -p "$WORK/owner"
 OWNER=$(agent owner -gen-signing-key) || exit 1
 for n in $NODES; do
@@ -88,7 +94,9 @@ cat > "$WORK/network.json" <<JSON
  "netshares": [
   {"name": "web",  "via": "gw",  "kind": "port",   "target": "192.168.77.20", "ports": ["80/tcp"], "for": ["mobile"]},
   {"name": "lan",  "via": "gw",  "kind": "subnet", "target": "192.168.77.0/24", "for": ["desktop"]},
-  {"name": "web2", "via": "gw2", "kind": "port",   "target": "192.168.77.20", "ports": ["80/tcp"], "address": "10.45.9.9", "for": ["mobile"]}
+  {"name": "web2", "via": "gw2", "kind": "port",   "target": "192.168.77.20", "ports": ["80/tcp"], "address": "10.45.9.9", "for": ["mobile"]},
+  {"name": "out",  "via": "exitgw", "kind": "exit", "for": ["mobile"]},
+  {"name": "out2", "via": "gw",     "kind": "exit", "for": ["mobile"]}
  ]},
  "devices": [
 $(for n in $NODES; do echo "  {\"name\": \"$n\", \"public_key\": \"${KEY[$n]}\", \"mesh_ip\": \"10.44.0.${IP[$n]}\", \"roles\": [\"${ROLE[$n]}\"]},"; done | sed '$ s/,$//')
@@ -109,7 +117,12 @@ start gw   --sysctl net.ipv4.ip_forward=1
 start gw2  --sysctl net.ipv4.ip_forward=1 -- -share=false
 docker network connect "$LAN" "$P-gw"
 docker network connect "$LAN" "$P-gw2"
+start exitgw --sysctl net.ipv4.ip_forward=1 -- -allow-exit
+docker network connect "$WAN" "$P-exitgw"
+docker network connect "$LAN" "$P-exitgw"
 for n in phone desk visitor; do start "$n"; done
+start roam  -- -exit out
+start roam2 -- -exit out2
 
 fetch() { docker exec "$P-$1" curl -s -m 4 "http://$2/"; }
 nas_page() { fetch "$1" "$2" | grep -q "hello from the nas"; }
@@ -149,6 +162,18 @@ echo
 echo "=== a device that said no (-share=false) isn't made a gateway ==="
 check "gw2 installed no share rules" no docker exec "$P-gw2" sh -c '(iptables -t nat -S RL-NS-PRE || iptables-legacy -t nat -S RL-NS-PRE) 2>/dev/null | grep -q DNAT'
 check "phone can't use the share via gw2" no nas_page phone 10.45.9.9
+
+echo
+echo "=== exits: internet through a device that consented, and nothing else ==="
+site() { docker exec "$P-$1" curl -s -m 4 http://198.51.100.10/ | grep -q "a website"; }
+synced() { docker exec "$P-$1" curl -s --unix-socket /state/agent.sock http://a/status | jq -e '(.last_error // "") == "" and .last_sync != null'; }
+eventually "roam reaches the website through the exit" 40 site roam
+check "roam still syncs with the coordinator (its own connection bypasses the exit)" yes synced roam
+check "roam's tunnel to the exit carries 0.0.0.0/0" yes bash -c "docker exec $P-roam wg show rat0 allowed-ips | grep -q '0.0.0.0/0'"
+check "...but the exit's LAN stays unreachable through it" no nas_page roam 192.168.77.20
+check "phone (no exit chosen) can't reach the website"     no site phone
+check "gw never consented (-allow-exit): no exit rules"     no docker exec "$P-gw" sh -c '(iptables -S RL-NS-FWD || iptables-legacy -S RL-NS-FWD) 2>/dev/null | grep -q "! -o rat0"'
+check "roam2, sent to that exit, gets no internet (fails closed)" no site roam2
 
 echo
 echo "======================================="

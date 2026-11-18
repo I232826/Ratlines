@@ -248,14 +248,24 @@ func (n *Node) Sync(ctx context.Context) error {
 		}
 	}
 
+	fwmark := 0
+	if n.cfg.Exit != "" {
+		fwmark = mesh.ExitMark
+	}
 	err = n.wg.Apply(mesh.DeviceConfig{
 		InterfaceName: n.cfg.InterfaceName,
 		PrivateKey:    n.id.PrivateKey,
 		ListenPort:    n.cfg.ListenPort,
 		Peers:         peers,
+		FwMark:        fwmark,
 	})
 	if err != nil {
 		return err
+	}
+	if n.cfg.Exit != "" && n.link != nil {
+		if err := n.link.SetExit(true); err != nil {
+			n.logger.Warn("exit routing failed", "err", err)
+		}
 	}
 	keys := make(map[wgtypes.Key]bool, len(peers))
 	for _, p := range peers {
@@ -394,6 +404,9 @@ func (n *Node) Close() error {
 	_ = n.filter.Delete()
 	if n.cfg.Gateway != nil {
 		_ = n.cfg.Gateway.Delete()
+	}
+	if n.cfg.Exit != "" && n.link != nil {
+		_ = n.link.SetExit(false)
 	}
 	err := n.wg.Close()
 	n.link.Close()

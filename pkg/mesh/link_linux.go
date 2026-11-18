@@ -34,6 +34,7 @@ type Link struct {
 	external *TUNDevice
 	// routes are the share routes SetRoutes installed.
 	routes []netip.Prefix
+	exitOn bool
 }
 
 // SetRoutes routes exactly these prefixes into the interface (the shares

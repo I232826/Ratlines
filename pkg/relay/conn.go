@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
+	"ratlines/pkg/netmark"
 )
 
 // UpgradeProtocol is the HTTP Upgrade token for a relay connection.
@@ -235,7 +237,7 @@ func DialHTTP(ctx context.Context, rawURL string, prepare func(*http.Request) er
 			host += ":80"
 		}
 	}
-	d := net.Dialer{Timeout: 10 * time.Second, KeepAlive: 25 * time.Second}
+	d := *netmark.Dialer(10*time.Second, 25*time.Second) // bypasses an exit
 	var conn net.Conn
 	if u.Scheme == "https" {
 		conn, err = (&tls.Dialer{NetDialer: &d, Config: &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12}}).DialContext(ctx, "tcp", host)

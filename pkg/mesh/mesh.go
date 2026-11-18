@@ -31,6 +31,8 @@ type DeviceConfig struct {
 	PrivateKey    wgtypes.Key
 	ListenPort    int
 	Peers         []Peer
+	// FwMark, if set, marks WireGuard's own packets (exit routing).
+	FwMark int
 }
 
 // BuildWGConfig converts a DeviceConfig into the wgctrl config type used
@@ -66,10 +68,15 @@ func BuildWGConfig(cfg DeviceConfig) (wgtypes.Config, error) {
 	// sessions and any endpoint learned from incoming traffic (which is
 	// the only endpoint a NAT-bound peer has). Stale peers are removed
 	// explicitly by PrunePeers instead.
+	var fwmark *int
+	if cfg.FwMark != 0 {
+		fwmark = &cfg.FwMark
+	}
 	return wgtypes.Config{
-		PrivateKey: &cfg.PrivateKey,
-		ListenPort: &listenPort,
-		Peers:      peerConfigs,
+		FirewallMark: fwmark,
+		PrivateKey:   &cfg.PrivateKey,
+		ListenPort:   &listenPort,
+		Peers:        peerConfigs,
 	}, nil
 }
 

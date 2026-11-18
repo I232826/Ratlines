@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"ratlines/pkg/cert"
+	"ratlines/pkg/netmark"
 	"ratlines/pkg/relay"
 )
 
@@ -105,7 +106,7 @@ func NewHTTPSource(baseURL, deviceName, token string) *HTTPSource {
 		baseURL:    baseURL,
 		deviceName: deviceName,
 		token:      token,
-		client:     &http.Client{Timeout: 10 * time.Second},
+		client:     &http.Client{Timeout: 10 * time.Second, Transport: markedTransport()},
 	}
 }
 
@@ -508,4 +509,12 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 func (s *Server) authorized(r *http.Request, deviceName string) bool {
 	p, err := s.principal(r)
 	return err == nil && (p.admin || p.device == deviceName)
+}
+
+// markedTransport marks the coordinator connection (pkg/netmark), so it
+// bypasses an exit this device sends its internet traffic through.
+func markedTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = netmark.Dialer(10*time.Second, 30*time.Second).DialContext
+	return t
 }
