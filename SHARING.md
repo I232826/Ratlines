@@ -268,7 +268,7 @@ a VM with GPU passthrough. These are **exclusive resources**:
 4. ◐ Zero-knowledge cloud (client-side keys, erasure coding, proofs,
    repair): done in the agent (`-zk-*`); app and web-cloud integration and
    CRDT metadata still to come.
-5. GPU/AI endpoint sharing (netshare + grants + quotas: a quick, useful
+5. ✓ GPU/AI endpoint sharing (netshare + grants + quotas: a quick, useful
    win).
 6. Compute sharing (sandboxed, metered).
 7. Federation between networks.

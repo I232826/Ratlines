@@ -524,6 +524,27 @@ ratlines-agent -remove-offer jellyfin
 
 `testnet/run-offers.sh` covers this end to end, including a forged grant.
 
+## Sharing a GPU's AI endpoint
+
+To share Ollama (or llama.cpp, vLLM, anything over HTTP) without one
+person's batch job starving everyone, put the agent's fair queue in front
+of it and offer that:
+
+```bash
+echo '{"listen":"192.168.1.50:11435","upstream":"http://127.0.0.1:11434","concurrent":1,"requests_per_day":300}' > ai.json
+ratlines-agent … -ai ai.json
+ratlines-agent -add-offer '{"name":"ollama","kind":"port","target":"192.168.1.50","ports":["11435/tcp"]}'
+ratlines-agent -grant ollama -to member -quota-mb 2000 -period day
+```
+
+- **Fair queue:** at most `concurrent` requests reach the GPU. Waiting
+  ones are served round-robin by user, so a second person waits behind
+  one request, not a hundred.
+- **Limits:** `requests_per_day` per user, and up to 8 waiting each.
+- **Streaming:** tokens stream through as they come.
+- **Who gets in:** the grant decides, with its byte quota.
+- **Status:** the agent's `GET /ai` shows the queue.
+
 ## Upkeep: who pays for the power
 
 A host can measure what it draws and split the cost among the owners

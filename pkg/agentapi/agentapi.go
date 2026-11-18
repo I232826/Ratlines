@@ -116,6 +116,8 @@ type Server struct {
 	Resources ResourcesControl
 	// Offers is what this machine offers and grants (nil: not a gateway).
 	Offers OffersControl
+	// AI reports the shared AI endpoint's queue (nil: none).
+	AI func() any
 }
 
 // OffersControl is this machine's offers and grants, as the API sees it.
@@ -268,6 +270,13 @@ func (s *Server) Handler() http.Handler {
 	badReq := func(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	}
+	mux.HandleFunc("GET /ai", func(w http.ResponseWriter, r *http.Request) {
+		if s.AI == nil {
+			http.Error(w, "no shared AI endpoint (start the agent with -ai FILE)", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.AI())
+	})
 	mux.HandleFunc("GET /offers", func(w http.ResponseWriter, r *http.Request) {
 		if s.Offers == nil {
 			writeJSON(w, http.StatusOK, struct{}{})

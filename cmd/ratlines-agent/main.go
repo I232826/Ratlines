@@ -22,6 +22,7 @@ import (
 
 	"ratlines/pkg/agent"
 	"ratlines/pkg/agentapi"
+	"ratlines/pkg/aiproxy"
 	"ratlines/pkg/blobstore"
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
@@ -75,6 +76,7 @@ func main() {
 		resBook   = flag.String("book", "", "book an exclusive resource: NAME or NAME:MINUTES (default 60), now or -at")
 		resAt     = flag.String("at", "", "with -book: start at \"YYYY-MM-DD HH:MM\" local time")
 		resFree   = flag.String("release", "", "release a booking (its ID)")
+		aiCfg     = flag.String("ai", "", "share this machine's AI endpoint fairly: a JSON file {listen, upstream, concurrent, requests_per_day}; offer the listen address as a share")
 		zkPut     = flag.String("zk-put", "", "store a file in the zero-knowledge cloud: encrypted here, coded k-of-n over the storage nodes")
 		zkGet     = flag.String("zk-get", "", "fetch a file from the zero-knowledge cloud (to -o, or stdout)")
 		zkOut     = flag.String("o", "", "with -zk-get: write to this file")
@@ -398,6 +400,23 @@ func main() {
 		api.Upkeep = func() any { return up.View() }
 		go up.Run(ctx)
 		logger.Info("measuring upkeep", "config", *energyCfg)
+	}
+	if *aiCfg != "" {
+		cfg, err := aiproxy.LoadConfig(*aiCfg)
+		if err != nil {
+			fatal(logger, err)
+		}
+		px, err := aiproxy.New(cfg)
+		if err != nil {
+			fatal(logger, err)
+		}
+		api.AI = func() any { return px.Stats() }
+		go func() {
+			if err := px.Run(ctx); err != nil {
+				logger.Error("AI endpoint proxy stopped", "err", err)
+			}
+		}()
+		logger.Info("sharing the AI endpoint", "listen", cfg.Listen, "upstream", cfg.Upstream, "concurrent", cfg.Concurrent)
 	}
 	guard := agent.NewGuard(n, api, agent.LinuxTriggers, logger)
 	guard.SSID = currentSSID
