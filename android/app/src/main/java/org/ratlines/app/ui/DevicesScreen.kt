@@ -49,7 +49,7 @@ fun DevicesScreen(vm: RatVM) {
                     Dot(if (d.revoked || d.quarantined) false else true)
                     Column(Modifier.weight(1f)) {
                         Text(d.name + if (d.self) "  (this phone)" else "", fontWeight = FontWeight.SemiBold)
-                        Dim(listOf(d.meshIp, d.roles.joinToString(", ")).filter { it.isNotEmpty() }.joinToString(" · "))
+                        Dim(listOf(d.meshIp, d.roles.joinToString(", "), d.owner).filter { it.isNotEmpty() }.joinToString(" · "))
                     }
                     if (d.revoked) Chip("revoked", danger = true) else if (d.quarantined) Chip("quarantined", danger = true)
                     if (admin && !d.self && !d.revoked) {

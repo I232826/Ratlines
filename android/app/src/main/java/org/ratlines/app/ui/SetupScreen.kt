@@ -43,6 +43,7 @@ fun SetupScreen(vm: RatVM) {
     var server by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf(android.os.Build.MODEL.lowercase().replace(' ', '-')) }
     var cert by rememberSaveable { mutableStateOf("") }
+    var ownerName by rememberSaveable { mutableStateOf("") }
     var coord by rememberSaveable { mutableStateOf("") }
 
     Column(
@@ -66,7 +67,8 @@ fun SetupScreen(vm: RatVM) {
                 Dim("With GitHub, Google or Microsoft, at your network's enrollment server.")
                 Field(server, { server = it }, "Server, e.g. https://coord.example.org")
                 Field(name, { name = it }, "This phone's name")
-                Primary("Sign in", { vm.enrollBegin(server, name) }, enabled = !busy && server.isNotBlank() && name.isNotBlank())
+                Field(ownerName, { ownerName = it }, "Your username (a pseudonym others see as the owner)")
+                Primary("Sign in", { vm.enrollBegin(server, name, ownerName) }, enabled = !busy && server.isNotBlank() && name.isNotBlank())
             } else {
                 Dim("Open the link, sign in, and approve only if the page shows this code:")
                 Text(e.code, fontFamily = Fonts.Mono, fontWeight = FontWeight.Bold, fontSize = 30.sp, letterSpacing = 4.sp)

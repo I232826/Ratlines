@@ -38,7 +38,7 @@ func TestNetshares(t *testing.T) {
 	}
 	got := func(dev string, roles ...string) string {
 		var n []string
-		for _, s := range p.SharesFor(dev, roles) {
+		for _, s := range p.SharesFor(Member{Name: dev, Roles: roles}, func(string) string { return "" }) {
 			n = append(n, s.Name)
 		}
 		return strings.Join(n, ",")
@@ -77,5 +77,26 @@ func TestNetshareValidation(t *testing.T) {
 		if policyWith(t, shares).Validate() == nil {
 			t.Errorf("%s: accepted", what)
 		}
+	}
+}
+
+func TestSameOwnerShares(t *testing.T) {
+	p := policyWith(t, `[{"name":"my-exit","via":"pc","kind":"exit","for":["@same-owner"]}]`)
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	ownerOf := func(d string) string { return map[string]string{"pc": "user:me"}[d] }
+	mine := Member{Name: "server", Roles: []string{"guest"}, Owner: "user:me"}
+	theirs := Member{Name: "x", Roles: []string{"owner"}, Owner: "user:someone"}
+	ownerless := Member{Name: "y", Roles: []string{"owner"}}
+	if len(p.SharesFor(mine, ownerOf)) != 1 {
+		t.Fatal("my own device can't use my exit")
+	}
+	if len(p.SharesFor(theirs, ownerOf)) != 0 || len(p.SharesFor(ownerless, ownerOf)) != 0 {
+		t.Fatal("someone else (or nobody) uses my exit")
+	}
+	// A gateway without an owner shares with no one this way.
+	if len(p.SharesFor(ownerless, func(string) string { return "" })) != 0 {
+		t.Fatal("empty owners matched")
 	}
 }

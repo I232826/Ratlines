@@ -124,6 +124,8 @@ type Gossip struct {
 	// certRoles are each device's certified roles — what the dead-man's
 	// switch goes by, not the roles a record merely claims.
 	certRoles map[string][]string
+	// certOwners are each device's owner, from its certificate.
+	certOwners map[string]cert.Owner
 	// observingSince is when our current unbroken run of hearing gossip
 	// began. The watchdog only judges others' silence after observing for
 	// longer than the grace itself (a laptop waking after two days must
@@ -198,6 +200,7 @@ func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, g
 		revoked:        revocation.NewStore(),
 		heard:          make(map[string]time.Time),
 		certRoles:      make(map[string][]string),
+		certOwners:     make(map[string]cert.Owner),
 		pushNow:        make(chan struct{}, 1),
 		observingSince: time.Now(),
 	}
@@ -302,6 +305,7 @@ func (g *Gossip) ingest(data []byte, from string, relayed bool) bool {
 		g.heard[rec.Name] = heard
 	}
 	g.certRoles[rec.Name] = sr.Cert.Roles
+	g.certOwners[rec.Name] = cert.Owner{ID: sr.Cert.Owner, Name: sr.Cert.OwnerName}
 
 	// If this peer's cert grants revoke capability, trust its signing
 	// key for tombstone verification.
@@ -711,6 +715,11 @@ func (g *Gossip) Fetch(_ context.Context) (coord.Network, error) {
 			continue
 		}
 		d := rec.Device()
+		o := g.certOwners[rec.Name]
+		if rec.Name == g.self.Name {
+			o = cert.Owner{ID: g.deviceCert.Owner, Name: g.deviceCert.OwnerName}
+		}
+		d.Owner, d.OwnerName = o.ID, o.Name
 		if d.Endpoint == "" && rec.Name != g.self.Name {
 			d.Endpoint = g.observedEndpoint(rec)
 		}

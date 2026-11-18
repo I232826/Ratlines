@@ -24,6 +24,7 @@ package enroll
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -114,6 +115,7 @@ const (
 type pending struct {
 	id, pollToken, code       string
 	name, wgKey, signingKey   string
+	ownerName                 string
 	roles                     []string
 	created                   time.Time
 	state, verifier, provider string
@@ -216,6 +218,9 @@ type StartRequest struct {
 	WireGuardKey string   `json:"wireguard_key"`
 	SigningKey   string   `json:"signing_key"`
 	Roles        []string `json:"roles,omitempty"` // optional subset of what's allowed
+	// OwnerName is the username the person wants shown (not a real name).
+	// Their owner ID is derived from their login, pseudonymously.
+	OwnerName string `json:"owner_name,omitempty"`
 }
 
 // StartResponse tells the device what to show and how to poll.
@@ -237,6 +242,10 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if err := cert.ValidOwnerName(req.OwnerName); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if _, err := wgtypes.ParseKey(req.WireGuardKey); err != nil {
 		http.Error(w, "bad wireguard_key", http.StatusBadRequest)
 		return
@@ -247,7 +256,7 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	p := &pending{
 		id: randHex(12), pollToken: randHex(24), code: userCode(),
-		name: req.Name, wgKey: req.WireGuardKey, signingKey: req.SigningKey,
+		name: req.Name, wgKey: req.WireGuardKey, signingKey: req.SigningKey, ownerName: strings.TrimSpace(req.OwnerName),
 		roles: req.Roles, created: time.Now(),
 	}
 	s.mu.Lock()
@@ -400,7 +409,11 @@ func (s *Server) issue(p *pending) (*Result, error) {
 		}
 		res.MeshIP = ip
 	}
-	c, err := cert.SignCertificate(p.name, p.wgKey, p.signingKey, p.roles, time.Now().Add(time.Duration(s.cfg.CertLifetime)), s.signer)
+	// The owner: pseudonymous, from the login (same person, same ID, on
+	// this server), keyed with a secret derived from the server's own key.
+	secret := sha256.Sum256(append([]byte("ratlines-owner-id\x00"), s.signer.Private.Seed()...))
+	owner := cert.Owner{ID: cert.LoginOwnerID(secret[:], p.provider, p.identity.Keys[0]), Name: p.ownerName}
+	c, err := cert.SignOwnedCertificate(p.name, p.wgKey, p.signingKey, p.roles, time.Now().Add(time.Duration(s.cfg.CertLifetime)), owner, s.signer)
 	if err != nil {
 		return nil, err
 	}

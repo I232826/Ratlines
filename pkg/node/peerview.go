@@ -80,7 +80,7 @@ func BuildPeers(n coord.Network, self string, opts PeerOptions) ([]mesh.Peer, er
 		// exit's 0.0.0.0/0, only for the one exit chosen) go into the tunnel
 		// to it too. Nothing else does: split tunnel.
 		extra := []net.IPNet{allowed}
-		for _, s := range n.Policy.SharesFor(self, me.Roles) {
+		for _, s := range n.Policy.SharesFor(me.Member(), n.OwnerOf) {
 			if s.Via != d.Name || (s.Kind == roles.ShareExit && s.Name != opts.Exit) {
 				continue
 			}
@@ -146,7 +146,7 @@ func ShareRoutes(n coord.Network, self string) []netip.Prefix {
 		return nil
 	}
 	var out []netip.Prefix
-	for _, s := range n.Policy.SharesFor(self, me.Roles) {
+	for _, s := range n.Policy.SharesFor(me.Member(), n.OwnerOf) {
 		if s.Kind == roles.ShareExit {
 			continue
 		}
@@ -168,7 +168,7 @@ func ShareUsers(n coord.Network, self string) ([]roles.Netshare, map[string][]ne
 	users := map[string][]net.IP{}
 	for _, s := range shares {
 		for _, d := range n.Devices {
-			if d.Name == self || n.IsCutOff(d.PublicKey) || !s.UsableBy(d.Roles) {
+			if d.Name == self || n.IsCutOff(d.PublicKey) || !s.UsableBy(d.Member(), n.OwnerOf(self)) {
 				continue
 			}
 			if ip := net.ParseIP(d.MeshIP); ip != nil {

@@ -325,13 +325,14 @@ async function renderNodes(container) {
 
   const table = el('table', null,
     el('thead', null, el('tr', null,
-      el('th', null, 'Name'), el('th', null, 'Roles'), el('th', null, 'Mesh IP'),
+      el('th', null, 'Name'), el('th', null, 'Owner'), el('th', null, 'Roles'), el('th', null, 'Mesh IP'),
       el('th', null, 'Endpoint'), el('th', null, 'Status'), el('th', null, 'Last Seen'),
       el('th', null, "Dead-man's switch"), el('th', null, '')
     )),
     el('tbody', null,
       ...devs.map(d => el('tr', d.revoked || d.quarantine ? { style: 'opacity:.75' } : null,
         el('td', null, el('strong', null, d.name)),
+        el('td', { className: 'mono' }, d.owner_display || '—'),
         el('td', null, ...(d.roles || []).map(r => el('span', { className: 'badge badge-role' }, r))),
         el('td', { className: 'mono' }, d.mesh_ip),
         el('td', { className: 'mono' }, d.endpoint || '-'),

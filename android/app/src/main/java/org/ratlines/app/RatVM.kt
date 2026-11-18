@@ -29,7 +29,7 @@ data class Identity(
 
 data class Peer(val name: String, val meshIp: String, val endpoint: String, val online: Boolean, val relayed: Boolean, val rx: Long, val tx: Long, val lastHandshake: String?)
 data class Status(val name: String, val meshIp: String, val roles: List<String>, val mode: String, val lastSync: String?, val lastError: String?, val cutOff: String?, val peers: List<Peer>, val hasChat: Boolean, val hasAdmin: Boolean)
-data class Device(val name: String, val meshIp: String, val roles: List<String>, val self: Boolean, val revoked: Boolean, val quarantined: Boolean)
+data class Device(val name: String, val meshIp: String, val roles: List<String>, val self: Boolean, val revoked: Boolean, val quarantined: Boolean, val owner: String = "")
 data class Room(val name: String, val description: String, val count: Int, val encrypted: Boolean)
 data class Message(val id: String, val author: String, val body: String, val sentAt: String, val unreadable: Boolean)
 
@@ -134,10 +134,10 @@ class RatVM(app: Application) : AndroidViewModel(app) {
 
     // --- setup
 
-    fun enrollBegin(server: String, name: String) = act {
+    fun enrollBegin(server: String, name: String, ownerName: String = "") = act {
         val s = server.trim().trimEnd('/')
         val st = io {
-            Core.op("enroll.begin") { put("server", s); put("name", name.trim()) } as JSONObject
+            Core.op("enroll.begin") { put("server", s); put("name", name.trim()); put("owner_name", ownerName.trim()) } as JSONObject
         }
         _enrolling.value = Enrolling(s, name.trim(), st.getString("login_url"), st.getString("code"))
         // Waits until someone signs in and approves (or it expires).
@@ -200,7 +200,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         val (code, body) = io { Core.api("GET", "/devices") }
         if (code != 200) throw Core.Error(body.toString())
         _devices.value = (body as JSONArray).objects().map {
-            Device(it.getString("name"), it.optString("mesh_ip"), it.optJSONArray("roles").strings(), it.optBoolean("self"), it.optBoolean("revoked"), it.optBoolean("quarantined"))
+            Device(it.getString("name"), it.optString("mesh_ip"), it.optJSONArray("roles").strings(), it.optBoolean("self"), it.optBoolean("revoked"), it.optBoolean("quarantined"), it.optString("owner"))
         }.sortedWith(compareBy({ !it.self }, { it.name }))
     }
 

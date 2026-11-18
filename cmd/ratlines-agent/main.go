@@ -77,6 +77,10 @@ func main() {
 		forSigningKey = flag.String("for-signing-key", "", "device's signing public key to certify (with -sign-cert)")
 		forRoles      = flag.String("for-roles", "", "comma-separated roles to certify (with -sign-cert)")
 		certExpiry    = flag.Duration("cert-expiry", 0, "certificate lifetime (0 = no expiry, with -sign-cert)")
+		forOwner      = flag.String("for-owner", "", "owner ID to put in the certificate (with -sign-cert): \"user:<key>\" from -gen-user-key")
+		forOwnerName  = flag.String("for-owner-name", "", "the owner's username (with -sign-cert); a pseudonym, not a real name")
+		genUserKey    = flag.Bool("gen-user-key", false, "print this person's owner ID and user number (creating a user key in the state dir if needed)")
+		ownerName     = flag.String("owner-name", "", "with -enroll: the username to show as this device's owner (a pseudonym)")
 		renewCert     = flag.String("renew-cert", "", "path to an existing device cert to renew (owner operation)")
 	)
 	flag.Parse()
@@ -145,7 +149,7 @@ func main() {
 	}
 
 	if *enrollURL != "" {
-		if err := runEnroll(*enrollURL, *name, dir, *forRoles); err != nil {
+		if err := runEnroll(*enrollURL, *name, dir, *forRoles, *ownerName); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -158,6 +162,18 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		return
+	}
+
+	if *genUserKey {
+		// A person's user key: separate from any device's keys, so all
+		// their devices can name the same owner.
+		ui, err := cert.LoadOrCreateSigningIdentity(filepath.Join(dir, "user"))
+		if err != nil {
+			fatal(logger, err)
+		}
+		id := cert.UserOwnerID(ui)
+		fmt.Printf("user number: #%s\nowner ID:    %s\n", cert.OwnerNumber(id), id)
 		return
 	}
 
@@ -181,7 +197,10 @@ func main() {
 	}
 
 	if *signCert {
-		runSignCert(logger, dir, *forName, *forKey, *forSigningKey, *forRoles, *certExpiry)
+		if err := cert.ValidOwnerName(*forOwnerName); err != nil {
+			fatal(logger, err)
+		}
+		runSignCert(logger, dir, *forName, *forKey, *forSigningKey, *forRoles, *certExpiry, cert.Owner{ID: *forOwner, Name: *forOwnerName})
 		return
 	}
 	if *renewCert != "" {
@@ -384,7 +403,7 @@ func resolveStateDir(override string) (string, error) {
 
 // runSignCert signs a certificate for another device. The caller must
 // be an owner with their signing key in the state dir.
-func runSignCert(logger *slog.Logger, stateDir, name, wgKey, signingKey, rolesCSV string, expiry time.Duration) {
+func runSignCert(logger *slog.Logger, stateDir, name, wgKey, signingKey, rolesCSV string, expiry time.Duration, owner cert.Owner) {
 	if name == "" || wgKey == "" || signingKey == "" || rolesCSV == "" {
 		fatal(logger, fmt.Errorf("-sign-cert requires -for-name, -for-key, -for-signing-key, and -for-roles"))
 	}
@@ -407,7 +426,7 @@ func runSignCert(logger *slog.Logger, stateDir, name, wgKey, signingKey, rolesCS
 		expiresAt = time.Now().Add(expiry)
 	}
 
-	c, err := cert.SignCertificate(name, wgKey, signingKey, roles, expiresAt, issuer)
+	c, err := cert.SignOwnedCertificate(name, wgKey, signingKey, roles, expiresAt, owner, issuer)
 	if err != nil {
 		fatal(logger, err)
 	}

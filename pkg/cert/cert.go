@@ -31,7 +31,11 @@ type Certificate struct {
 	IssuedAt   int64    `json:"issued_at"`  // unix seconds
 	ExpiresAt  int64    `json:"expires_at"` // unix seconds; 0 = no expiry
 	Issuer     string   `json:"issuer"`     // issuer's Ed25519 public key (hex)
-	Signature  string   `json:"signature"`  // Ed25519 signature over the payload (hex)
+	// Owner is who the device belongs to: a pseudonymous user ID (see
+	// owner.go), and the username they chose. Optional; signed when set.
+	Owner     string `json:"owner,omitempty"`
+	OwnerName string `json:"owner_name,omitempty"`
+	Signature string `json:"signature"` // Ed25519 signature over the payload (hex)
 }
 
 // certPayload is the canonical form that gets signed — everything in a
@@ -44,6 +48,10 @@ type certPayload struct {
 	IssuedAt   int64    `json:"issued_at"`
 	ExpiresAt  int64    `json:"expires_at"`
 	Issuer     string   `json:"issuer"`
+	// omitempty keeps certificates without an owner signing (and so
+	// verifying) exactly as before.
+	Owner     string `json:"owner,omitempty"`
+	OwnerName string `json:"owner_name,omitempty"`
 }
 
 func (c Certificate) payload() certPayload {
@@ -55,6 +63,8 @@ func (c Certificate) payload() certPayload {
 		IssuedAt:   c.IssuedAt,
 		ExpiresAt:  c.ExpiresAt,
 		Issuer:     c.Issuer,
+		Owner:      c.Owner,
+		OwnerName:  c.OwnerName,
 	}
 }
 
@@ -66,6 +76,19 @@ func SignCertificate(
 	deviceSigningKey string,
 	roles []string,
 	expiresAt time.Time,
+	issuer *SigningIdentity,
+) (Certificate, error) {
+	return SignOwnedCertificate(name, wgPubKey, deviceSigningKey, roles, expiresAt, Owner{}, issuer)
+}
+
+// SignOwnedCertificate is SignCertificate naming the device's owner.
+func SignOwnedCertificate(
+	name string,
+	wgPubKey string,
+	deviceSigningKey string,
+	roles []string,
+	expiresAt time.Time,
+	owner Owner,
 	issuer *SigningIdentity,
 ) (Certificate, error) {
 	if name == "" || wgPubKey == "" || deviceSigningKey == "" {
@@ -83,6 +106,8 @@ func SignCertificate(
 		Roles:      roles,
 		IssuedAt:   now.Unix(),
 		Issuer:     issuer.PublicKeyHex(),
+		Owner:      owner.ID,
+		OwnerName:  owner.Name,
 	}
 	if !expiresAt.IsZero() {
 		c.ExpiresAt = expiresAt.Unix()
@@ -180,7 +205,7 @@ func (c Certificate) Expired() bool {
 // preserving the original name, keys, and roles. The issuer may be a
 // different owner than the original.
 func RenewCertificate(old Certificate, newExpiry time.Time, issuer *SigningIdentity) (Certificate, error) {
-	return SignCertificate(old.Name, old.PublicKey, old.SigningKey, old.Roles, newExpiry, issuer)
+	return SignOwnedCertificate(old.Name, old.PublicKey, old.SigningKey, old.Roles, newExpiry, Owner{ID: old.Owner, Name: old.OwnerName}, issuer)
 }
 
 // SignedRecord is a gossip record wrapped with the device's certificate

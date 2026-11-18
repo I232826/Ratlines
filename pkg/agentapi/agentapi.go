@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"time"
 
+	"ratlines/pkg/cert"
 	"ratlines/pkg/node"
 )
 
@@ -60,6 +61,8 @@ type Device struct {
 	Self        bool     `json:"self,omitempty"`
 	Revoked     bool     `json:"revoked,omitempty"`
 	Quarantined bool     `json:"quarantined,omitempty"`
+	// Owner is "username #1234-5678" (empty if the certificate names none).
+	Owner string `json:"owner,omitempty"`
 }
 
 // Chat is the chat backend: the local replica (decentralized) or the
@@ -173,7 +176,8 @@ func (s *Server) Handler() http.Handler {
 		out := []Device{}
 		for _, d := range n.Devices {
 			out = append(out, Device{Name: d.Name, MeshIP: d.MeshIP, Roles: d.Roles, PublicKey: d.PublicKey, Endpoint: d.Endpoint,
-				Self: d.Name == self, Revoked: n.IsRevoked(d.PublicKey), Quarantined: n.IsQuarantined(d.PublicKey)})
+				Self: d.Name == self, Revoked: n.IsRevoked(d.PublicKey), Quarantined: n.IsQuarantined(d.PublicKey),
+				Owner: cert.Owner{ID: d.Owner, Name: d.OwnerName}.String()})
 		}
 		// A quarantined device that has gone quiet drops out of the
 		// device list; it's still quarantined, so still show it.

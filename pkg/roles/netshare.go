@@ -115,12 +115,28 @@ func (s Netshare) PortRanges() ([]PortRange, error) {
 	return out, nil
 }
 
-// UsableBy reports whether a device holding roleNames may use the share.
-func (s Netshare) UsableBy(roleNames []string) bool {
+// SameOwner in a share's For: usable by devices with the same owner as
+// the gateway — "my server gets internet through my own PC", never anyone
+// else's.
+const SameOwner = "@same-owner"
+
+// Member is a device as share rules see it.
+type Member struct {
+	Name  string
+	Roles []string
+	Owner string
+}
+
+// UsableBy reports whether device m may use the share, whose gateway
+// belongs to gatewayOwner.
+func (s Netshare) UsableBy(m Member, gatewayOwner string) bool {
 	if slices.Contains(s.For, Wildcard) {
 		return true
 	}
-	for _, r := range roleNames {
+	if slices.Contains(s.For, SameOwner) && m.Owner != "" && m.Owner == gatewayOwner {
+		return true
+	}
+	for _, r := range m.Roles {
 		if slices.Contains(s.For, r) {
 			return true
 		}
@@ -128,12 +144,12 @@ func (s Netshare) UsableBy(roleNames []string) bool {
 	return false
 }
 
-// SharesFor lists the shares a device (by name and roles) may use, not
-// counting ones it is the gateway for.
-func (p Policy) SharesFor(device string, roleNames []string) []Netshare {
+// SharesFor lists the shares device m may use, not counting ones it is
+// the gateway for. ownerOf gives a gateway device's owner.
+func (p Policy) SharesFor(m Member, ownerOf func(device string) string) []Netshare {
 	var out []Netshare
 	for _, s := range p.Netshares {
-		if s.Via != device && s.UsableBy(roleNames) {
+		if s.Via != m.Name && s.UsableBy(m, ownerOf(s.Via)) {
 			out = append(out, s)
 		}
 	}
@@ -167,7 +183,7 @@ func (p Policy) validateNetshares() error {
 			return fmt.Errorf("roles: netshare %q: \"for\" (who may use it) is empty", s.Name)
 		}
 		for _, r := range s.For {
-			if _, ok := p.Lookup(r); !ok && r != Wildcard {
+			if _, ok := p.Lookup(r); !ok && r != Wildcard && r != SameOwner {
 				return fmt.Errorf("roles: netshare %q: unknown role %q", s.Name, r)
 			}
 		}

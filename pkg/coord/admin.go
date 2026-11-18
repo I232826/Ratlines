@@ -54,6 +54,8 @@ type adminDevice struct {
 	Quarantine *Quarantine `json:"quarantine,omitempty"`
 	// Switch is the dead-man's switch for this device, if its roles set one.
 	Switch *adminSwitch `json:"dead_mans_switch,omitempty"`
+	// OwnerDisplay is "username #1234-5678", for showing.
+	OwnerDisplay string `json:"owner_display,omitempty"`
 }
 
 type adminSwitch struct {
@@ -65,6 +67,7 @@ type adminSwitch struct {
 // decorate adds cut-off state and the dead-man's switch. Caller holds
 // at least the read lock.
 func (s *Server) decorate(a adminDevice) adminDevice {
+	a.OwnerDisplay = cert.Owner{ID: a.Owner, Name: a.OwnerName}.String()
 	a.Revoked = s.net.IsRevoked(a.PublicKey)
 	for _, q := range s.net.Quarantined {
 		if q.PublicKey == a.PublicKey {

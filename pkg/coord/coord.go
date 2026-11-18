@@ -43,6 +43,10 @@ type Device struct {
 	// login-based enrollment (e.g. "github:anyrat"); only it may
 	// re-enroll the same name.
 	EnrolledBy string `json:"enrolled_by,omitempty"`
+	// Owner is who the device belongs to (a pseudonymous user ID) and the
+	// username they chose: from the device's certificate.
+	Owner     string `json:"owner,omitempty"`
+	OwnerName string `json:"owner_name,omitempty"`
 }
 
 // Validate checks the device is well-formed enough to build config from.

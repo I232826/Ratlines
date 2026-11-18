@@ -24,7 +24,7 @@ LAN=ratlines-ns-lan
 WAN=ratlines-ns-wan
 IMAGE=ratlines-test:latest
 P=ratlines-ns
-NODES="gw phone desk visitor gw2 exitgw roam roam2"
+NODES="gw phone desk visitor gw2 exitgw roam roam2 home minesrv strangesrv"
 PASS=0
 FAIL=0
 
@@ -73,14 +73,21 @@ docker run -d --name "$P-other" --network "$LAN" --ip 192.168.77.30 alpine:3.20 
   'while true; do printf "HTTP/1.0 200 OK\r\n\r\nother host\n" | nc -l -p 80; done' >/dev/null || exit 1
 
 agent() { docker run --rm --network none -v "$WORK/$1:/state" "$IMAGE" ratlines-agent -state-dir /state "${@:2}"; }
-declare -A KEY SIG IP=([gw]=1 [phone]=2 [desk]=3 [visitor]=4 [gw2]=5 [exitgw]=6 [roam]=7 [roam2]=8) ROLE=([gw]=server [phone]=mobile [desk]=desktop [visitor]=guest [gw2]=server [exitgw]=server [roam]=mobile [roam2]=mobile)
+declare -A KEY SIG IP=([gw]=1 [phone]=2 [desk]=3 [visitor]=4 [gw2]=5 [exitgw]=6 [roam]=7 [roam2]=8 [home]=9 [minesrv]=10 [strangesrv]=11) \
+  ROLE=([gw]=server [phone]=mobile [desk]=desktop [visitor]=guest [gw2]=server [exitgw]=server [roam]=mobile [roam2]=mobile [home]=desktop [minesrv]=server [strangesrv]=server)
+# Two people. home and minesrv are rafe's; strangesrv is someone else's.
+mkdir -p "$WORK/rafe" "$WORK/stranger"
+RAFE=$(agent rafe -gen-user-key | awk '/owner ID/{print $3}') || exit 1
+STRANGER=$(agent stranger -gen-user-key | awk '/owner ID/{print $3}') || exit 1
+declare -A OWNER_ID=([home]=$RAFE [minesrv]=$RAFE [strangesrv]=$STRANGER) OWNER_NAME=([home]=rafe [minesrv]=rafe [strangesrv]=stranger)
 mkdir -p "$WORK/owner"
 OWNER=$(agent owner -gen-signing-key) || exit 1
 for n in $NODES; do
   mkdir -p "$WORK/$n"
   KEY[$n]=$(agent "$n" -show-key) || exit 1
   SIG[$n]=$(agent "$n" -gen-signing-key) || exit 1
-  agent owner -sign-cert -for-name "$n" -for-key "${KEY[$n]}" -for-signing-key "${SIG[$n]}" -for-roles "${ROLE[$n]}" > "$WORK/$n/device.cert" || exit 1
+  agent owner -sign-cert -for-name "$n" -for-key "${KEY[$n]}" -for-signing-key "${SIG[$n]}" -for-roles "${ROLE[$n]}" \
+    ${OWNER_ID[$n]:+-for-owner "${OWNER_ID[$n]}" -for-owner-name "${OWNER_NAME[$n]}"} > "$WORK/$n/device.cert" || exit 1
 done
 
 # No role rules between phone/desk and gw: the shares alone give them a
@@ -96,7 +103,8 @@ cat > "$WORK/network.json" <<JSON
   {"name": "lan",  "via": "gw",  "kind": "subnet", "target": "192.168.77.0/24", "for": ["desktop"]},
   {"name": "web2", "via": "gw2", "kind": "port",   "target": "192.168.77.20", "ports": ["80/tcp"], "address": "10.45.9.9", "for": ["mobile"]},
   {"name": "out",  "via": "exitgw", "kind": "exit", "for": ["mobile"]},
-  {"name": "out2", "via": "gw",     "kind": "exit", "for": ["mobile"]}
+  {"name": "out2", "via": "gw",     "kind": "exit", "for": ["mobile"]},
+  {"name": "myexit", "via": "home", "kind": "exit", "for": ["@same-owner"]}
  ]},
  "devices": [
 $(for n in $NODES; do echo "  {\"name\": \"$n\", \"public_key\": \"${KEY[$n]}\", \"mesh_ip\": \"10.44.0.${IP[$n]}\", \"roles\": [\"${ROLE[$n]}\"]},"; done | sed '$ s/,$//')
@@ -121,6 +129,10 @@ start exitgw --sysctl net.ipv4.ip_forward=1 -- -allow-exit
 docker network connect "$WAN" "$P-exitgw"
 docker network connect "$LAN" "$P-exitgw"
 for n in phone desk visitor; do start "$n"; done
+start home --sysctl net.ipv4.ip_forward=1 -- -allow-exit
+docker network connect "$WAN" "$P-home"
+start minesrv    -- -exit myexit
+start strangesrv -- -exit myexit
 start roam  -- -exit out
 start roam2 -- -exit out2
 
@@ -174,6 +186,14 @@ check "...but the exit's LAN stays unreachable through it" no nas_page roam 192.
 check "phone (no exit chosen) can't reach the website"     no site phone
 check "gw never consented (-allow-exit): no exit rules"     no docker exec "$P-gw" sh -c '(iptables -S RL-NS-FWD || iptables-legacy -S RL-NS-FWD) 2>/dev/null | grep -q "! -o rat0"'
 check "roam2, sent to that exit, gets no internet (fails closed)" no site roam2
+
+echo
+echo "=== owners: an exit for its owner's own devices only (@same-owner) ==="
+eventually "rafe's server gets internet through rafe's PC" 40 site minesrv
+check "a stranger's server asking for that exit gets nothing" no site strangesrv
+check "...not even a tunnel to the PC" no bash -c "docker exec $P-strangesrv wg show rat0 peers | grep -q '${KEY[home]}'"
+NUM=$(docker exec "$P-minesrv" curl -s --unix-socket /state/agent.sock http://a/devices | jq -r '.[] | select(.name=="home") | .owner')
+echo "$NUM" | grep -q "^rafe #[0-9]\{4\}-[0-9]\{4\}$" && ok "devices show their owner: $NUM" || bad "owner not shown: '$NUM'"
 
 echo
 echo "=== a handed-out WireGuard config, on a device without Ratlines ==="

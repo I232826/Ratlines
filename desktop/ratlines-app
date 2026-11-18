@@ -595,13 +595,14 @@ class DevicesPage(Page):
             # (this device's own synced view leaves those out).
             me = (self.win.status or {}).get("name")
             devs = [{"name": a["name"], "mesh_ip": a.get("mesh_ip"), "roles": a.get("roles"), "public_key": a.get("public_key"),
-                     "self": a["name"] == me, "revoked": a.get("revoked"), "quarantined": bool(a.get("quarantine"))} for a in admin.values()]
+                     "self": a["name"] == me, "revoked": a.get("revoked"), "quarantined": bool(a.get("quarantine")),
+                     "owner": a.get("owner_display")} for a in admin.values()]
         clear(self.body)
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
         for d in sorted(devs, key=lambda d: (not d.get("self"), d["name"])):
             a = (admin or {}).get(d["name"], {})
-            subtitle = " · ".join(x for x in (d.get("mesh_ip"), ", ".join(d.get("roles") or [])) if x)
+            subtitle = " · ".join(x for x in (d.get("mesh_ip"), ", ".join(d.get("roles") or []), d.get("owner")) if x)
             sw = a.get("dead_mans_switch")
             if sw and sw.get("fires_at"):
                 subtitle += f" · {'revoke' if sw['action'] == 'hard_revoke' else 'quarantine'} if silent for {pretty_dur(sw['grace'])}"

@@ -138,6 +138,7 @@ type Request struct {
 	Token  string          `json:"token,omitempty"`
 	Wait   int             `json:"wait_ms,omitempty"`
 	Reason string          `json:"reason,omitempty"`
+	Owner  string          `json:"owner_name,omitempty"`
 }
 
 // Response is the answer: Error set, or Result.
@@ -232,7 +233,7 @@ func (e *Engine) do(r Request) (any, error) {
 	case "cert.import":
 		return e.importCert(r.Cert)
 	case "enroll.begin":
-		return e.enrollBegin(r.Server, r.Name, r.Roles)
+		return e.enrollBegin(r.Server, r.Name, r.Roles, r.Owner)
 	case "enroll.wait":
 		return e.enrollWait(r.Server, r.Name)
 	case "enroll.cancel":
@@ -343,7 +344,7 @@ func (e *Engine) importCert(raw json.RawMessage) (*cert.Certificate, error) {
 
 // --- enrollment (sign in with GitHub/Google/Microsoft)
 
-func (e *Engine) enrollBegin(server, name string, roles []string) (enroll.StartResponse, error) {
+func (e *Engine) enrollBegin(server, name string, roles []string, ownerName string) (enroll.StartResponse, error) {
 	if server == "" || strings.TrimSpace(name) == "" {
 		return enroll.StartResponse{}, errors.New("enrolling needs the server's address and a name for this device")
 	}
@@ -351,7 +352,7 @@ func (e *Engine) enrollBegin(server, name string, roles []string) (enroll.StartR
 	if err != nil {
 		return enroll.StartResponse{}, err
 	}
-	st, err := enroll.Begin(context.Background(), server, enroll.StartRequest{Name: strings.TrimSpace(name), WireGuardKey: k.WireGuardKey, SigningKey: k.SigningKey, Roles: roles})
+	st, err := enroll.Begin(context.Background(), server, enroll.StartRequest{Name: strings.TrimSpace(name), WireGuardKey: k.WireGuardKey, SigningKey: k.SigningKey, Roles: roles, OwnerName: strings.TrimSpace(ownerName)})
 	if err != nil {
 		return st, err
 	}
@@ -505,7 +506,7 @@ func (e *Engine) prepare() (Prepared, error) {
 			routes = append(routes, p.String())
 		}
 		if cfg.Exit != "" {
-			for _, sh := range st.Policy.SharesFor(cfg.Name, me.Roles) {
+			for _, sh := range st.Policy.SharesFor(me.Member(), st.OwnerOf) {
 				if sh.Name == cfg.Exit && sh.Kind == roles.ShareExit {
 					routes = append(routes, "0.0.0.0/0")
 				}
@@ -740,7 +741,7 @@ func (e *Engine) currentRoutes(s *session) []string {
 	for _, p := range node.ShareRoutes(net, s.cfg.Name) {
 		out = append(out, p.String())
 	}
-	for _, sh := range net.Policy.SharesFor(s.cfg.Name, me.Roles) {
+	for _, sh := range net.Policy.SharesFor(me.Member(), net.OwnerOf) {
 		if s.cfg.Exit != "" && sh.Name == s.cfg.Exit && sh.Kind == roles.ShareExit {
 			out = append(out, "0.0.0.0/0")
 		}

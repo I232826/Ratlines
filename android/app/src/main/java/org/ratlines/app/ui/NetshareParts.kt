@@ -56,7 +56,7 @@ fun SharesCard(vm: RatVM) {
                     Text(s.optString("name"), fontWeight = FontWeight.SemiBold)
                     Chip(kindText(s))
                 }
-                Dim("$reach · via ${s.optString("via")}")
+                Dim("$reach · via ${s.optString("via")}" + s.optString("via_owner").let { if (it.isNotEmpty()) " ($it)" else "" })
             }
         }
     }
@@ -77,7 +77,10 @@ fun ExitCard(vm: RatVM) {
             return@BfCard
         }
         Dim("By default only the mesh and shares go through Ratlines. An exit sends all your internet traffic through a device that offered it — its owner's connection, its rules.")
-        val opts = listOf("" to "My own connection") + exits.map { it.optString("name") to "${it.optString("name")} (via ${it.optString("via")})" }
+        val opts = listOf("" to "My own connection") + exits.map {
+            val who = it.optString("via_owner").ifEmpty { "owner unknown" }
+            it.optString("name") to "${it.optString("name")} — via ${it.optString("via")}, run by $who"
+        }
         opts.forEach { (name, label) ->
             Row(Modifier.clickable { if (name != current) vm.setExit(name) }, verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(selected = name == current, onClick = { if (name != current) vm.setExit(name) },

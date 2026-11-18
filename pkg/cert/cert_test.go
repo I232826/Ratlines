@@ -353,3 +353,44 @@ func TestSignCertificateRequiresFields(t *testing.T) {
 		t.Error("expected error for empty roles")
 	}
 }
+
+func TestOwnerInCertificates(t *testing.T) {
+	owner, _ := NewSigningIdentity()
+	ta, _ := NewTrustAnchors([]string{owner.PublicKeyHex()})
+	dev, _ := NewSigningIdentity()
+	user, _ := NewSigningIdentity()
+	o := Owner{ID: UserOwnerID(user), Name: "burrowfox"}
+	c, err := SignOwnedCertificate("laptop", "wgkey", dev.PublicKeyHex(), []string{"desktop"}, time.Time{}, o, owner)
+	if err != nil || c.Verify(ta) != nil {
+		t.Fatalf("owned cert: %v %v", err, c.Verify(ta))
+	}
+	// The owner is signed: changing it breaks the certificate.
+	forged := c
+	forged.Owner = "user:someone-else"
+	if forged.Verify(ta) == nil {
+		t.Fatal("owner isn't covered by the signature")
+	}
+	// Renewal keeps it.
+	r, _ := RenewCertificate(c, time.Now().Add(time.Hour), owner)
+	if r.Owner != c.Owner || r.OwnerName != "burrowfox" || r.Verify(ta) != nil {
+		t.Fatalf("renewal lost the owner: %+v", r)
+	}
+	// Certificates without an owner verify as before.
+	plain, _ := SignCertificate("phone", "wg2", dev.PublicKeyHex(), []string{"mobile"}, time.Time{}, owner)
+	if plain.Verify(ta) != nil || plain.Owner != "" {
+		t.Fatal("ownerless cert")
+	}
+	// Numbers: stable, 9 characters, differ between people.
+	if n := OwnerNumber(o.ID); len(n) != 9 || n != OwnerNumber(o.ID) || n == OwnerNumber("user:other") {
+		t.Fatalf("number %q", n)
+	}
+	if s := o.String(); s != "burrowfox #"+OwnerNumber(o.ID) {
+		t.Fatalf("string %q", s)
+	}
+	if a, b := LoginOwnerID([]byte("k"), "github", "1"), LoginOwnerID([]byte("k2"), "github", "1"); a == b || a != LoginOwnerID([]byte("k"), "github", "1") {
+		t.Fatal("login IDs: keyed and stable")
+	}
+	if ValidOwnerName("ok name") != nil || ValidOwnerName("a#b") == nil || ValidOwnerName("x\ny") == nil {
+		t.Fatal("name validation")
+	}
+}

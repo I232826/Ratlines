@@ -76,10 +76,21 @@ func CanShareTunnel(p roles.Policy, a, b Device) bool {
 }
 
 func usesShareVia(p roles.Policy, user, gateway Device) bool {
-	for _, s := range p.SharesFor(user.Name, user.Roles) {
-		if s.Via == gateway.Name {
+	for _, s := range p.Netshares {
+		if s.Via == gateway.Name && s.Via != user.Name && s.UsableBy(user.Member(), gateway.Owner) {
 			return true
 		}
 	}
 	return false
+}
+
+// Member is the device as share rules see it.
+func (d Device) Member() roles.Member { return roles.Member{Name: d.Name, Roles: d.Roles, Owner: d.Owner} }
+
+// OwnerOf is the named device's owner ("" if unknown).
+func (n Network) OwnerOf(name string) string {
+	if d, ok := n.Device(name); ok {
+		return d.Owner
+	}
+	return ""
 }

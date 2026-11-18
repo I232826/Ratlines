@@ -396,6 +396,27 @@ first start too — **back it up**: without it no file can be decrypted.
 Listen on the mesh (or add `tls_cert`/`tls_key`) so passwords don't
 cross a network in the clear.
 
+## Owners: who a device belongs to
+
+Devices name their owner: a **username** anyone can pick, and a **user
+number** derived from a key, so it can't be faked (`burrowfox
+#4821-3907`). Real names aren't stored anywhere, and with sign-in
+enrollment the GitHub/Google/Microsoft account only gates joining.
+
+```
+ratlines-agent -state-dir ~/me -gen-user-key          # a person's key: prints their number and owner ID
+ratlines-agent -sign-cert ... -for-owner user:<key> -for-owner-name burrowfox
+ratlines-agent -enroll URL -name laptop -owner-name burrowfox   # sign-in: a pseudonymous ID from the login
+```
+
+- **Signed.** The owner is part of the device's certificate. Forging it
+  breaks the certificate, and renewal keeps it.
+- **Visible.** Every UI shows owners: device lists, and who runs an exit.
+- **Shares can name it.** A share whose `for` contains `@same-owner` is
+  usable only by devices with the same owner as its gateway: "my server
+  gets internet through my own PC, and nobody else's" (see SHARING.md,
+  bring your own egress).
+
 ## Netshare: sharing what isn't a Ratlines device
 
 A device can share things it reaches on its own network (a media

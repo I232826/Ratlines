@@ -17,7 +17,7 @@ import (
 // runEnroll is -enroll URL: sign in with GitHub/Google/Microsoft to get
 // this device's certificate. The keys are made here and never leave the
 // device; only their public halves are sent.
-func runEnroll(server, name, stateDir, rolesCSV string) error {
+func runEnroll(server, name, stateDir, rolesCSV, ownerName string) error {
 	if name == "" {
 		return fmt.Errorf("-enroll needs -name (what this device should be called)")
 	}
@@ -36,7 +36,7 @@ func runEnroll(server, name, stateDir, rolesCSV string) error {
 		}
 	}
 	ctx := context.Background()
-	st, err := enroll.Begin(ctx, server, enroll.StartRequest{Name: name, WireGuardKey: id.PublicKey.String(), SigningKey: signer.PublicKeyHex(), Roles: roles})
+	st, err := enroll.Begin(ctx, server, enroll.StartRequest{Name: name, WireGuardKey: id.PublicKey.String(), SigningKey: signer.PublicKeyHex(), Roles: roles, OwnerName: ownerName})
 	if err != nil {
 		return err
 	}

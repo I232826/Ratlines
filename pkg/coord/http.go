@@ -494,6 +494,10 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 		if a.Cert != nil && s.anchors != nil {
 			if err := a.Cert.Verify(*s.anchors); err == nil && a.Cert.Name == a.Name {
 				s.certs[a.Name] = a.Cert
+				// The owner comes from the (owner-signed) certificate.
+				if a.Cert.Owner != "" {
+					s.net.Devices[i].Owner, s.net.Devices[i].OwnerName = a.Cert.Owner, a.Cert.OwnerName
+				}
 			}
 		}
 		s.broadcast(Event{Type: "announce", Data: map[string]string{"name": a.Name, "endpoint": s.net.Devices[i].Endpoint}})
