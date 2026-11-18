@@ -44,6 +44,17 @@
             <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="true" />
         </service>
 
+        <!-- Autopanic: counts failed unlocks (only "watch login"; enabled by the user in Settings). -->
+        <receiver
+            android:name=".Autopanic$AdminReceiver"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Reconnect after a reboot or an app update, if the user was connected. -->
         <receiver android:name=".AutoStart" android:exported="false">
             <intent-filter>

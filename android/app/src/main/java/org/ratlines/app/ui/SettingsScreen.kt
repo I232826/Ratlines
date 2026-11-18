@@ -65,6 +65,7 @@ fun SettingsScreen(vm: RatVM) {
             Secondary("Use decentralized mode", { vm.saveJoin("", p2p) }, enabled = p2p.isNotBlank())
             Dim(if (id.decentralized) "Now: decentralized" else "Now: ${id.coordinator.ifEmpty { "nothing set" }}")
         }
+        AutopanicCard(vm)
         BfCard {
             Text("Bluetooth", style = MaterialTheme.typography.titleLarge)
             val askBt = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->

@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"ratlines/pkg/agent"
+	"ratlines/pkg/autopanic"
 	"ratlines/pkg/bluetooth"
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
@@ -73,6 +74,14 @@ type Engine struct {
 	lastErr  string
 	panicked bool
 	bridge   *bluetooth.Bridge
+	notice   *Notice // the latest autopanic notice, for the app to show
+}
+
+// Notice is something the app should tell the user (autopanic).
+type Notice struct {
+	Title string    `json:"title"`
+	Text  string    `json:"text"`
+	At    time.Time `json:"at"`
 }
 
 type session struct {
@@ -90,6 +99,7 @@ type session struct {
 	node     *node.Node
 	fwd      *relay.Forwarder
 	api      http.Handler
+	guard    *agent.Guard
 	done     chan struct{}
 }
 
@@ -179,6 +189,29 @@ func (e *Engine) do(r Request) (any, error) {
 	case "bt.fail":
 		if b, err := e.bt(); err == nil {
 			b.Fail(r.Token, r.Reason)
+		}
+		return nil, nil
+	case "autopanic.event":
+		// From the app: "unlocked", "failed_unlock", "sim_changed".
+		e.mu.Lock()
+		s := e.sess
+		e.mu.Unlock()
+		if s == nil || s.guard == nil {
+			return nil, nil
+		}
+		switch ev := autopanic.Event(r.Name); ev {
+		case autopanic.Unlocked, autopanic.FailedUnlock, autopanic.SimChanged:
+			s.guard.Note(ev)
+		default:
+			return nil, fmt.Errorf("unknown autopanic event %q", r.Name)
+		}
+		return nil, nil
+	case "autopanic.cancel":
+		e.mu.Lock()
+		s := e.sess
+		e.mu.Unlock()
+		if s != nil && s.guard != nil {
+			s.guard.Cancel()
 		}
 		return nil, nil
 	case "config.get":
@@ -492,6 +525,18 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 	}
 	api := agent.NewAPI(s.node, s.src, s.rt)
 	api.AfterPanic = func() { e.afterPanic(api.Mode) }
+	// Autopanic: every trigger, fed by the app's events (unlocks, SIM, ...).
+	s.guard = agent.NewGuard(s.node, api, agent.AllTriggers, e.logger)
+	s.guard.Wipe = func() { e.afterPanic("") }
+	s.guard.Notify = func(title, text string) {
+		e.mu.Lock()
+		e.notice = &Notice{Title: title, Text: text, At: time.Now()}
+		e.mu.Unlock()
+	}
+	if s.rt != nil {
+		s.guard.Contact = s.rt.Gossip().LastHeard
+	}
+	go s.guard.Run(s.ctx)
 	s.api = api.Handler()
 	s.started = true
 	go func() {
@@ -552,14 +597,21 @@ type State struct {
 	Running   bool   `json:"running"`
 	LastError string `json:"last_error,omitempty"`
 	Panicked  bool   `json:"panicked,omitempty"`
+	// Autopanic: countdowns, and the latest notice to show.
+	Autopanic any     `json:"autopanic,omitempty"`
+	Notice    *Notice `json:"notice,omitempty"`
 }
 
 func (e *Engine) state() State {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	st := State{LastError: e.lastErr, Panicked: e.panicked}
+	st := State{LastError: e.lastErr, Panicked: e.panicked, Notice: e.notice}
+	e.notice = nil
 	if e.sess != nil {
 		st.Prepared, st.Running = true, e.sess.started
+		if e.sess.guard != nil {
+			st.Autopanic = e.sess.guard.Status()
+		}
 	}
 	return st
 }

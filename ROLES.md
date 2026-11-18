@@ -92,6 +92,57 @@ and destroys its keys, certificate and chat history. It works with or
 without a coordinator and needs no admin rights — any device can always
 revoke itself.
 
+### Autopanic (per role)
+
+The dead-man's switch is the network acting on a device that went
+silent. Autopanic is the **device acting on itself** when it looks lost,
+seized or tampered with. Admins set it per role (web admin → Roles →
+Autopanic, or `PUT /v1/admin/policy`), and every device enforces it on
+itself. That still works when it's cut off and can't be told anything.
+
+```json
+"autopanic": {
+  "preset": "phone",
+  "unseen":    {"after": "10h", "action": "quarantine", "wipe_after": "24h"},
+  "sim_change": {"action": "panic", "countdown": "10m"},
+  "untrusted": {"after": "3d", "action": "wipe"},
+  "trusted_devices": ["home-server"], "trusted_wifi": ["Burrow"]
+}
+```
+
+| Trigger | Fires when | Platforms |
+|---|---|---|
+| `unseen` | no fresh contact with the network for `after`: no peer has sent anything (keepalives every 25 s), and no coordinator sync or gossip has worked | all |
+| `untrusted` | none of `trusted_devices` seen directly (not relayed), and not on one of `trusted_wifi`, for `after` | all (Wi-Fi via NetworkManager on Linux) |
+| `no_unlock` | the phone hasn't been unlocked for `after` | Android |
+| `sim_change` | the SIM was removed, or one from another carrier inserted | Android |
+| `failed_unlocks` | `count` wrong PINs in a row (the app needs its device-admin "watch login" permission) | Android |
+
+| Action | Does |
+|---|---|
+| `warn` | notifies only |
+| `quarantine` | the device quarantines itself (an admin can restore it); with `wipe_after`, it destroys its keys that long later unless restored |
+| `wipe` | destroys the device's keys locally; for a device that can't reach the network to tell it |
+| `panic` | revokes the device everywhere, then wipes; if the network can't be reached, it wipes anyway |
+| `off` | disables a trigger the preset would set |
+
+`countdown` warns first. Unlocking the phone (or "It's me" in the app,
+or `ratlines-agent -autopanic-cancel`) stops it. Presets fill in
+whatever a role leaves unset:
+
+| Preset | Settings |
+|---|---|
+| `phone` | unseen 10 h → quarantine, wipe after 24 h; not unlocked 72 h → quarantine (15 min countdown), wipe after 24 h; SIM swap → panic (10 min countdown); 10 failed unlocks → panic |
+| `laptop` | unseen 48 h → quarantine, wipe after 72 h |
+| `desktop` | unseen 72 h → quarantine |
+| `server` | unseen 2 min → wipe (a server never leaves its network; 2 min, not 0, so a router reboot doesn't wipe it) |
+
+A device holding several roles gets the strictest setting per trigger.
+A trigger fires once, and re-arms when its condition clears. A restore by
+an admin ends the episode: no wipe, and no immediate re-quarantine.
+`ratlines-agent -autopanic` shows a device's settings and countdowns. On
+Android, autopanic runs while the app is connected.
+
 ---
 
 ## Prebuilt roles

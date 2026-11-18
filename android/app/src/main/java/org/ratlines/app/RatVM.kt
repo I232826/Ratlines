@@ -80,7 +80,11 @@ class RatVM(app: Application) : AndroidViewModel(app) {
                     }
                 } else {
                     _status.value = null
-                    if (st is RatlinesVpn.State.Failed) notify(st.message)
+                    if (st is RatlinesVpn.State.Failed) {
+                        notify(st.message)
+                        // Autopanic may have wiped this phone's identity.
+                        runCatching { reload() }
+                    }
                 }
             }
         }
@@ -237,6 +241,23 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         val (code, body) = io { Core.api("POST", "/rooms/${enc(r)}/messages", JSONObject().put("body", text)) }
         if (code >= 300) throw Core.Error(body.toString())
         loadMessages()
+    }
+
+    // --- autopanic
+
+    private val _autopanic = MutableStateFlow<JSONObject?>(null)
+    /** The settings in force and any countdowns (null when not connected). */
+    val autopanic: StateFlow<JSONObject?> = _autopanic.asStateFlow()
+
+    fun loadAutopanic() = act(busy = false) {
+        val (code, body) = runCatching { io { Core.api("GET", "/autopanic") } }.getOrElse { 0 to null }
+        _autopanic.value = if (code == 200) body as? JSONObject else null
+    }
+
+    fun cancelAutopanic() = act(busy = false) {
+        io { Core.op("autopanic.cancel") }
+        notify("Countdown stopped")
+        loadAutopanic()
     }
 
     // --- settings

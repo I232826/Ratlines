@@ -287,6 +287,28 @@ def pretty_dur(go):
     return str(go)
 
 
+AP_TRIGGERS = [("unseen", "not seen"), ("untrusted", "away from trusted"), ("no_unlock", "not unlocked"),
+               ("sim_change", "SIM swapped"), ("failed_unlocks", "failed unlocks")]
+AP_ACTIONS = {"warn": "warn", "wipe": "wipe keys", "quarantine": "quarantine itself", "panic": "revoke + wipe", "off": "off"}
+
+
+def autopanic_text(ap):
+    """A role's autopanic settings, one line per trigger set explicitly."""
+    lines = [f"preset {ap['preset']}"] if ap.get("preset") else []
+    for key, name in AP_TRIGGERS:
+        t = ap.get(key)
+        if not t:
+            continue
+        when = f"{t['count']}×" if key == "failed_unlocks" else ("at once" if key == "sim_change" else pretty_dur(t.get("after", "")))
+        line = f"{name} {when} → {AP_ACTIONS.get(t.get('action'), t.get('action'))}"
+        if t.get("countdown"):
+            line += f" ({pretty_dur(t['countdown'])} to cancel)"
+        if t.get("wipe_after"):
+            line += f", wipe after {pretty_dur(t['wipe_after'])}"
+        lines.append(line)
+    return "\n".join(lines) or "on"
+
+
 def ago_seconds(iso):
     """Seconds since an RFC 3339 time (a large number if unparseable)."""
     try:
@@ -946,6 +968,10 @@ class AdminPage(Page):
             if role.get("heartbeat_grace"):
                 c.append(eyebrow("Dead-man's switch"))
                 c.append(label(f"{'revoke' if role.get('timeout_action') == 'hard_revoke' else 'quarantine'} after {pretty_dur(role['heartbeat_grace'])} of silence", wrap=True))
+            ap = role.get("autopanic")
+            if ap:
+                c.append(eyebrow("Autopanic"))
+                c.append(label(autopanic_text(ap), wrap=True))
             grid.append(c)
         self.body.append(grid)
 

@@ -382,10 +382,93 @@ async function renderRoles(container) {
         channels.length ? el('div', { style: 'margin-top:.3rem' }, 'Channels: ',
           ...channels.map(c => el('span', { className: 'badge', style: 'background:rgba(88,166,255,.12);color:var(--accent);margin-right:.25rem' }, c))
         ) : null
-      )
+      ),
+      autopanicEditor.call(this, policy, role)
     );
     container.appendChild(card);
   });
+}
+
+// --- Autopanic: what devices with a role do on their own when they look
+// lost or seized. Edited here, saved with PUT /v1/admin/policy.
+const AP_TRIGGERS = [
+  ['unseen', 'Not seen by the network', 'after'],
+  ['untrusted', 'Away from trusted devices / Wi-Fi', 'after'],
+  ['no_unlock', 'Not unlocked (phones)', 'after'],
+  ['sim_change', 'SIM removed or swapped (phones)', null],
+  ['failed_unlocks', 'Failed unlocks (phones)', 'count'],
+];
+const AP_ACTIONS = ['', 'off', 'warn', 'quarantine', 'wipe', 'panic'];
+const AP_PRESETS = ['', 'phone', 'laptop', 'desktop', 'server'];
+
+function autopanicEditor(policy, role) {
+  const { el } = this;
+  const ap = role.autopanic || {};
+  const box = el('details', { className: 'autopanic' });
+  const summary = Object.keys(ap).filter(k => k !== 'trusted_devices' && k !== 'trusted_wifi').length
+    ? 'Autopanic: ' + [ap.preset ? 'preset ' + ap.preset : null, ...AP_TRIGGERS.filter(t => ap[t[0]]).map(t => t[0] + ' → ' + ap[t[0]].action)].filter(Boolean).join(', ')
+    : 'Autopanic: none';
+  box.appendChild(el('summary', null, summary));
+
+  const sel = (opts, value) => {
+    const s = el('select');
+    opts.forEach(o => { const op = el('option', { value: o }, o || '(preset / none)'); if (o === (value || '')) op.selected = true; s.appendChild(op); });
+    return s;
+  };
+  const inp = (value, ph, w) => el('input', { value: value || '', placeholder: ph, style: 'width:' + (w || '6rem') });
+
+  const preset = sel(AP_PRESETS, ap.preset);
+  box.appendChild(el('div', { className: 'ap-row' }, el('label', null, 'Preset'), preset,
+    el('span', { className: 'ap-hint' }, 'fills in triggers left empty below')));
+
+  const rows = {};
+  AP_TRIGGERS.forEach(([key, label, kind]) => {
+    const t = ap[key] || {};
+    const r = {
+      action: sel(AP_ACTIONS, t.action),
+      amount: kind === 'count' ? inp(t.count, 'count', '4rem') : kind === 'after' ? inp(t.after, 'e.g. 10h') : null,
+      countdown: inp(t.countdown, 'countdown'),
+      wipe: inp(t.wipe_after, 'wipe after'),
+    };
+    rows[key] = r;
+    box.appendChild(el('div', { className: 'ap-row' }, el('label', null, label),
+      r.amount || el('span', { style: 'width:6rem;display:inline-block' }), r.action, r.countdown, r.wipe));
+  });
+  const trustedDev = inp((ap.trusted_devices || []).join(', '), 'trusted devices, e.g. home-server', '18rem');
+  const trustedWifi = inp((ap.trusted_wifi || []).join(', '), 'trusted Wi-Fi names', '18rem');
+  box.appendChild(el('div', { className: 'ap-row' }, el('label', null, 'Trusted'), trustedDev, trustedWifi));
+
+  const msg = el('span', { className: 'ap-hint' });
+  const save = el('button', { className: 'btn' }, 'Save autopanic');
+  save.onclick = async () => {
+    const out = {};
+    if (preset.value) out.preset = preset.value;
+    AP_TRIGGERS.forEach(([key, , kind]) => {
+      const r = rows[key];
+      if (!r.action.value) return; // empty: the preset decides
+      const t = { action: r.action.value };
+      if (kind === 'count' && r.amount.value) t.count = parseInt(r.amount.value, 10);
+      if (kind === 'after' && r.amount.value) t.after = r.amount.value.trim();
+      if (r.countdown.value) t.countdown = r.countdown.value.trim();
+      if (r.wipe.value) t.wipe_after = r.wipe.value.trim();
+      out[key] = t;
+    });
+    const list = v => v.split(',').map(x => x.trim()).filter(Boolean);
+    if (list(trustedDev.value).length) out.trusted_devices = list(trustedDev.value);
+    if (list(trustedWifi.value).length) out.trusted_wifi = list(trustedWifi.value);
+    const next = JSON.parse(JSON.stringify(policy));
+    const target = next.roles.find(r => r.name === role.name);
+    if (Object.keys(out).length) target.autopanic = out; else delete target.autopanic;
+    try {
+      await this.api('/v1/admin/policy', { method: 'PUT', body: JSON.stringify(next) });
+      msg.textContent = 'Saved. Devices pick it up on their next sync.';
+      setTimeout(() => this.render(), 1200);
+    } catch (e) {
+      msg.textContent = 'Not saved: ' + e.message;
+    }
+  };
+  box.appendChild(el('div', { className: 'ap-row' }, save, msg));
+  return box;
 }
 
 async function renderRevocations(container) {

@@ -56,6 +56,8 @@ class RatlinesVpn : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val bt by lazy { BtBridge(this) }
+    private var unlocks: android.content.BroadcastReceiver? = null
+    private var watcher: Job? = null
     private var job: Job? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -123,6 +125,7 @@ class RatlinesVpn : VpnService() {
                 Core.op("start") { put("fd", fd) }
                 val cfg = Core.op("config.get") as? JSONObject
                 if (p.getString("mode") == "p2p" && cfg?.optBoolean("bluetooth") == true && hasBtPermission()) bt.start()
+                startAutopanic()
                 val on = State.On(p.getString("name"), ip, p.getString("mode"))
                 _state.value = on
                 foreground("Connected as ${on.name}", "$ip · ${if (on.mode == "p2p") "decentralized" else "coordinator"}")
@@ -138,7 +141,48 @@ class RatlinesVpn : VpnService() {
     private fun hasBtPermission() = Build.VERSION.SDK_INT < 31 ||
         checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
+    /** Autopanic: unlock events, SIM watching, and the engine's decisions. */
+    private fun startAutopanic() {
+        if (unlocks == null) {
+            unlocks = Autopanic.unlockReceiver().also { registerReceiver(it, Autopanic.unlockFilter(), RECEIVER_NOT_EXPORTED) }
+        }
+        watcher?.cancel()
+        val sim = Autopanic.SimWatch(this)
+        watcher = scope.launch {
+            while (true) {
+                sim.check()
+                val st = runCatching { Core.op("state") as JSONObject }.getOrNull()
+                if (st != null) {
+                    Autopanic.handle(this@RatlinesVpn, st)
+                    if (st.optBoolean("panicked")) {
+                        // The engine wiped the keys; the Keystore key goes too, and a
+                        // fresh one seals whatever identity comes next.
+                        Vault.destroy(this@RatlinesVpn)
+                        runCatching {
+                            val key = Vault.dataKey(this@RatlinesVpn)
+                            Core.op("unlock") { put("key", android.util.Base64.encodeToString(key, android.util.Base64.NO_WRAP)) }
+                            key.fill(0)
+                        }
+                        Prefs.setWantConnected(this@RatlinesVpn, false)
+                        _state.value = State.Failed("Autopanic: this phone's keys were destroyed")
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                        break
+                    }
+                }
+                delay(10_000)
+            }
+        }
+    }
+
+    private fun stopAutopanic() {
+        watcher?.cancel()
+        unlocks?.let { runCatching { unregisterReceiver(it) } }
+        unlocks = null
+    }
+
     private fun disconnect() {
+        stopAutopanic()
         bt.stop()
         job?.cancel()
         scope.launch {
@@ -157,6 +201,7 @@ class RatlinesVpn : VpnService() {
     }
 
     override fun onDestroy() {
+        stopAutopanic()
         runCatching { Core.op("stop") }
         if (_state.value !is State.Failed) _state.value = State.Off
         scope.cancel()

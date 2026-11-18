@@ -3,11 +3,13 @@ package coord
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"ratlines/pkg/cert"
+	"ratlines/pkg/roles"
 )
 
 func (s *Server) adminHandler() http.Handler {
@@ -277,6 +279,41 @@ func (s *Server) handleAdminDevice(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
 	if !s.adminAuthorized(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method == http.MethodPut {
+		// Replace the policy (roles, rules, dead-man's switch, autopanic…).
+		var np roles.Policy
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&np); err != nil {
+			http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := np.Validate(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		// Every role a device holds must still exist.
+		for _, d := range s.net.Devices {
+			for _, rn := range d.Roles {
+				if _, ok := np.Lookup(rn); !ok {
+					s.mu.Unlock()
+					http.Error(w, fmt.Sprintf("device %q has role %q, which this policy drops", d.Name, rn), http.StatusConflict)
+					return
+				}
+			}
+		}
+		s.net.Policy = np
+		s.mu.Unlock()
+		if s.statePath != "" {
+			if err := s.saveState(); err != nil {
+				http.Error(w, "saved in memory, but writing the state file failed", http.StatusInternalServerError)
+				return
+			}
+		}
+		s.broadcast(Event{Type: "policy", Data: map[string]int{"roles": len(np.Roles)}})
+	} else if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	s.mu.RLock()
