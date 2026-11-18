@@ -46,6 +46,7 @@ var Files = []string{
 	"listen-port",      // this device's WireGuard port
 	"chat.json",        // the chat replica, with this device's wrapped room keys
 	"known-peers.json", // where peers were last seen
+	"devices.json",     // the device records last heard (decentralized mode)
 }
 
 // Bundle is a device identity in transit.

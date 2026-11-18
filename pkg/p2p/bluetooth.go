@@ -121,6 +121,9 @@ func StartBluetooth(ctx context.Context, n *Node, g *Gossip, chat *ChatSync, rad
 	if radio.Addr() != "" {
 		g.SetBTAddr(radio.Addr())
 	}
+	if a, ok := radio.(interface{ AdvertiseError() error }); ok && a.AdvertiseError() != nil {
+		logger.Warn("bluetooth: not advertising, so nearby devices can't connect to this one; run the agent as root, or advertise with: bluetoothctl advertise on", "err", a.AdvertiseError())
+	}
 	logger.Info("bluetooth gossip on", "addr", radio.Addr())
 	return b, nil
 }
@@ -316,8 +319,44 @@ func (b *BTSync) session(ctx context.Context, conn sec.SecureConn, initiator boo
 		b.logger.Warn("bluetooth: turned away a peer", "peer", theirs.Cert.Name, "err", err)
 		return err
 	}
-	name := theirs.Cert.Name
+	hold := theirs.Hold && b.hello(remote).Hold
 
+	// Round after round over the same link while it's held: an open
+	// connection is what keeps systems that switch idle Bluetooth off
+	// (GrapheneOS's timeout) from doing so, and syncs keep flowing.
+	for rounds := 0; ; rounds++ {
+		_ = conn.SetDeadline(time.Now().Add(btSessionTime))
+		if err := b.syncRound(ctx, enc, dec, initiator, theirs, rounds == 0); err != nil {
+			return err
+		}
+		if !hold {
+			return nil
+		}
+		_ = conn.SetDeadline(time.Now().Add(b.interval + btSessionTime))
+		var again bool
+		if initiator {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(b.interval):
+			}
+			// Let go once the peer is reachable over IP, or was cut off.
+			again = b.node.Host().Network().Connectedness(remote) != network.Connected && !b.g.IsCutOff(theirs.Cert.PublicKey)
+			if err := enc.Encode(again); err != nil {
+				return err
+			}
+		} else if err := dec.Decode(&again); err != nil {
+			return err
+		}
+		if !again {
+			return nil
+		}
+	}
+}
+
+// syncRound is one sync over an open session: records, then chat.
+func (b *BTSync) syncRound(ctx context.Context, enc *json.Encoder, dec *json.Decoder, initiator bool, theirs btHello, first bool) error {
+	name := theirs.Cert.Name
 	var digest map[string]int64
 	if err := step(enc, dec, initiator, b.g.Digest(), &digest); err != nil {
 		return err
@@ -353,7 +392,7 @@ func (b *BTSync) session(ctx context.Context, conn sec.SecureConn, initiator boo
 	b.mu.Lock()
 	b.last[name] = time.Now()
 	b.mu.Unlock()
-	if fresh > 0 {
+	if fresh > 0 || first {
 		b.logger.Info("bluetooth sync", "peer", name, "sent", len(send), "received", len(recv), "new", fresh)
 	} else {
 		b.logger.Debug("bluetooth sync", "peer", name, "sent", len(send), "received", len(recv))
@@ -367,7 +406,9 @@ type btHello struct {
 	To   string           `json:"to"`
 	At   int64            `json:"at"`
 	Chat bool             `json:"chat,omitempty"`
-	Sig  string           `json:"sig"`
+	// Hold: keep the link open and sync again over it, round after round.
+	Hold bool   `json:"hold,omitempty"`
+	Sig  string `json:"sig"`
 }
 
 func btHelloBytes(from, to string, at int64) []byte {
@@ -377,7 +418,7 @@ func btHelloBytes(from, to string, at int64) []byte {
 func (b *BTSync) hello(to peer.ID) btHello {
 	from, at := b.node.ID().String(), time.Now().Unix()
 	sig := ed25519.Sign(b.g.signer.Private, btHelloBytes(from, to.String(), at))
-	return btHello{Cert: b.g.deviceCert, From: from, To: to.String(), At: at, Chat: b.chat != nil, Sig: hex.EncodeToString(sig)}
+	return btHello{Cert: b.g.deviceCert, From: from, To: to.String(), At: at, Chat: b.chat != nil, Hold: true, Sig: hex.EncodeToString(sig)}
 }
 
 func (b *BTSync) verifyHello(h btHello, remote peer.ID) error {

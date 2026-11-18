@@ -216,6 +216,15 @@ libp2p reconnects and nothing needs merging by hand.
   The agent logs which devices to pair: `bluetoothctl pair ADDR` on
   either one, once. Headless devices without such services work
   unpaired.
+- Once connected, a Bluetooth link is held open and synced over every
+  20 s, until the peer is reachable over IP again. That keeps systems
+  that switch idle Bluetooth off (GrapheneOS's timeout) from doing so.
+  If Bluetooth is off when it's needed, the Android app asks, in one
+  notification, to turn it on; apps can't do that themselves.
+- Device records are saved (`devices.json`), so a device that restarts
+  while offline still knows its peers' Bluetooth addresses.
+- Not root: the agent still listens, but can't advertise itself. It says
+  so in its log; `bluetoothctl advertise on` does it instead.
 - An unreachable device is retried with backoff, up to every 10 minutes.
   When both ends could dial, the device with the lower peer ID does.
 

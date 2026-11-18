@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"ratlines/pkg/agentapi"
 	"ratlines/pkg/bluetooth"
 	"ratlines/pkg/cert"
 	"ratlines/pkg/chat"
@@ -161,6 +162,7 @@ func StartP2P(
 		DeviceCert: deviceCert,
 		Signer:     signer,
 		Anchors:    anchors,
+		StateFile:  filepath.Join(stateDir, "devices.json"),
 	}
 	gossip, err := p2p.NewGossip(ctx, host, self, cfg.Policy, gc, logger)
 	if err != nil {
@@ -222,3 +224,12 @@ type P2PRuntime struct {
 	bt     *p2p.BTSync
 	chat   p2pChat
 }
+
+// Gossip is the decentralized device directory.
+func (r *P2PRuntime) Gossip() *p2p.Gossip { return r.gossip }
+
+// Bluetooth is Bluetooth gossip, or nil when it's off.
+func (r *P2PRuntime) Bluetooth() *p2p.BTSync { return r.bt }
+
+// Chat is this node's chat.
+func (r *P2PRuntime) Chat() agentapi.Chat { return r.chat }

@@ -42,7 +42,24 @@ import org.ratlines.app.ui.SettingsScreen
 import org.ratlines.app.ui.SetupScreen
 
 class MainActivity : ComponentActivity() {
+    companion object { const val ENABLE_BT = "enable_bluetooth" }
+
     private val vm: RatVM by viewModels()
+
+    private val enableBt = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
+
+    /** From the "Turn on Bluetooth?" notification: Android's own dialog. */
+    private fun maybeEnableBt(intent: android.content.Intent?) {
+        if (intent?.getBooleanExtra(ENABLE_BT, false) == true) {
+            intent.removeExtra(ENABLE_BT)
+            runCatching { enableBt.launch(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        maybeEnableBt(intent)
+    }
 
     /** Android's "allow this app to set up a VPN" dialog. */
     private val vpnConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -61,6 +78,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        maybeEnableBt(intent)
         perms.launch(buildList {
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
             if (Build.VERSION.SDK_INT >= 37) add(Manifest.permission.ACCESS_LOCAL_NETWORK)

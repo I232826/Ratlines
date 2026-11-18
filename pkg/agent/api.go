@@ -38,7 +38,7 @@ func NewAPI(n *node.Node, src coord.Source, rt *P2PRuntime) *agentapi.Server {
 
 // SecretFiles are what a panic destroys: everything that lets this
 // device act as itself, plus its chat history.
-var SecretFiles = []string{"private.key", "signing.key", "device.cert", "p2p_host.key", "chat.json", "known-peers.json"}
+var SecretFiles = []string{"private.key", "signing.key", "device.cert", "p2p_host.key", "chat.json", "known-peers.json", "devices.json"}
 
 // PanicSpreadTime is how long a panicking p2p node keeps running after
 // publishing its self-revocation, so it reaches peers before it goes.

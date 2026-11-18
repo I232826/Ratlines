@@ -51,7 +51,11 @@ class BtBridge(private val ctx: Context) {
         var local: LocalSocket? = null
         try {
             val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter ?: throw Exception("no Bluetooth")
-            if (!adapter.isEnabled) throw Exception("Bluetooth is off")
+            if (!adapter.isEnabled) {
+                askForBluetooth()
+                throw Exception("Bluetooth is off")
+            }
+            asked = false
             val addr = req.getString("addr")
             val device: BluetoothDevice = if (Build.VERSION.SDK_INT >= 33) adapter.getRemoteLeDevice(addr, BluetoothDevice.ADDRESS_TYPE_PUBLIC) else adapter.getRemoteDevice(addr)
             bt = device.createInsecureL2capChannel(PSM)
@@ -87,6 +91,32 @@ class BtBridge(private val ctx: Context) {
     }
 
     private fun closeAll(vararg cs: Closeable?) = cs.forEach { runCatching { it?.close() } }
+
+    /** Go wants a nearby device but Bluetooth is off (GrapheneOS switches it off
+     *  when unused): one notification, until Bluetooth is seen on again. Apps
+     *  can't switch it on themselves; the tap opens Android's own dialog. */
+    @Volatile private var asked = false
+
+    private fun askForBluetooth() {
+        if (asked) return
+        asked = true
+        val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+        if (nm.getNotificationChannel("bluetooth") == null) {
+            nm.createNotificationChannel(android.app.NotificationChannel("bluetooth", "Bluetooth needed", android.app.NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        val open = android.app.PendingIntent.getActivity(
+            ctx, 2, android.content.Intent(ctx, MainActivity::class.java).putExtra(MainActivity.ENABLE_BT, true)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        nm.notify(2, android.app.Notification.Builder(ctx, "bluetooth")
+            .setSmallIcon(R.drawable.ic_notify)
+            .setContentTitle("Turn on Bluetooth?")
+            .setContentText("Ratlines can't reach the network over the internet; nearby devices could relay it over Bluetooth.")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build())
+    }
 
     companion object {
         /** The fixed LE L2CAP channel Linux devices listen on (pkg/bluetooth.PSM). */

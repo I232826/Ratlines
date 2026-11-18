@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -131,6 +132,9 @@ type Gossip struct {
 	lastHeardAny   time.Time
 	pushNow        chan struct{}
 
+	stateFile string
+	dirty     bool
+
 	relayOnce sync.Once
 	wgRelay   *wgRelay
 	revoked   *revocation.Store
@@ -146,6 +150,10 @@ type GossipConfig struct {
 	Signer *cert.SigningIdentity
 	// Anchors are the owner signing keys trusted to issue certificates.
 	Anchors cert.TrustAnchors
+	// StateFile, if set, keeps the signed records across restarts, so a
+	// device that starts while offline still knows its peers (their
+	// Bluetooth addresses above all). Records are public; it's plain JSON.
+	StateFile string
 }
 
 // NewGossip joins the device topic and starts collecting announcements.
@@ -200,6 +208,11 @@ func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, g
 		g.revokers = append(g.revokers, gc.Signer.PublicKeyHex())
 	}
 	g.records[self.Name] = self
+	if gc.StateFile != "" {
+		g.stateFile = gc.StateFile
+		g.loadRecords()
+		go g.saveLoop(ctx)
+	}
 
 	go g.readLoop(ctx)
 	go g.announceLoop(ctx)
@@ -274,6 +287,7 @@ func (g *Gossip) ingest(data []byte, from string, relayed bool) bool {
 	}
 	g.records[rec.Name] = rec
 	g.signed[rec.Name] = append([]byte(nil), data...)
+	g.dirty = true
 	if !g.lastHeardAny.IsZero() && now.Sub(g.lastHeardAny) > 2*g.interval {
 		g.observingSince = now // we were cut off from gossip; start over
 	}
@@ -318,6 +332,62 @@ func (g *Gossip) ingest(data []byte, from string, relayed bool) bool {
 	// so we can reach it without going through anyone else.
 	g.node.Remember(rec.P2PAddrs)
 	return true
+}
+
+// loadRecords takes in the records saved by a previous run (checked like
+// any relayed record).
+func (g *Gossip) loadRecords() {
+	raw, err := os.ReadFile(g.stateFile)
+	if err != nil {
+		return
+	}
+	var saved []json.RawMessage
+	if json.Unmarshal(raw, &saved) != nil {
+		return
+	}
+	n := 0
+	for _, r := range saved {
+		if g.ingest(r, "saved", true) {
+			n++
+		}
+	}
+	g.logger.Info("remembered devices from the last run", "records", n)
+}
+
+// saveLoop writes the records out when they changed, at most every 30 s.
+func (g *Gossip) saveLoop(ctx context.Context) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			g.saveRecords()
+			return
+		case <-t.C:
+			g.saveRecords()
+		}
+	}
+}
+
+func (g *Gossip) saveRecords() {
+	g.mu.Lock()
+	if !g.dirty {
+		g.mu.Unlock()
+		return
+	}
+	g.dirty = false
+	var out []json.RawMessage
+	for name, raw := range g.signed {
+		if name != g.self.Name {
+			out = append(out, raw)
+		}
+	}
+	g.mu.Unlock()
+	b, _ := json.Marshal(out)
+	tmp := g.stateFile + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err == nil {
+		_ = os.Rename(tmp, g.stateFile)
+	}
 }
 
 // maxClockSkew is how far in the future a record's timestamp may be

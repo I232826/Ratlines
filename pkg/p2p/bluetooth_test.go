@@ -5,8 +5,10 @@ import (
 	"io"
 	"net"
 	"os"
-	"strings"
+	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -281,10 +283,14 @@ func TestBluetoothBridge(t *testing.T) {
 	// The "app": take requests, dial over the air, splice into the bridge.
 	appRadio := air.Radio("phone-hw")
 	stray := 0
+	var dials atomic.Int32
 	go func() {
 		for ctx.Err() == nil {
 			req := bridge.Next(200 * time.Millisecond)
 			if req == nil {
+				continue
+			}
+			if req.Addr == "probe" {
 				continue
 			}
 			bt, err := appRadio.Dial(ctx, req.Addr)
@@ -292,6 +298,7 @@ func TestBluetoothBridge(t *testing.T) {
 				bridge.Fail(req.Token, err.Error())
 				continue
 			}
+			dials.Add(1)
 			local, err := net.Dial("unix", req.Socket)
 			if err != nil {
 				bt.Close()
@@ -329,6 +336,14 @@ func TestBluetoothBridge(t *testing.T) {
 	}
 	waitFor(t, "the revocation to reach the phone", func() bool { return phone.g.IsRevoked("key-lost") })
 	waitFor(t, "the phone's chat to reach the server", func() bool { return slices.Contains(srv.cp.bodies(chat.DefaultRoom), "from the phone") })
+	// The link is held: later news arrives over it, without dialing again.
+	if _, err := srv.cp.sync.Publish(chat.Op{Kind: chat.KindMessage, ID: chat.NewMessageID("a"), Room: chat.DefaultRoom, Body: "later"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "later news over the held link", func() bool { return slices.Contains(phone.cp.bodies(chat.DefaultRoom), "later") })
+	if n := dials.Load(); n != 1 {
+		t.Fatalf("%d Bluetooth connections, want 1 held one", n)
+	}
 	phone.g.mu.RLock()
 	addr := phone.g.self.BTAddr
 	phone.g.mu.RUnlock()
@@ -375,4 +390,34 @@ func startBTPeerWith(t *testing.T, ctx context.Context, radio bluetooth.Radio, p
 		t.Fatal(err)
 	}
 	return btPeer{name: name, node: n, g: g, cp: chatPeer{node: n, store: store, sync: cs, view: chat.ViewerFor(policy, []string{role})}, bt: bt}
+}
+
+// TestRecordsSurviveRestart: a device that restarts offline still knows
+// its peers, Bluetooth addresses included.
+func TestRecordsSurviveRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	psk, _ := GeneratePSK()
+	owner := newTestOwner(t)
+	air := bluetooth.NewAir()
+	a := startBTPeer(t, ctx, air, psk, nil, owner, "a", "owner")
+	b := startBTPeer(t, ctx, air, psk, nil, owner, "b", "desktop")
+	file := filepath.Join(t.TempDir(), "devices.json")
+	b.g.stateFile = file
+	knows(t, b, a)
+	b.g.saveRecords()
+
+	n := startNode(t, ctx, psk, nil)
+	dev := owner.issueDevice(t, "b", "key-b", "desktop")
+	gc := owner.gossipConfig(dev)
+	gc.StateFile = file
+	g, err := NewGossip(ctx, n, rec("b", "key-b", "10.44.0.2", "desktop"), roles.DefaultPolicy(), gc, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	peers := g.BTPeers()
+	if len(peers) != 1 || peers[0].Name != "a" || peers[0].Addr != "bt-a" {
+		t.Fatalf("after restart: %+v", peers)
+	}
 }

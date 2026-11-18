@@ -62,7 +62,16 @@ type leRadio struct {
 	addr [6]byte // most significant byte first, as written
 
 	mu       sync.Mutex
-	instance byte // our advertising instance, 0 if none
+	instance byte  // our advertising instance, 0 if none
+	advErr   error // why we couldn't advertise (not root), if so
+}
+
+// AdvertiseError says why this radio isn't advertising itself (so other
+// devices can't connect unless something else advertises), or nil.
+func (r *leRadio) AdvertiseError() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.advErr
 }
 
 // openAdapter opens adapter name ("hciN"), or the first that is up.
@@ -192,8 +201,14 @@ func (r *leRadio) Listen() (net.Listener, error) {
 		return nil, err
 	}
 	if err := r.advertise(); err != nil {
-		unix.Close(fd)
-		return nil, err
+		if !errors.Is(err, unix.EPERM) && !errors.Is(err, unix.EACCES) {
+			unix.Close(fd)
+			return nil, err
+		}
+		// Not root: listen anyway; something else has to advertise.
+		r.mu.Lock()
+		r.advErr = err
+		r.mu.Unlock()
 	}
 	return &leListener{f: os.NewFile(uintptr(fd), "l2cap-listener"), r: r}, nil
 }
@@ -440,6 +455,7 @@ func (m *mgmt) close() { unix.Close(m.fd) }
 var mgmtStatus = map[byte]string{
 	0x01: "unknown command", 0x03: "failed", 0x04: "connect failed", 0x0a: "busy", 0x0b: "rejected",
 	0x0c: "not supported", 0x0d: "invalid parameters", 0x0f: "not powered", 0x11: "invalid index",
+	0x14: "permission denied",
 }
 
 // do sends one command and waits for its reply, skipping other events.
@@ -465,7 +481,9 @@ func (m *mgmt) do(op, index uint16, params []byte) ([]byte, error) {
 		if idx != index || (ev != mgmtEvCmdComplete && ev != mgmtEvCmdStatus) || n < 6+plen || binary.LittleEndian.Uint16(buf[6:]) != op {
 			continue
 		}
-		if status := buf[8]; status != 0 {
+		if status := buf[8]; status == 0x14 {
+			return nil, fmt.Errorf("permission denied (needs root or CAP_NET_ADMIN): %w", unix.EPERM)
+		} else if status != 0 {
 			msg := mgmtStatus[status]
 			if msg == "" {
 				msg = fmt.Sprintf("status %#x", status)
