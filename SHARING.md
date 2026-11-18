@@ -25,7 +25,7 @@ side gets guarantees that don't depend on trusting the others:
 | Who | Guarantee | How |
 |---|---|---|
 | **Your data on someone else's server** | The host can't read it, can't tamper with it unnoticed, and can't hold it hostage | Encrypted on *your* device, keys never leave it; spread over several hosts (erasure coding) so no single host holds enough to matter or can lose it; regular proofs that hosts still store it |
-| **You as a host** | Guests can't get in beyond what you shared, can't reach your LAN or your other devices, can't use up your machine, can't make you liable for their traffic | Netshare's drop-everything-else gateway; sandboxed workloads (rootless containers / microVMs) with CPU, RAM, disk and bandwidth limits; no internet egress unless you opt in to being an exit; one switch to stop everything |
+| **You as a host** | Guests can't get in beyond what you shared, can't reach your LAN or your other devices, can't use up your machine, and **never use your internet connection**, so their downloads can't land on you | Netshare's drop-everything-else gateway; sandboxed workloads (rootless containers / microVMs) with CPU, RAM, disk and bandwidth limits; *bring your own egress* (below); exits only by explicit opt-in, and a host-wide "never" that guest workloads can't override; one switch to stop everything |
 | **Your hardware, if it's taken** | Stealing it gets the thief nothing | Keys sealed (Android Keystore, TPM on PCs), data at rest encrypted, autopanic wipes on "unseen" / "untrusted" |
 | **What you do on the internet** | Nobody along the way can watch it | End-to-end WireGuard; shares are split-tunnel (only the shared service goes through the mesh, the rest uses your own connection); exits only when you choose one; peers only learn the devices they share a tunnel with |
 | **The network** | No central point to seize, subpoena or shut down | Decentralized mode (gossip, DHT, Bluetooth); a coordinator stays optional |
@@ -40,6 +40,42 @@ workloads only go to:
   Intel TDX, with remote attestation).
 
 Ratlines will say which is which; it won't pretend.
+
+## Never the host's line: bring your own egress
+
+In Germany (and elsewhere) the owner of an internet connection gets the
+cease-and-desist letter for what went through it. That happens even when
+it's a private network, and even if they can show who actually did it.
+So a host's internet connection must never carry a guest's traffic. That
+isn't a setting a guest can change; it's how guest workloads are wired:
+
+- **No route out of the host.** A guest's workload (a container, a VM, a
+  download job) gets no route to the internet through the host. Its
+  network namespace has exactly one way out: a tunnel through Ratlines
+  back to the **guest's own device**.
+- **The guest is its own exit.** That device acts as the exit for its
+  own workloads only, and nothing else. Downloads leave from the guest's
+  connection, with the guest's IP.
+- **Offline means no internet.** If the guest's device is offline, the
+  workload has no internet. It fails closed and never falls back to the
+  host's line.
+- **Enforced on the host:** the workload's namespace routes only into
+  the mesh; nftables drop any packet out of it that isn't headed for the
+  requester's tunnel; DNS goes the same way.
+- **Push instead of pull also works:** the guest downloads on their own
+  machine and pushes the result to the host (into their share or their
+  cloud space). The result comes back the same way.
+- **A private record.** The host keeps a signed record of which device
+  ran which workload when. It stays private, but can be shown if it's
+  ever needed.
+
+The price: a download crosses the guest's own line twice (in, then up
+to the host). That's deliberate; it's the guest's traffic.
+
+Exit nodes still exist, but only as a choice a device's *owner* makes
+for their own devices or for people they explicitly allow. Guest
+workloads never inherit it: a host can offer compute without ever being
+an exit.
 
 ## The building blocks
 
@@ -84,8 +120,8 @@ Ratlines will say which is which; it won't pretend.
 5. **Compute sharing.** Run containers or jobs on members' hardware:
    - rootless and sandboxed (gVisor or Firecracker microVMs), with
      cgroup limits;
-   - networking only through netshare (no host LAN, no egress unless the
-     host allows it);
+   - networking only through netshare, with internet only via bring your
+     own egress (never the host's line, never the host's LAN);
    - logs and results end-to-end to the requester;
    - the host can stop a workload any time;
    - an attestation flag for confidential-computing hosts.
@@ -105,7 +141,8 @@ Ratlines will say which is which; it won't pretend.
 ## Order
 
 1. Netshare (shares with their own addresses, exits, hand-out configs,
-   Android).
+   Android). The "exit for my own workloads only" mode is built here too,
+   ready for compute.
 2. Offers & grants + quotas: the general "who may use what of mine" layer.
 3. Zero-knowledge cloud (client-side keys, erasure coding, proofs,
    repair).
