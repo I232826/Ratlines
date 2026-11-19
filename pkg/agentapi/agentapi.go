@@ -126,6 +126,8 @@ type Server struct {
 	// Guardians: recovery of the owner key by chosen people (nil: needs a
 	// coordinator).
 	Guardians GuardiansControl
+	// CloudLogin approves cloud sign-ins (nil: needs a device certificate).
+	CloudLogin CloudLoginControl
 }
 
 // GuardiansControl is recovery by guardians: whom this owner chose, whose
@@ -135,6 +137,12 @@ type GuardiansControl interface {
 	Choose(ctx context.Context, devices []string, k int) (any, error)
 	Release(ctx context.Context, code, owner string) (any, error)
 	Drop(owner string) error
+}
+
+// CloudLoginControl approves sign-ins to a Ratlines cloud.
+type CloudLoginControl interface {
+	Info(ctx context.Context, server, code string) (any, error)
+	Approve(ctx context.Context, server, code string) (any, error)
 }
 
 // PairControl is "add a device" on the owner's main device.
@@ -533,6 +541,38 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /cloud-login", func(w http.ResponseWriter, r *http.Request) {
+		if s.CloudLogin == nil {
+			http.Error(w, "signing in needs a device certificate", http.StatusNotFound)
+			return
+		}
+		v, err := s.CloudLogin.Info(r.Context(), r.URL.Query().Get("server"), r.URL.Query().Get("code"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("POST /cloud-login", func(w http.ResponseWriter, r *http.Request) {
+		if s.CloudLogin == nil {
+			http.Error(w, "signing in needs a device certificate", http.StatusNotFound)
+			return
+		}
+		var req struct {
+			Server string `json:"server"`
+			Code   string `json:"code"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		v, err := s.CloudLogin.Approve(r.Context(), req.Server, req.Code)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
 	})
 	mux.HandleFunc("GET /jobs", func(w http.ResponseWriter, r *http.Request) {
 		if s.Jobs == nil {

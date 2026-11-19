@@ -82,6 +82,7 @@ func main() {
 		release         = flag.String("release-share", "", "as a guardian: hand your share to the recovering device showing this code")
 		relFor          = flag.String("release-share-for", "", "with -release-share: whose share (when you keep several)")
 		recoverIdentity = flag.Bool("recover-identity", false, "bring your identity back onto this new device with your guardians' help (with -name and -coordinator)")
+		cloudLogin      = flag.String("cloud-login", "", "sign in to a Ratlines cloud: -cloud-login https://cloud.example CODE (the code its sign-in page shows)")
 		pairRoles       = flag.String("pair-roles", "", "with -pair or -join: roles for the device, comma-separated (default: what it asks for)")
 		jobExit         = flag.String("job-exit", "", "open a way out through this device for one of your jobs on another host: prints its config (needs -allow-exit on the running agent)")
 		jobClose        = flag.String("close-job-exit", "", "close a job exit (its name)")
@@ -150,6 +151,14 @@ func main() {
 	dir, err := resolveStateDir(*stateDir)
 	if err != nil {
 		fatal(logger, err)
+	}
+
+	if *cloudLogin != "" {
+		if err := runCloudLogin(controlSocket(dir, *ctlSocket), *cloudLogin, strings.Join(flag.Args(), "")); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	if *guardList != "" || *guardShow || *release != "" || *recoverIdentity {
@@ -463,6 +472,9 @@ func main() {
 		offers.DNS = &agent.JobDNS{Logger: logger}
 		api.Offers = offers.API()
 		go offers.Run(ctx)
+	}
+	if cl := loadCloudLogin(dir, *certFile); cl != nil {
+		api.CloudLogin = cl.API()
 	}
 	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
 		api.Pair = (&agent.Pairing{Src: hs, StateDir: dir}).API()

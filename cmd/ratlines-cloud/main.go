@@ -2,15 +2,15 @@
 // a web interface backed by MariaDB, with file contents encrypted and
 // spread over the mesh's storage nodes (agents run with -storage-dir).
 //
-//	ratlines-cloud -config cloud.json                      serve
-//	ratlines-cloud -config cloud.json -add-user NAME       create an account
-//	ratlines-cloud -config cloud.json -set-password NAME   change a password
+//	ratlines-cloud -config cloud.json                            serve
+//	ratlines-cloud -config cloud.json -link-owner NAME=OWNER     tie an account from before certificates to its owner
 //
-// The password is read from RATLINES_CLOUD_PASSWORD, or from stdin.
+// There are no passwords: people sign in by approving on one of their
+// devices (ratlines-agent -cloud-login), and an account is made for each
+// owner on first sign-in.
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	"ratlines/pkg/cert"
 	"ratlines/pkg/cloud"
 	"ratlines/pkg/roles"
 )
@@ -41,23 +42,25 @@ type config struct {
 	TLSCert        string         `json:"tls_cert"`
 	TLSKey         string         `json:"tls_key"`
 	RepairInterval roles.Duration `json:"repair_interval"`
+	// TrustAnchors are the network's (hex Ed25519 keys): devices whose
+	// certificates lead back to them can sign people in.
+	TrustAnchors []string `json:"trust_anchors"`
 }
 
 func main() {
 	var (
 		cfgPath = flag.String("config", "", "config file (required)")
-		addUser = flag.String("add-user", "", "create an account and exit")
-		setPW   = flag.String("set-password", "", "change an account's password and exit")
+		link    = flag.String("link-owner", "", "NAME=OWNER: tie an existing account to an owner ID (accounts from before certificates) and exit")
 	)
 	flag.Parse()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if err := run(*cfgPath, *addUser, *setPW, logger); err != nil {
+	if err := run(*cfgPath, *link, logger); err != nil {
 		logger.Error("ratlines-cloud", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(cfgPath, addUser, setPW string, logger *slog.Logger) error {
+func run(cfgPath, link string, logger *slog.Logger) error {
 	if cfgPath == "" {
 		return errors.New("-config is required")
 	}
@@ -87,29 +90,22 @@ func run(cfgPath, addUser, setPW string, logger *slog.Logger) error {
 	}
 	defer meta.Close()
 
-	if addUser != "" || setPW != "" {
-		pw, err := readPassword()
-		if err != nil {
-			return err
+	if link != "" {
+		name, owner, ok := strings.Cut(link, "=")
+		if !ok || name == "" || owner == "" {
+			return errors.New("-link-owner wants NAME=OWNER")
 		}
-		h, err := cloud.HashPassword(pw)
-		if err != nil {
-			return err
+		if err := meta.LinkOwner(ctx, name, owner); err != nil {
+			return fmt.Errorf("link %q: %w", name, err)
 		}
-		if addUser != "" {
-			if err := meta.CreateUser(ctx, addUser, h); err != nil {
-				return fmt.Errorf("create %q: %w", addUser, err)
-			}
-			fmt.Println("created", addUser)
-			return nil
-		}
-		if err := meta.SetPassword(ctx, setPW, h); err != nil {
-			return fmt.Errorf("set password for %q: %w", setPW, err)
-		}
-		fmt.Println("password changed for", setPW)
+		fmt.Printf("%s now signs in as owner %s\n", name, owner)
 		return nil
 	}
 
+	anchors, err := cert.NewTrustAnchors(cfg.TrustAnchors)
+	if err != nil || len(cfg.TrustAnchors) == 0 {
+		return fmt.Errorf("config needs trust_anchors (the network's): people sign in with their devices")
+	}
 	if cfg.NodeToken == "" || cfg.MasterKeyFile == "" {
 		return errors.New("config needs node_token and master_key_file")
 	}
@@ -124,7 +120,7 @@ func run(cfgPath, addUser, setPW string, logger *slog.Logger) error {
 	go store.Run(ctx, time.Duration(cfg.RepairInterval))
 
 	secure := cfg.TLSCert != ""
-	srv := &http.Server{Addr: cfg.Listen, Handler: cloud.NewServer(meta, store, secure, logger).Handler(), ReadHeaderTimeout: 15 * time.Second}
+	srv := &http.Server{Addr: cfg.Listen, Handler: cloud.NewServer(meta, store, secure, anchors, logger).Handler(), ReadHeaderTimeout: 15 * time.Second}
 	if secure {
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	} else {
@@ -170,16 +166,4 @@ func loadOrCreateMasterKey(path string, logger *slog.Logger) ([32]byte, error) {
 	}
 	logger.Warn("created a new master key; back it up — without it no file can be decrypted", "file", path)
 	return k, nil
-}
-
-func readPassword() (string, error) {
-	if pw := os.Getenv("RATLINES_CLOUD_PASSWORD"); pw != "" {
-		return pw, nil
-	}
-	fmt.Fprint(os.Stderr, "password: ")
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil && line == "" {
-		return "", errors.New("no password given")
-	}
-	return strings.TrimRight(line, "\r\n"), nil
 }

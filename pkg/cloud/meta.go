@@ -11,16 +11,18 @@ package cloud
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
 )
 
-// User is a cloud account.
+// User is a cloud account: one per owner in the network (certificates
+// only: people sign in by approving on one of their devices).
 type User struct {
-	ID     int64
-	Name   string
-	PWHash []byte
+	ID    int64
+	Name  string
+	Owner string
 }
 
 // File is a stored file.
@@ -47,9 +49,11 @@ var (
 
 // Meta stores the cloud's metadata.
 type Meta interface {
-	CreateUser(ctx context.Context, name string, pwHash []byte) error
-	SetPassword(ctx context.Context, name string, pwHash []byte) error
-	UserByName(ctx context.Context, name string) (User, error)
+	// UserForOwner is the owner's account, made (named name) on first use.
+	UserForOwner(ctx context.Context, owner, name string) (User, error)
+	// LinkOwner ties an existing account (from before certificates) to an
+	// owner.
+	LinkOwner(ctx context.Context, name, owner string) error
 
 	CreateSession(ctx context.Context, token string, userID int64, expires time.Time) error
 	SessionUser(ctx context.Context, token string) (User, error)
@@ -93,37 +97,42 @@ func NewMemMeta() Meta {
 		chunks: map[int64][]Chunk{}, placed: map[string]map[string]bool{}}
 }
 
-func (m *memMeta) CreateUser(_ context.Context, name string, h []byte) error {
+func (m *memMeta) UserForOwner(_ context.Context, owner, name string) (User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.users[name]; ok {
-		return ErrExists
+	for _, u := range m.users {
+		if u.Owner == owner {
+			return u, nil
+		}
+	}
+	base := name
+	for i := 2; ; i++ {
+		if _, ok := m.users[name]; !ok {
+			break
+		}
+		name = fmt.Sprintf("%s (%d)", base, i)
 	}
 	m.nextUser++
-	m.users[name] = User{ID: m.nextUser, Name: name, PWHash: h}
-	return nil
+	u := User{ID: m.nextUser, Name: name, Owner: owner}
+	m.users[name] = u
+	return u, nil
 }
 
-func (m *memMeta) SetPassword(_ context.Context, name string, h []byte) error {
+func (m *memMeta) LinkOwner(_ context.Context, name, owner string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	u, ok := m.users[name]
 	if !ok {
 		return ErrNotFound
 	}
-	u.PWHash = h
+	for _, x := range m.users {
+		if x.Owner == owner && x.Name != name {
+			return ErrExists
+		}
+	}
+	u.Owner = owner
 	m.users[name] = u
 	return nil
-}
-
-func (m *memMeta) UserByName(_ context.Context, name string) (User, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	u, ok := m.users[name]
-	if !ok {
-		return User{}, ErrNotFound
-	}
-	return u, nil
 }
 
 func (m *memMeta) CreateSession(_ context.Context, tok string, uid int64, exp time.Time) error {

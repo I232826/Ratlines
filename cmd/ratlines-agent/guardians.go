@@ -1,17 +1,20 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"ratlines/pkg/agent"
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/guardian"
@@ -165,4 +168,48 @@ func runRecoverIdentity(coordURL, name, stateDir string, roles []string) error {
 		fmt.Println("Your cloud key is back too.")
 	}
 	return nil
+}
+
+// runCloudLogin approves a cloud sign-in after showing who asks.
+func runCloudLogin(sock, server, code string) error {
+	if code == "" {
+		return fmt.Errorf("usage: ratlines-agent -cloud-login https://cloud.example CODE")
+	}
+	q := "/cloud-login?server=" + url.QueryEscape(server) + "&code=" + url.QueryEscape(code)
+	info, err := agentCall(sock, http.MethodGet, q, nil)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Sign in to %s\n  from %v\n  with %v\nApprove? [y/N] ", server, info["ip"], info["browser"])
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	if strings.ToLower(strings.TrimSpace(line)) != "y" {
+		return fmt.Errorf("not approved")
+	}
+	v, err := agentCall(sock, http.MethodPost, "/cloud-login", map[string]string{"server": server, "code": code})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Signed in as %v.\n", v["name"])
+	return nil
+}
+
+// loadCloudLogin is cloud sign-in with this device's certificate and
+// signing key, when it has both (in any mode, coordinator or not).
+func loadCloudLogin(stateDir, certFile string) *agent.CloudLogin {
+	if certFile == "" {
+		certFile = filepath.Join(stateDir, "device.cert")
+	}
+	raw, err := os.ReadFile(certFile)
+	if err != nil {
+		return nil
+	}
+	var c cert.Certificate
+	if json.Unmarshal(raw, &c) != nil {
+		return nil
+	}
+	key, err := cert.LoadSigningIdentity(stateDir)
+	if err != nil || key.PublicKeyHex() != c.SigningKey {
+		return nil
+	}
+	return &agent.CloudLogin{Cert: c, Key: key}
 }

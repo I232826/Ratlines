@@ -53,9 +53,12 @@ var schema = []string{
 	`CREATE TABLE IF NOT EXISTS users (
 		id BIGINT AUTO_INCREMENT PRIMARY KEY,
 		name VARCHAR(64) NOT NULL UNIQUE,
-		pw_hash VARBINARY(128) NOT NULL,
+		owner VARCHAR(80) NULL UNIQUE,
 		created DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
 	) ENGINE=InnoDB`,
+	// From before certificates: accounts had passwords and no owner.
+	`ALTER TABLE users ADD COLUMN IF NOT EXISTS owner VARCHAR(80) NULL UNIQUE`,
+	`ALTER TABLE users DROP COLUMN IF EXISTS pw_hash`,
 	`CREATE TABLE IF NOT EXISTS sessions (
 		token CHAR(64) PRIMARY KEY,
 		user_id BIGINT NOT NULL,
@@ -95,32 +98,53 @@ func isDup(err error) bool {
 	return errors.As(err, &me) && me.Number == 1062
 }
 
-func (m *MariaDB) CreateUser(ctx context.Context, name string, h []byte) error {
-	_, err := m.db.ExecContext(ctx, `INSERT INTO users (name, pw_hash) VALUES (?, ?)`, name, h)
+func (m *MariaDB) userBy(ctx context.Context, col, v string) (User, error) {
+	var u User
+	var owner sql.NullString
+	err := m.db.QueryRowContext(ctx, `SELECT id, name, owner FROM users WHERE `+col+` = ?`, v).Scan(&u.ID, &u.Name, &owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, ErrNotFound
+	}
+	u.Owner = owner.String
+	return u, err
+}
+
+func (m *MariaDB) UserForOwner(ctx context.Context, owner, name string) (User, error) {
+	if u, err := m.userBy(ctx, "owner", owner); err == nil || !errors.Is(err, ErrNotFound) {
+		return u, err
+	}
+	base := name
+	for i := 2; i < 100; i++ {
+		_, err := m.db.ExecContext(ctx, `INSERT INTO users (name, owner) VALUES (?, ?)`, name, owner)
+		if err == nil {
+			break
+		}
+		if !isDup(err) {
+			return User{}, err
+		}
+		if u, err := m.userBy(ctx, "owner", owner); err == nil {
+			return u, nil // made meanwhile
+		}
+		name = fmt.Sprintf("%s (%d)", base, i)
+	}
+	return m.userBy(ctx, "owner", owner)
+}
+
+func (m *MariaDB) LinkOwner(ctx context.Context, name, owner string) error {
+	res, err := m.db.ExecContext(ctx, `UPDATE users SET owner = ? WHERE name = ?`, owner, name)
 	if isDup(err) {
 		return ErrExists
 	}
-	return err
-}
-
-func (m *MariaDB) SetPassword(ctx context.Context, name string, h []byte) error {
-	res, err := m.db.ExecContext(ctx, `UPDATE users SET pw_hash = ? WHERE name = ?`, h, name)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		// MariaDB counts changed rows: linking again changes nothing.
+		if u, err := m.userBy(ctx, "name", name); err != nil || u.Owner != owner {
+			return ErrNotFound
+		}
 	}
 	return nil
-}
-
-func (m *MariaDB) UserByName(ctx context.Context, name string) (User, error) {
-	var u User
-	err := m.db.QueryRowContext(ctx, `SELECT id, name, pw_hash FROM users WHERE name = ?`, name).Scan(&u.ID, &u.Name, &u.PWHash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return u, ErrNotFound
-	}
-	return u, err
 }
 
 func (m *MariaDB) CreateSession(ctx context.Context, tok string, uid int64, exp time.Time) error {
@@ -130,11 +154,13 @@ func (m *MariaDB) CreateSession(ctx context.Context, tok string, uid int64, exp 
 
 func (m *MariaDB) SessionUser(ctx context.Context, tok string) (User, error) {
 	var u User
-	err := m.db.QueryRowContext(ctx, `SELECT u.id, u.name, u.pw_hash FROM sessions s JOIN users u ON u.id = s.user_id
-		WHERE s.token = ? AND s.expires > UTC_TIMESTAMP(3)`, tok).Scan(&u.ID, &u.Name, &u.PWHash)
+	var owner sql.NullString
+	err := m.db.QueryRowContext(ctx, `SELECT u.id, u.name, u.owner FROM sessions s JOIN users u ON u.id = s.user_id
+		WHERE s.token = ? AND s.expires > UTC_TIMESTAMP(3)`, tok).Scan(&u.ID, &u.Name, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
+	u.Owner = owner.String
 	return u, err
 }
 

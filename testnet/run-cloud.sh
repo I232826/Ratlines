@@ -70,6 +70,13 @@ docker run -d --name "$P-db" --network "$NET" -e MARIADB_ROOT_PASSWORD=rootpass 
 echo "=== mesh: cloud + three storage nodes ==="
 declare -A KEY IP=([cloud]=1 [store1]=11 [store2]=12 [store3]=13)
 for n in cloud $STORES; do mkdir -p "$WORK/$n"; KEY[$n]=$(agent "$n" -show-key) || exit 1; done
+# The network's anchor, and a certificate for the cloud host that names
+# its owner (rat): rat signs in to the web cloud by approving on it.
+mkdir -p "$WORK/anchor"
+ANCHOR=$(agent anchor -gen-signing-key) || exit 1
+CLOUDSIG=$(agent cloud -gen-signing-key) || exit 1
+agent anchor -sign-cert -for-name cloud -for-key "${KEY[cloud]}" -for-signing-key "$CLOUDSIG" -for-roles server \
+  -for-owner login:rat -for-owner-name rat > "$WORK/cloud/device.cert" || exit 1
 cat > "$WORK/network.json" <<JSON
 {"policy": {"roles": [{"name": "server", "rules": [{"to": ["server"]}], "capabilities": ["storage_node"]}]},
  "devices": [
@@ -85,7 +92,8 @@ done
 cat > "$WORK/cloud/cloud.json" <<JSON
 {"listen": ":8444", "mariadb_dsn": "ratlines:dbpass@tcp($P-db:3306)/ratlines",
  "nodes": ["http://10.44.0.11:7070", "http://10.44.0.12:7070", "http://10.44.0.13:7070"],
- "replicas": 2, "master_key_file": "/state/cloud.key", "repair_interval": "3s"}
+ "replicas": 2, "master_key_file": "/state/cloud.key", "repair_interval": "3s",
+ "trust_anchors": ["$ANCHOR"]}
 JSON
 docker run -d --name "$P-cloud" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun \
   -v "$WORK/cloud:/state" -v "$WORK/network.json:/network.json:ro" -e RATLINES_CLOUD_NODE_TOKEN="$NODETOKEN" \
@@ -97,9 +105,15 @@ echo "=== the cloud comes up ==="
 check "cloud server ready (MariaDB schema created)" yes eventually 60 bash -c "docker logs $P-cloud 2>&1 | grep -q 'cloud ready'"
 check "tables exist in MariaDB"                     yes eventually 10 bash -c "[ \$(sql 'SHOW TABLES' | wc -l) -eq 5 ]"
 check "storage nodes reachable over the mesh"       yes eventually 30 docker exec "$P-cloud" curl -sf -H "Authorization: Bearer $NODETOKEN" http://10.44.0.13:7070/health
-check "create an account"                           yes docker exec -e RATLINES_CLOUD_PASSWORD=correct-horse-battery "$P-cloud" ratlines-cloud -config /state/cloud.json -add-user rat
-check "wrong password refused"                      yes bash -c "[ \$(client -o /dev/null -w '%{http_code}' -d '{\"name\":\"rat\",\"password\":\"nope-nope-nope\"}' http://localhost:8444/api/login) = 401 ]"
-check "sign in"                                     yes bash -c "client -d '{\"name\":\"rat\",\"password\":\"correct-horse-battery\"}' http://localhost:8444/api/login | grep -q rat"
+check "not signed in: nothing to see"               yes bash -c "[ \$(client -o /dev/null -w '%{http_code}' http://localhost:8444/api/files) = 401 ]"
+LOGIN=$(client -X POST http://localhost:8444/api/login)
+LID=$(echo "$LOGIN" | jq -r .id); LCODE=$(echo "$LOGIN" | jq -r .code)
+check "the sign-in page gets a code"                yes bash -c "[ -n '$LCODE' ] && [ '$LCODE' != null ]"
+check "waiting for a device"                        yes bash -c "[ \$(client -o /dev/null -w '%{http_code}' http://localhost:8444/api/login/$LID) = 202 ]"
+check "saying no approves nothing"                  no bash -c "echo n | docker exec -i $P-cloud ratlines-agent -state-dir /state -cloud-login http://localhost:8444 $LCODE"
+check "the device shows who asks, and approves"     yes bash -c "echo y | docker exec -i $P-cloud ratlines-agent -state-dir /state -cloud-login http://localhost:8444 $LCODE | grep -q 'Signed in as rat'"
+check "the browser is signed in"                    yes bash -c "client http://localhost:8444/api/login/$LID | grep -q rat && client http://localhost:8444/api/me | grep -q rat"
+check "an account for the owner, no password"       yes bash -c "[ \"\$(sql \"SELECT name, owner FROM users\")\" = \"\$(printf 'rat\\tlogin:rat')\" ]"
 
 echo
 echo "=== upload: every chunk on 2 of 3 nodes, encrypted ==="

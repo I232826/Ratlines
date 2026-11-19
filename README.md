@@ -383,19 +383,31 @@ RATLINES_STORAGE_TOKEN=… ratlines-agent -name nas -coordinator … \
   "mariadb_dsn": "ratlines:…@tcp(127.0.0.1:3306)/ratlines",
   "nodes": ["http://10.44.0.5:7070", "http://10.44.0.6:7070", "http://10.44.0.7:7070"],
   "replicas": 2,
-  "master_key_file": "/var/lib/ratlines/cloud.key"
+  "master_key_file": "/var/lib/ratlines/cloud.key",
+  "trust_anchors": ["<the network's anchor key, hex>"]
 }
 ```
 
 ```
 RATLINES_CLOUD_NODE_TOKEN=… ratlines-cloud -config cloud.json
-RATLINES_CLOUD_PASSWORD=… ratlines-cloud -config cloud.json -add-user rafe
 ```
+
+There are no passwords. The sign-in page shows a code, and you approve it
+on one of your devices; the device sees the browser's address and
+software first:
+
+```
+ratlines-agent -cloud-login https://cloud.example ABCD-EFGH
+```
+
+Each owner gets an account at their first sign-in. The approval names the
+cloud it's for, so a look-alike site can't pass it on. Accounts from
+before certificates keep their files: tie them to their owner with
+`ratlines-cloud -config cloud.json -link-owner NAME=OWNER-ID`.
 
 The tables are created on first start. The master key is created on
 first start too — **back it up**: without it no file can be decrypted.
-Listen on the mesh (or add `tls_cert`/`tls_key`) so passwords don't
-cross a network in the clear.
+Listen on the mesh, or add `tls_cert`/`tls_key`.
 
 ## A cloud that knows nothing
 

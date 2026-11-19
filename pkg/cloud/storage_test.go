@@ -72,8 +72,7 @@ func TestUploadSpreadsCopiesAndSurvivesNodeLoss(t *testing.T) {
 	ctx := context.Background()
 	nodes := startNodes(t, 3)
 	s, meta := newTestStorage(t, nodes, 2)
-	meta.CreateUser(ctx, "rat", []byte("x"))
-	u, _ := meta.UserByName(ctx, "rat")
+	u, _ := meta.UserForOwner(ctx, "login:rat", "rat")
 
 	data := randomData(2*ChunkSize + 12345) // three chunks
 	f, err := s.Upload(ctx, u.ID, "photos.tar", bytes.NewReader(data))
@@ -146,8 +145,7 @@ func TestCorruptedCopyIsSkipped(t *testing.T) {
 	ctx := context.Background()
 	nodes := startNodes(t, 2)
 	s, meta := newTestStorage(t, nodes, 2)
-	meta.CreateUser(ctx, "rat", nil)
-	u, _ := meta.UserByName(ctx, "rat")
+	u, _ := meta.UserForOwner(ctx, "login:rat", "rat")
 	data := randomData(1000)
 	f, _ := s.Upload(ctx, u.ID, "notes.txt", bytes.NewReader(data))
 
@@ -169,8 +167,7 @@ func TestDeleteRemovesBlobs(t *testing.T) {
 	ctx := context.Background()
 	nodes := startNodes(t, 2)
 	s, meta := newTestStorage(t, nodes, 2)
-	meta.CreateUser(ctx, "rat", nil)
-	u, _ := meta.UserByName(ctx, "rat")
+	u, _ := meta.UserForOwner(ctx, "login:rat", "rat")
 	f, _ := s.Upload(ctx, u.ID, "tmp.bin", bytes.NewReader(randomData(5000)))
 	if err := s.Delete(ctx, u.ID, f.ID); err != nil {
 		t.Fatal(err)
@@ -191,10 +188,8 @@ func TestDeleteRemovesBlobs(t *testing.T) {
 func TestOtherUsersCantReachFiles(t *testing.T) {
 	ctx := context.Background()
 	s, meta := newTestStorage(t, startNodes(t, 2), 2)
-	meta.CreateUser(ctx, "rat", nil)
-	meta.CreateUser(ctx, "mouse", nil)
-	rat, _ := meta.UserByName(ctx, "rat")
-	mouse, _ := meta.UserByName(ctx, "mouse")
+	rat, _ := meta.UserForOwner(ctx, "login:rat", "rat")
+	mouse, _ := meta.UserForOwner(ctx, "login:mouse", "mouse")
 	f, _ := s.Upload(ctx, rat.ID, "diary.txt", bytes.NewReader([]byte("dear diary")))
 	if _, err := download(t, s, meta, mouse.ID, f.ID); err == nil {
 		t.Error("another account could download the file")
@@ -208,8 +203,7 @@ func TestWrongMasterKeyCantDecrypt(t *testing.T) {
 	ctx := context.Background()
 	nodes := startNodes(t, 2)
 	s, meta := newTestStorage(t, nodes, 2)
-	meta.CreateUser(ctx, "rat", nil)
-	u, _ := meta.UserByName(ctx, "rat")
+	u, _ := meta.UserForOwner(ctx, "login:rat", "rat")
 	f, _ := s.Upload(ctx, u.ID, "x", bytes.NewReader([]byte("secret")))
 	var wrong [32]byte
 	rand.Read(wrong[:])
@@ -226,8 +220,7 @@ func TestUploadWithNoNodesFails(t *testing.T) {
 	s, meta := newTestStorage(t, nodes, 2)
 	nodes[0].srv.Close()
 	s.CheckHealth(ctx)
-	meta.CreateUser(ctx, "rat", nil)
-	u, _ := meta.UserByName(ctx, "rat")
+	u, _ := meta.UserForOwner(ctx, "login:rat", "rat")
 	if _, err := s.Upload(ctx, u.ID, "x", bytes.NewReader([]byte("data"))); err == nil {
 		t.Error("upload succeeded with every storage node down")
 	}

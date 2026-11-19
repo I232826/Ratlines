@@ -2,9 +2,7 @@ package cloud
 
 import (
 	"context"
-	"crypto/rand"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"golang.org/x/crypto/bcrypt"
+	"ratlines/pkg/cert"
 )
 
 //go:embed ui.html
@@ -36,24 +34,18 @@ type Server struct {
 	store   *Storage
 	logger  *slog.Logger
 	secure  bool // set the cookie's Secure flag (serving over TLS)
-	dummyPW []byte
+	anchors cert.TrustAnchors
+	logins  deviceLogins
 }
 
-// NewServer wires the web layer to metadata and storage.
-func NewServer(meta Meta, store *Storage, secure bool, logger *slog.Logger) *Server {
+// NewServer wires the web layer to metadata and storage. People sign in
+// by approving on one of their devices, whose certificates lead back to
+// anchors (the network's trust anchors).
+func NewServer(meta Meta, store *Storage, secure bool, anchors cert.TrustAnchors, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	dummy, _ := bcrypt.GenerateFromPassword([]byte("timing-equaliser"), bcrypt.DefaultCost)
-	return &Server{meta: meta, store: store, logger: logger, secure: secure, dummyPW: dummy}
-}
-
-// HashPassword is what account creation stores.
-func HashPassword(pw string) ([]byte, error) {
-	if len(pw) < 10 {
-		return nil, errors.New("password must be at least 10 characters")
-	}
-	return bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+	return &Server{meta: meta, store: store, logger: logger, secure: secure, anchors: anchors}
 }
 
 // Handler serves the UI and /api.
@@ -64,7 +56,10 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'")
 		w.Write(uiHTML)
 	})
-	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/login", s.loginStart)
+	mux.HandleFunc("GET /api/login/{id}", s.loginPoll)
+	mux.HandleFunc("GET /api/device-login", s.deviceLoginInfo)
+	mux.HandleFunc("POST /api/device-login", s.deviceLoginApprove)
 	mux.HandleFunc("POST /api/logout", s.authed(s.logout))
 	mux.HandleFunc("GET /api/me", s.authed(func(w http.ResponseWriter, r *http.Request, u User) {
 		writeJSON(w, http.StatusOK, map[string]string{"name": u.Name})
@@ -100,42 +95,6 @@ func (s *Server) authed(h func(http.ResponseWriter, *http.Request, User)) http.H
 		}
 		h(w, r, u)
 	}
-}
-
-func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-Ratlines") != "1" {
-		http.Error(w, "missing X-Ratlines header", http.StatusForbidden)
-		return
-	}
-	var req struct {
-		Name     string `json:"name"`
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	u, err := s.meta.UserByName(r.Context(), req.Name)
-	hash := u.PWHash
-	if err != nil {
-		hash = s.dummyPW // same work for unknown users: don't reveal who exists
-	}
-	if bcrypt.CompareHashAndPassword(hash, []byte(req.Password)) != nil || err != nil {
-		time.Sleep(500 * time.Millisecond)
-		s.logger.Warn("cloud: failed sign-in", "user", req.Name, "remote", r.RemoteAddr)
-		http.Error(w, "wrong name or password", http.StatusUnauthorized)
-		return
-	}
-	tok := make([]byte, 32)
-	rand.Read(tok)
-	token := hex.EncodeToString(tok)
-	if err := s.meta.CreateSession(r.Context(), token, u.ID, time.Now().Add(sessionTTL)); err != nil {
-		http.Error(w, "sign-in failed", http.StatusInternalServerError)
-		return
-	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", HttpOnly: true, Secure: s.secure,
-		SameSite: http.SameSiteStrictMode, MaxAge: int(sessionTTL.Seconds())})
-	writeJSON(w, http.StatusOK, map[string]string{"name": u.Name})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ User) {

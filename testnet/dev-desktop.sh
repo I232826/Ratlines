@@ -54,7 +54,9 @@ for n in $NODES; do
   mkdir -p "$DEV/$n"
   KEY[$n]=$(agent "$n" -show-key) || exit 1
   SIG[$n]=$(agent "$n" -gen-signing-key) || exit 1
-  agent owner -sign-cert -for-name "$n" -for-key "${KEY[$n]}" -for-signing-key "${SIG[$n]}" -for-roles "${ROLE[$n]}" > "$DEV/$n/device.cert" || exit 1
+  # The laptop and phone are rafe's (they sign rafe in to the cloud).
+  owned=(); case "$n" in laptop|phone) owned=(-for-owner login:rafe -for-owner-name rafe);; esac
+  agent owner -sign-cert -for-name "$n" -for-key "${KEY[$n]}" -for-signing-key "${SIG[$n]}" -for-roles "${ROLE[$n]}" "${owned[@]}" > "$DEV/$n/device.cert" || exit 1
 done
 
 cat > "$DEV/network.json" <<JSON
@@ -110,7 +112,7 @@ start store2 -- -storage-dir /state/blobs -storage-listen 10.44.0.12:7070
 cat > "$DEV/cloudhost/cloud.json" <<JSON
 {"listen": ":8444", "mariadb_dsn": "ratlines:dbpass@tcp($P-db:3306)/ratlines",
  "nodes": ["http://10.44.0.11:7070", "http://10.44.0.12:7070"], "replicas": 2,
- "master_key_file": "/state/cloud.key", "repair_interval": "10s"}
+ "master_key_file": "/state/cloud.key", "repair_interval": "10s", "trust_anchors": ["$OWNER"]}
 JSON
 docker run -d --name "$P-cloudhost" --network "$NET" --ip 172.31.90.20 --cap-add NET_ADMIN --device /dev/net/tun -p 127.0.0.1:8444:8444 \
   -v "$DEV/cloudhost:/state" -e RATLINES_CLOUD_NODE_TOKEN="$TOKEN" "$IMAGE" sh -c \
@@ -119,22 +121,26 @@ docker run -d --name "$P-cloudhost" --network "$NET" --ip 172.31.90.20 --cap-add
 
 echo "=== waiting for the cloud"
 for _ in $(seq 1 60); do docker logs "$P-cloudhost" 2>&1 | grep -q "cloud ready" && break; sleep 1; done
-docker exec -e RATLINES_CLOUD_PASSWORD=ratlines-dev-password "$P-cloudhost" ratlines-cloud -config /state/cloud.json -add-user rafe >/dev/null
 
 echo "=== a little life: chat and a file"
 sleep 6
 docker exec "$P-phone" ratlines-agent -state-dir /state -chat post ask-the-network "anyone know why the NAS fan is so loud?" >/dev/null
 docker exec "$P-srv" ratlines-agent -state-dir /state -chat post ask-the-network "it's the weekly scrub, done by 3" >/dev/null
+# rafe signs in to the cloud by approving on the laptop.
+LOGIN=$(docker exec "$P-cloudhost" curl -s -c /tmp/j -H "X-Ratlines: 1" -X POST http://localhost:8444/api/login)
+echo y | docker exec -i "$P-laptop" ratlines-agent -state-dir /state -control-socket /run/ratlines/agent.sock \
+  -cloud-login http://172.31.90.20:8444 "$(echo "$LOGIN" | jq -r .code)" >/dev/null
 docker exec "$P-cloudhost" sh -c '
   printf "# Ratlines\nnotes from the burrow\n" > /tmp/notes.md
-  curl -s -c /tmp/j -H "X-Ratlines: 1" -d "{\"name\":\"rafe\",\"password\":\"ratlines-dev-password\"}" http://localhost:8444/api/login >/dev/null
+  curl -s -b /tmp/j -c /tmp/j "http://localhost:8444/api/login/'"$(echo "$LOGIN" | jq -r .id)"'" >/dev/null
   curl -s -b /tmp/j -H "X-Ratlines: 1" --data-binary @/tmp/notes.md "http://localhost:8444/api/files?name=notes.md" >/dev/null'
 
 cat <<EOF
 
 Dev network is up.
   Run the app:   RATLINES_SOCKET=$DEV/run/agent.sock desktop/ratlines-app
-  Cloud:         http://127.0.0.1:8444   rafe / ratlines-dev-password
+  Cloud:         http://127.0.0.1:8444   sign in, then approve on the laptop:
+                 docker exec -it $P-laptop ratlines-agent -control-socket /run/ratlines/agent.sock -cloud-login http://172.31.90.20:8444 CODE
   Android app:   adb reverse tcp:8094 tcp:8094, coordinator http://127.0.0.1:8094
                  (admin token dev-admin-token; owner key in $DEV/owner)
   Stop:          testnet/dev-desktop.sh down

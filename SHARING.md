@@ -311,7 +311,8 @@ a VM with GPU passthrough. These are **exclusive resources**:
     QR pairing (`ratlines-agent -pair` on the main device, `-join <code>`
     on the new one; the coordinator only sees the secret's hash);
     guardians replace the passphrase backup (`-guardians`, `-release-share`,
-    `-recover-identity`). Next: certificate login for the web cloud.
+    `-recover-identity`); the web cloud signs in by approval on a device
+    (`-cloud-login`), with no passwords.
 8b. Onion routing in the mesh: three-hop circuits with layered
     encryption, chosen by latency among nearby peers; hidden services so
     client and server never learn each other's address; no exits to the

@@ -24,6 +24,8 @@ button:hover,.btn:hover{border-color:var(--accent);color:var(--accent)}
 .danger:hover{border-color:var(--red);color:var(--red)}
 .login{max-width:360px;margin:10vh auto 0}
 .err{color:var(--red);font-size:12px;min-height:16px}
+.code{font-size:28px;letter-spacing:.2em;text-align:center;padding:14px;border:1px dashed var(--border);margin:12px 0}
+.dim{color:var(--dim);font-size:12px;line-height:1.5}.cmd{word-break:break-all;background:var(--input);padding:6px 8px;display:block;margin:6px 0}
 .drop{border:1px dashed var(--border);padding:22px;text-align:center;color:var(--dim);margin-bottom:16px;cursor:pointer}
 .drop.over{border-color:var(--accent);color:var(--accent)}
 .bar{height:4px;background:var(--border);margin-top:10px;display:none}.bar div{height:100%;width:0;background:var(--accent)}
@@ -49,12 +51,18 @@ td.act{text-align:right;white-space:nowrap}td.act > *{margin-left:4px}
 
   <section id="loginView" class="card login hidden">
     <h2>Sign in</h2>
-    <form id="loginForm">
-      <input id="name" autocomplete="username" placeholder="Name" required>
-      <input id="pw" type="password" autocomplete="current-password" placeholder="Password" required>
+    <div id="loginStart">
+      <p class="dim">You sign in with one of your Ratlines devices.</p>
       <div class="err" id="loginErr"></div>
-      <button class="primary" style="width:100%">Sign in</button>
-    </form>
+      <button class="primary" id="loginBtn" style="width:100%">Sign in</button>
+    </div>
+    <div id="loginWait" class="hidden">
+      <p class="dim">Approve this code on one of your devices, in the Ratlines app or with:</p>
+      <div class="code" id="loginCode"></div>
+      <code class="cmd" id="loginCmd"></code>
+      <p class="dim">Waiting… The code works for 5 minutes.</p>
+      <button id="loginCancel" style="width:100%">Cancel</button>
+    </div>
   </section>
 
   <section id="filesView" class="hidden">
@@ -94,13 +102,27 @@ async function start() {
   else show('login');
 }
 
-$('loginForm').onsubmit = async e => {
-  e.preventDefault(); $('loginErr').textContent = '';
-  const r = await api('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({name: $('name').value, password: $('pw').value})});
+let waiting = null;
+function loginReset(msg) {
+  clearInterval(waiting); waiting = null;
+  $('loginWait').classList.add('hidden'); $('loginStart').classList.remove('hidden');
+  $('loginErr').textContent = msg || '';
+}
+$('loginBtn').onclick = async () => {
+  $('loginErr').textContent = '';
+  const r = await api('/api/login', {method: 'POST'});
   if (!r.ok) { $('loginErr').textContent = (await r.text()).trim(); return; }
-  $('pw').value = ''; start();
+  const {id, code} = await r.json();
+  $('loginCode').textContent = code;
+  $('loginCmd').textContent = 'ratlines-agent -cloud-login ' + location.origin + ' ' + code;
+  $('loginStart').classList.add('hidden'); $('loginWait').classList.remove('hidden');
+  waiting = setInterval(async () => {
+    const p = await api('/api/login/' + id);
+    if (p.status === 200) { loginReset(); start(); }
+    else if (p.status !== 202) loginReset((await p.text()).trim());
+  }, 2000);
 };
+$('loginCancel').onclick = () => loginReset();
 $('logout').onclick = async () => { await api('/api/logout', {method: 'POST'}); show('login'); };
 
 async function load() {
