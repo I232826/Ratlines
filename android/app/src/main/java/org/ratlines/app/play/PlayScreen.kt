@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
@@ -45,6 +46,7 @@ fun PlayScreen(host: String, resource: String, onClose: () -> Unit) {
     var status by remember { mutableStateOf("Connecting to $resource…") }
     var aspect by remember { mutableStateOf(16f / 9f) }
     var showKeys by remember { mutableStateOf(false) }
+    var showPad by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
     val session = remember { PlaySession(host, resource) }
 
@@ -59,6 +61,7 @@ fun PlayScreen(host: String, resource: String, onClose: () -> Unit) {
     BackHandler { onClose() }
 
     fun ev(vararg kv: Pair<String, Any>) = session.send(JSONObject().apply { kv.forEach { (k, v) -> put(k, v) } })
+    val pad = remember { PadState { session.send(it) } }
     fun click(b: Int) { ev("t" to "btn", "b" to b, "down" to true); ev("t" to "btn", "b" to b, "down" to false) }
     fun key(k: String) { ev("t" to "key", "k" to k, "down" to true); ev("t" to "key", "k" to k, "down" to false) }
 
@@ -66,6 +69,12 @@ fun PlayScreen(host: String, resource: String, onClose: () -> Unit) {
         AndroidView(
             factory = { ctx ->
                 SurfaceView(ctx).apply {
+                    // A physical controller's buttons and sticks go to the session's pad.
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    setOnKeyListener { _, _, e -> pad.key(e) }
+                    setOnGenericMotionListener { _, e -> pad.motion(e) }
+                    post { requestFocus() }
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(h: SurfaceHolder) {
                             Thread {
@@ -105,10 +114,12 @@ fun PlayScreen(host: String, resource: String, onClose: () -> Unit) {
                     }
                 },
         )
+        if (showPad) OnScreenPad(pad, Modifier.fillMaxSize())
         if (status.isNotEmpty()) {
             Text(status, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(24.dp))
         }
-        Row(Modifier.align(Alignment.TopEnd).background(Color(0x66000000)), verticalAlignment = Alignment.CenterVertically) {
+        // Clear of the system bars: the status bar's gesture area takes touches.
+        Row(Modifier.align(Alignment.TopEnd).systemBarsPadding().padding(top = 8.dp, end = 8.dp).background(Color(0x66000000)), verticalAlignment = Alignment.CenterVertically) {
             if (showKeys) {
                 OutlinedTextField(
                     value = text, onValueChange = { text = it }, singleLine = true,
@@ -121,6 +132,7 @@ fun PlayScreen(host: String, resource: String, onClose: () -> Unit) {
                 TextButton({ key("BackSpace") }) { Text("⌫", color = Color.White) }
                 TextButton({ key("Return") }) { Text("⏎", color = Color.White) }
             }
+            TextButton({ showPad = !showPad }) { Text(if (showPad) "Hide pad" else "Pad", color = Color.White) }
             TextButton({ showKeys = !showKeys }) { Text(if (showKeys) "Hide keys" else "Keys", color = Color.White) }
             TextButton(onClose) { Text("Close", color = Color.White) }
         }
