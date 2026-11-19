@@ -52,6 +52,11 @@ type PlaySpec struct {
 	FPS     int      `json:"fps,omitempty"`     // default 60
 	Bitrate int      `json:"bitrate,omitempty"` // kbit/s, default 20000
 	Command []string `json:"command,omitempty"` // default: Steam's gamepad UI
+	// Performance holds the GPU at its high clocks while a session runs
+	// (AMD: power_dpm_force_performance_level=high). Left to itself the
+	// GPU idles in its lowest memory clock and encodes 1440p at a third of
+	// the speed; it costs the owner power, so it's the owner's choice.
+	Performance bool `json:"performance,omitempty"`
 }
 
 // Class is a priority class of a resource.

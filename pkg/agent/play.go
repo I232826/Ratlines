@@ -214,6 +214,9 @@ func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, 
 		return nil, fmt.Errorf("the session didn't start: %w", err)
 	}
 	s := &playSession{owner: owner, id: id, dir: sdir, release: release, network: exit != nil, pad: pad}
+	if p.Performance {
+		gpuPerformance(true)
+	}
 	h.plays.m[res.Name] = s
 	h.Logger.Info("play session started", "resource", res.Name, "for", dev, "network", exit != nil)
 	return s, nil
@@ -242,6 +245,9 @@ func (h *JobHost) stopSession(resource string, s *playSession) {
 		s.pad.Close()
 	}
 	delete(h.plays.m, resource)
+	if len(h.plays.m) == 0 {
+		gpuPerformance(false) // the last session ended: clocks as they were
+	}
 	h.Logger.Info("play session ended", "resource", resource)
 }
 
@@ -403,4 +409,39 @@ func (h *JobHost) givePad(s *playSession, sock string) {
 		return
 	}
 	s.padUser = true
+}
+
+// gpuLevels are AMD GPUs' power level files, and what they were before a
+// play session raised them.
+var gpuLevels struct {
+	sync.Mutex
+	saved map[string]string
+}
+
+// gpuPerformance holds AMD GPUs at their high clocks (on), or puts them
+// back as they were (off).
+func gpuPerformance(on bool) {
+	gpuLevels.Lock()
+	defer gpuLevels.Unlock()
+	files, _ := filepath.Glob("/sys/class/drm/card*/device/power_dpm_force_performance_level")
+	if on {
+		if gpuLevels.saved == nil {
+			gpuLevels.saved = map[string]string{}
+		}
+		for _, f := range files {
+			cur, err := os.ReadFile(f)
+			if err != nil {
+				continue
+			}
+			if _, ok := gpuLevels.saved[f]; !ok {
+				gpuLevels.saved[f] = strings.TrimSpace(string(cur))
+			}
+			os.WriteFile(f, []byte("high"), 0o644)
+		}
+		return
+	}
+	for f, level := range gpuLevels.saved {
+		os.WriteFile(f, []byte(level), 0o644)
+	}
+	gpuLevels.saved = nil
 }

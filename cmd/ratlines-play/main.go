@@ -187,18 +187,18 @@ func hasElement(name string) bool {
 // pipeline is the encoder for codec, writing frames to stdout in GDP
 // (each buffer with its length and flags): a frame leaves the moment it's
 // encoded. Tuned for latency: the newest picture only (leaky queue), no
-// future references or B-frames, one reference, the fastest preset, and a
-// rate-control buffer of about two frames.
+// future references or B-frames, one reference. Measured on an RX 7600:
+// no videoconvert (it converted every frame on the CPU: ~50 Mpixel/s, the
+// whole limit), and the default preset (target-usage=7 halved the speed).
 func pipeline(codec string, node int) []string {
-	src := fmt.Sprintf("pipewiresrc path=%d do-timestamp=true keepalive-time=100 ! queue max-size-buffers=1 leaky=downstream ! videorate max-rate=%d drop-only=true ! videoconvert ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12", node, *fps)
+	src := fmt.Sprintf("pipewiresrc path=%d do-timestamp=true keepalive-time=100 ! queue max-size-buffers=1 leaky=downstream ! videorate max-rate=%d drop-only=true ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12", node, *fps)
 	gop := *fps * 2
-	cpb := *bitrate * 2 / *fps
 	var enc string
 	switch codec {
 	case "av1":
-		enc = fmt.Sprintf("vaav1enc rate-control=cbr bitrate=%d cpb-size=%d key-int-max=%d target-usage=7 hierarchical-level=1 ref-frames=1 ! av1parse ! video/x-av1,stream-format=obu-stream,alignment=tu", *bitrate, cpb, gop)
+		enc = fmt.Sprintf("vaav1enc rate-control=cbr bitrate=%d key-int-max=%d hierarchical-level=1 ref-frames=1 ! av1parse ! video/x-av1,stream-format=obu-stream,alignment=tu", *bitrate, gop)
 	default:
-		enc = fmt.Sprintf("vah264enc rate-control=cbr bitrate=%d cpb-size=%d key-int-max=%d target-usage=7 b-frames=0 ref-frames=1 aud=true ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au", *bitrate, cpb, gop)
+		enc = fmt.Sprintf("vah264enc rate-control=cbr bitrate=%d key-int-max=%d b-frames=0 ref-frames=1 aud=true ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au", *bitrate, gop)
 	}
 	return append([]string{"-q"}, strings.Fields(src+" ! "+enc+" ! gdppay ! fdsink fd=1 sync=false")...)
 }
