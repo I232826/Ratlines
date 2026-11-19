@@ -285,6 +285,35 @@ a VM with GPU passthrough. These are **exclusive resources**:
 8. Fair-exchange accounting, and paying with prepaid credits: top up,
    usage draws down, empty means access stops (no debts).
 9. Host hardening (TPM), continuously alongside.
+8a. Identity: certificates only. Login enrollment happens exactly once
+    (on the main PC) and yields the owner identity; it's never used again,
+    and Ratlines has no passwords at all. Further devices join by QR code
+    from an existing one: each device makes its own key, which never
+    leaves it, and the owner key signs its certificate. No key ever leaves
+    a device as a file; only when the main PC is replaced does the owner
+    key move, encrypted over that one pairing, and it's deleted on the old
+    one. Recovery when everything's lost: guardians (the owner key split
+    k-of-n onto devices of chosen people, inside Ratlines, never as
+    files), later the verifier. This replaces the file backup with a
+    passphrase and the web cloud's password login. Lost devices: any
+    device of the same owner can report a sibling lost (it's cut off at
+    once); if two report each other, both are cut off and the owner key
+    decides.
+8b. Onion routing in the mesh: three-hop circuits with layered
+    encryption, chosen by latency among nearby peers; hidden services so
+    client and server never learn each other's address; no exits to the
+    internet (every relay is pure transit). Grants, quotas, credits and
+    bookings work through anonymous credentials (blind-signed tokens), so
+    servers check "authorized and paid" without learning who. Per
+    service: onion for storage, chat, websites, jobs; direct for gaming
+    and live AI. For those, a one-hop "near relay" close to the server
+    hides its address at a few ms of extra latency. A host may run an exit
+    on its play machine, shown as its own node, so a game's internet
+    traffic takes no detour; it leaves through the host's own line, so
+    it's the host's choice and risk. Addresses are attested: only servers
+    may confirm a node's real address, at most two attesting servers per
+    person (a network may set one), and an address counts when three
+    different verified people confirm it (needs 9a).
 9a. Verification and co-ownership: verifiers (people or groups the network
     trusts) check identities in person and sign "this owner key is a real,
     known person"; the network sees only who verified whom. Real names and
