@@ -880,8 +880,9 @@ ratlines-agent -release-share ABC-DEF        # -release-share-for NAME when you 
   the code would change.
 - Choosing guardians again replaces the old ones; those not chosen again
   drop their shares.
-- The cloud's file list location (`zk.root`) isn't in the shares yet: a
-  recovered cloud key opens files once the list is found again.
+- Your cloud key comes back with it, and finds your files by itself: the
+  storage nodes keep where the (encrypted) file list is in a slot signed
+  with a key derived from it.
 
 ## When a device is lost or stolen
 

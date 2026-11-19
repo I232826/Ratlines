@@ -3,6 +3,10 @@ package zk
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
 	"math/rand"
 	"net/http/httptest"
 	"os"
@@ -103,5 +107,49 @@ func TestStoreSurvivesLostNodesAndRepairs(t *testing.T) {
 	}
 	if l, _ := s2.List(); len(l) != 0 {
 		t.Fatal("not deleted")
+	}
+}
+
+func TestKeyAloneFindsTheFiles(t *testing.T) {
+	ctx := context.Background()
+	urls, _, _ := nodes(t, 3)
+	home := t.TempDir()
+	s := &Store{Nodes: urls, Token: "tok", K: 2, M: 1, Dir: home}
+	if err := s.Put(ctx, "a.txt", strings.NewReader("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(ctx, "b.txt", strings.NewReader("second")); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := os.ReadFile(filepath.Join(home, "zk.key"))
+
+	// A new device with only the key (as recovered by guardians).
+	fresh := t.TempDir()
+	os.WriteFile(filepath.Join(fresh, "zk.key"), key, 0o600)
+	s2 := &Store{Nodes: urls, Token: "tok", K: 2, M: 1, Dir: fresh}
+	l, err := s2.List()
+	if err != nil || len(l) != 2 {
+		t.Fatalf("list from the key alone: %v %v", l, err)
+	}
+	var out bytes.Buffer
+	if err := s2.Get(ctx, "b.txt", &out); err != nil || out.String() != "second" {
+		t.Fatalf("get: %q %v", out.String(), err)
+	}
+	if _, err := os.Stat(filepath.Join(fresh, "zk.root")); err != nil {
+		t.Fatal("the found root isn't remembered")
+	}
+
+	// Someone else's key finds nothing, and a forged slot is refused.
+	other := t.TempDir()
+	os.WriteFile(filepath.Join(other, "zk.key"), bytes.Repeat([]byte{9}, 32), 0o600)
+	s3 := &Store{Nodes: urls, Token: "tok", K: 2, M: 1, Dir: other}
+	if l, err := s3.List(); err != nil || len(l) != 0 {
+		t.Fatalf("another key: %v %v", l, err)
+	}
+	pub := s.slotKey().Public().(ed25519.PublicKey)
+	forged, _ := json.Marshal(blobstore.Slot{Seq: 1 << 62, Data: []byte("x"), Sig: make([]byte, 64)})
+	resp, err := s.req(ctx, http.MethodPut, urls[0]+"/slots/"+hex.EncodeToString(pub), forged)
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("forged slot accepted: %v %v", err, resp.Status)
 	}
 }

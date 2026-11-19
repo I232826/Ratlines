@@ -14,6 +14,8 @@
 //	POST   /prove/{sha256}   body: a hex nonce → hex SHA-256(nonce ‖ blob):
 //	                         proof the node still holds the blob
 //	GET    /health           {"free": bytes, "blobs": n}
+//	PUT    /slots/{key}      a small record signed by key (slots.go)
+//	GET    /slots/{key}
 //
 // Every request needs the shared bearer token the cloud server holds.
 package blobstore
@@ -75,6 +77,10 @@ func (s *Store) Handler() http.Handler {
 		}
 		if r.URL.Path == "/health" {
 			s.health(w)
+			return
+		}
+		if id, ok := strings.CutPrefix(r.URL.Path, "/slots/"); ok {
+			s.slot(w, r, id)
 			return
 		}
 		if h, ok := strings.CutPrefix(r.URL.Path, "/prove/"); ok && r.Method == http.MethodPost && validHash(h) {

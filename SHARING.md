@@ -292,7 +292,7 @@ a VM with GPU passthrough. These are **exclusive resources**:
    few people: all of these off; lost-mode alerts go only to the owner's
    own devices) and "community" (strangers: all on). Certificates-only
    identity (8a) is not a setting: it's always on.
-8a. Identity: certificates only. Login enrollment happens exactly once
+8a. ✓ Identity: certificates only. Login enrollment happens exactly once
     (on the main PC) and yields the owner identity; it's never used again,
     and Ratlines has no passwords at all. Further devices join by QR code
     from an existing one: each device makes its own key, which never
@@ -352,8 +352,9 @@ a VM with GPU passthrough. These are **exclusive resources**:
     hardware any single co-owner: the thief may be one of them); every
     alert is signed and visible to the network. Its existence (a sticker,
     a login banner) is the deterrent.
-10. Desktop app (Linux) with everything: sharing (offers, grants, compute),
-    jobs, bookings, upkeep, and the play-session client.
+10. ✓ Desktop app (Linux) with everything: sharing (offers, grants, compute),
+    jobs, bookings, upkeep, and the play-session client; identity (adding
+    devices by QR code, guardians), cloud sign-in by device, autopanic.
 11. Ship to Windows: the agent (Wintun/WireGuardNT, a WFP packet filter in
     place of iptables), an installer, the desktop app, and play sessions
     as a guest (a Windows player; Windows hosts later).

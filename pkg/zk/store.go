@@ -114,12 +114,21 @@ func (s *Store) init() error {
 		return fmt.Errorf("zk: key %s unreadable", kp)
 	}
 	s.man = &Manifest{Files: map[string]*File{}}
+	var r rootRef
 	root, err := os.ReadFile(filepath.Join(s.Dir, "zk.root"))
 	if err != nil {
-		return nil // nothing stored yet
-	}
-	var r rootRef
-	if err := json.Unmarshal(root, &r); err != nil {
+		// A key without its file list (recovered by guardians): the
+		// nodes' slot says where the list is.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		found, ok := s.findRoot(ctx)
+		cancel()
+		if !ok {
+			return nil // nothing stored yet
+		}
+		r = found
+		b, _ := json.Marshal(r)
+		os.WriteFile(filepath.Join(s.Dir, "zk.root"), b, 0o600)
+	} else if err := json.Unmarshal(root, &r); err != nil {
 		return err
 	}
 	blob, err := s.fetchAny(context.Background(), r.Hash, r.Nodes)
@@ -490,6 +499,7 @@ func (s *Store) saveManifest(ctx context.Context) error {
 	if err := os.Rename(tmp, filepath.Join(s.Dir, "zk.root")); err != nil {
 		return err
 	}
+	s.publishRoot(ctx, ref)
 	if old.Hash != "" && old.Hash != ref.Hash {
 		for _, n := range old.Nodes {
 			if resp, err := s.req(ctx, http.MethodDelete, n+"/blobs/"+old.Hash, nil); err == nil {
