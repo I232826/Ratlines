@@ -1,0 +1,98 @@
+package cert
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"crypto/ed25519"
+
+	"ratlines/pkg/secretfile"
+)
+
+// The owner identity on the main device: the owner key (owner.key, sealed
+// like every key, never leaving the device except when the main device is
+// replaced) and its owner certificate (owner.cert).
+const (
+	ownerKeyFile  = "owner.key"
+	ownerCertFile = "owner.cert"
+)
+
+// OwnerIdentity is this device's owner key and certificate.
+type OwnerIdentity struct {
+	Key  *SigningIdentity
+	Cert OwnerCert
+}
+
+// NewOwnerKey makes the owner key in dir; it refuses if one exists.
+func NewOwnerKey(dir string) (*SigningIdentity, error) {
+	p := filepath.Join(dir, ownerKeyFile)
+	if _, err := os.Stat(p); err == nil {
+		return LoadOwnerKey(dir)
+	}
+	si, err := NewSigningIdentity()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	return si, secretfile.Write(p, []byte(hex.EncodeToString(si.Private.Seed())), 0o600)
+}
+
+// LoadOwnerKey reads the owner key.
+func LoadOwnerKey(dir string) (*SigningIdentity, error) {
+	raw, err := secretfile.Read(filepath.Join(dir, ownerKeyFile))
+	if err != nil {
+		return nil, err
+	}
+	seed, err := hex.DecodeString(string(raw))
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("cert: owner key unreadable")
+	}
+	priv := ed25519.NewKeyFromSeed(seed)
+	return &SigningIdentity{Private: priv, Public: priv.Public().(ed25519.PublicKey)}, nil
+}
+
+// SaveOwnerCert stores the owner certificate next to the owner key.
+func SaveOwnerCert(dir string, oc OwnerCert) error {
+	raw, err := json.MarshalIndent(oc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, ownerCertFile), raw, 0o600)
+}
+
+// LoadOwnerIdentity reads the owner key and certificate; ErrNotOwner when
+// this device holds no owner identity.
+func LoadOwnerIdentity(dir string) (*OwnerIdentity, error) {
+	key, err := LoadOwnerKey(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotOwner
+	}
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, ownerCertFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotOwner
+	}
+	if err != nil {
+		return nil, err
+	}
+	var oc OwnerCert
+	if err := json.Unmarshal(raw, &oc); err != nil {
+		return nil, err
+	}
+	if oc.Key != key.PublicKeyHex() {
+		return nil, fmt.Errorf("cert: owner.cert is for another key")
+	}
+	return &OwnerIdentity{Key: key, Cert: oc}, nil
+}
+
+// ErrNotOwner: this device holds no owner identity (it isn't the main
+// device).
+var ErrNotOwner = errors.New("cert: this device holds no owner identity")

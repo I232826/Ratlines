@@ -35,8 +35,15 @@ func runEnroll(server, name, stateDir, rolesCSV, ownerName string) error {
 			roles = append(roles, r)
 		}
 	}
+	// This device becomes the owner's main device: it makes the owner key,
+	// which the login certifies once; further devices join through it.
+	ownerKey, err := cert.NewOwnerKey(stateDir)
+	if err != nil {
+		return err
+	}
 	ctx := context.Background()
-	st, err := enroll.Begin(ctx, server, enroll.StartRequest{Name: name, WireGuardKey: id.PublicKey.String(), SigningKey: signer.PublicKeyHex(), Roles: roles, OwnerName: ownerName})
+	st, err := enroll.Begin(ctx, server, enroll.StartRequest{Name: name, WireGuardKey: id.PublicKey.String(), SigningKey: signer.PublicKeyHex(),
+		Roles: roles, OwnerName: ownerName, OwnerKey: ownerKey.PublicKeyHex()})
 	if err != nil {
 		return err
 	}
@@ -68,11 +75,20 @@ func saveEnrollment(stateDir, name, server string, res enroll.Result) error {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		return err
 	}
+	if res.OwnerCert != nil {
+		if err := cert.SaveOwnerCert(stateDir, *res.OwnerCert); err != nil {
+			return err
+		}
+	}
 	fmt.Printf("\n\nEnrolled as %q with roles %s. Certificate saved to %s", name, strings.Join(res.Cert.Roles, ", "), path)
 	if res.Cert.ExpiresAt != 0 {
 		fmt.Printf(" (valid until %s)", time.Unix(res.Cert.ExpiresAt, 0).Format("2006-01-02"))
 	}
 	fmt.Println(".")
+	if res.OwnerCert != nil {
+		fmt.Printf("This is your main device: it holds your identity in the network (%s). Add your other devices from here (-pair).\n",
+			cert.Owner{ID: res.OwnerCert.Owner, Name: res.OwnerCert.OwnerName})
+	}
 	if res.MeshIP != "" {
 		fmt.Printf("Mesh address: %s. Start the agent with:\n\n    ratlines-agent -name %s -coordinator %s\n\n", res.MeshIP, name, strings.TrimRight(server, "/"))
 	}

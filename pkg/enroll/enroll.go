@@ -28,11 +28,13 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -115,7 +117,7 @@ const (
 type pending struct {
 	id, pollToken, code       string
 	name, wgKey, signingKey   string
-	ownerName                 string
+	ownerName, ownerKey       string
 	roles                     []string
 	created                   time.Time
 	state, verifier, provider string
@@ -130,6 +132,8 @@ type pending struct {
 type Result struct {
 	Cert   cert.Certificate `json:"cert"`
 	MeshIP string           `json:"mesh_ip,omitempty"`
+	// OwnerCert certifies the device's owner key (when it brought one).
+	OwnerCert *cert.OwnerCert `json:"owner_cert,omitempty"`
 }
 
 // Server runs enrollment.
@@ -221,6 +225,10 @@ type StartRequest struct {
 	// OwnerName is the username the person wants shown (not a real name).
 	// Their owner ID is derived from their login, pseudonymously.
 	OwnerName string `json:"owner_name,omitempty"`
+	// OwnerKey is the owner key the device just made (hex): the login
+	// then becomes an owner identity, certified once, and further devices
+	// join through this one (certificates only, SHARING.md 8a).
+	OwnerKey string `json:"owner_key,omitempty"`
 }
 
 // StartResponse tells the device what to show and how to poll.
@@ -254,9 +262,15 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad signing_key", http.StatusBadRequest)
 		return
 	}
+	if req.OwnerKey != "" {
+		if _, err := cert.ParsePublicKey(req.OwnerKey); err != nil {
+			http.Error(w, "bad owner_key", http.StatusBadRequest)
+			return
+		}
+	}
 	p := &pending{
 		id: randHex(12), pollToken: randHex(24), code: userCode(),
-		name: req.Name, wgKey: req.WireGuardKey, signingKey: req.SigningKey, ownerName: strings.TrimSpace(req.OwnerName),
+		name: req.Name, wgKey: req.WireGuardKey, signingKey: req.SigningKey, ownerName: strings.TrimSpace(req.OwnerName), ownerKey: req.OwnerKey,
 		roles: req.Roles, created: time.Now(),
 	}
 	s.mu.Lock()
@@ -401,6 +415,15 @@ func (s *Server) handleConfirm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) issue(p *pending) (*Result, error) {
+	// The owner: pseudonymous, from the login (same person, same ID, on
+	// this server), keyed with a secret derived from the server's own key.
+	secret := sha256.Sum256(append([]byte("ratlines-owner-id\x00"), s.signer.Private.Seed()...))
+	owner := cert.Owner{ID: cert.LoginOwnerID(secret[:], p.provider, p.identity.Keys[0]), Name: p.ownerName}
+	// A login gets its identity in the network once; further devices join
+	// through the device that holds it.
+	if s.enrolled(owner.ID) {
+		return nil, ErrAlreadyEnrolled
+	}
 	res := &Result{}
 	if s.reg != nil {
 		ip, err := s.reg.Register(p.name, p.wgKey, p.roles, p.identity.Keys[0], s.cfg.MeshCIDR)
@@ -409,16 +432,55 @@ func (s *Server) issue(p *pending) (*Result, error) {
 		}
 		res.MeshIP = ip
 	}
-	// The owner: pseudonymous, from the login (same person, same ID, on
-	// this server), keyed with a secret derived from the server's own key.
-	secret := sha256.Sum256(append([]byte("ratlines-owner-id\x00"), s.signer.Private.Seed()...))
-	owner := cert.Owner{ID: cert.LoginOwnerID(secret[:], p.provider, p.identity.Keys[0]), Name: p.ownerName}
 	c, err := cert.SignOwnedCertificate(p.name, p.wgKey, p.signingKey, p.roles, time.Now().Add(time.Duration(s.cfg.CertLifetime)), owner, s.signer)
 	if err != nil {
 		return nil, err
 	}
 	res.Cert = c
+	if p.ownerKey != "" {
+		oc, err := cert.SignOwnerCert(owner, p.ownerKey, s.rolesFor(*p.identity, nil), time.Time{}, s.signer)
+		if err != nil {
+			return nil, err
+		}
+		res.OwnerCert = &oc
+	}
+	if err := s.markEnrolled(owner.ID); err != nil {
+		return nil, err
+	}
 	return res, nil
+}
+
+// ErrAlreadyEnrolled: the login already has its identity in the network.
+var ErrAlreadyEnrolled = errors.New("this login already has its identity in the network; add devices from the device that holds it (pair by QR code)")
+
+func (s *Server) enrolledPath() string { return filepath.Join(s.cfg.SigningKeyDir, "enrolled.json") }
+
+// enrolled reports whether owner already got its identity.
+func (s *Server) enrolled(owner string) bool {
+	raw, err := os.ReadFile(s.enrolledPath())
+	if err != nil {
+		return false
+	}
+	var m map[string]time.Time
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	_, ok := m[owner]
+	return ok
+}
+
+func (s *Server) markEnrolled(owner string) error {
+	m := map[string]time.Time{}
+	if raw, err := os.ReadFile(s.enrolledPath()); err == nil {
+		json.Unmarshal(raw, &m)
+	}
+	m[owner] = time.Now().UTC()
+	raw, _ := json.MarshalIndent(m, "", "  ")
+	tmp := s.enrolledPath() + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.enrolledPath())
 }
 
 // rolesFor returns the roles an identity may get: the union of every

@@ -336,3 +336,47 @@ func TestStartValidatesInput(t *testing.T) {
 		}
 	}
 }
+
+// Certificates only: a login enrolls once, bringing an owner key, and gets
+// an owner certificate; a second enrollment with the same login is refused.
+func TestOwnerEnrollmentOnce(t *testing.T) {
+	gh := newFakeProvider(t, false, map[string]any{"login": "AnyRat", "id": 4242},
+		[]map[string]any{{"email": "rat@example.org", "verified": true}})
+	r := newRig(t, []AllowRule{{Identity: "github:anyrat", Roles: []string{"desktop", "mobile"}}}, map[string]*fakeProvider{"github": gh})
+	ownerKey, _ := cert.NewSigningIdentity()
+	wg, _ := wgtypes.GeneratePrivateKey()
+	sig, _ := cert.NewSigningIdentity()
+	body, _ := json.Marshal(StartRequest{Name: "main-pc", WireGuardKey: wg.PublicKey().String(), SigningKey: sig.PublicKeyHex(), OwnerKey: ownerKey.PublicKeyHex(), Roles: []string{"desktop"}})
+	resp, err := http.Post(r.ts.URL+"/v1/enroll/start", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sr StartResponse
+	json.NewDecoder(resp.Body).Decode(&sr)
+	resp.Body.Close()
+	_, _, form := r.browser(sr.LoginURL, "github")
+	if _, st := r.confirm(form); st != 200 {
+		t.Fatalf("confirm: %d", st)
+	}
+	st, res := r.poll(sr, sr.PollToken)
+	if st != 200 || res.OwnerCert == nil {
+		t.Fatalf("owner enrollment: %d %+v", st, res)
+	}
+	ta, _ := cert.NewTrustAnchors([]string{r.srv.SigningKey()})
+	if err := res.OwnerCert.Verify(ta); err != nil || res.OwnerCert.Key != ownerKey.PublicKeyHex() || len(res.OwnerCert.Roles) != 2 {
+		t.Fatalf("owner certificate: %v %+v", err, res.OwnerCert)
+	}
+	// The owner key now certifies its phone, without the login.
+	phone, _ := cert.NewSigningIdentity()
+	pc, err := cert.SignDeviceCert("phone", wg.PublicKey().String(), phone.PublicKeyHex(), []string{"mobile"}, time.Time{}, *res.OwnerCert, ownerKey)
+	if err != nil || pc.Verify(ta) != nil {
+		t.Fatalf("device via owner: %v", err)
+	}
+	// The same login can't enroll again.
+	sr2, _, _ := r.start("another")
+	_, _, form2 := r.browser(sr2.LoginURL, "github")
+	page, st2 := r.confirm(form2)
+	if st2 == 200 || !strings.Contains(page, "already has its identity") {
+		t.Fatalf("second enrollment: %d %s", st2, page)
+	}
+}
