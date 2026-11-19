@@ -17,10 +17,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"ratlines/pkg/roles"
 	"ratlines/pkg/sandbox"
+	"ratlines/pkg/vpad"
 )
 
 // Play sessions (COMPUTE.md): a resource with a play spec runs its
@@ -37,6 +39,8 @@ type PlayRequest struct {
 }
 
 type playSession struct {
+	pad     *vpad.Pad // the session's controller (nil: couldn't make one)
+	padUser bool      // handed to the game user yet
 	owner   string
 	network bool // has a way out (the player's exit)
 	id      string
@@ -91,11 +95,12 @@ func (h *JobHost) play(w http.ResponseWriter, r *http.Request, m roles.Member, o
 	}
 	sock := filepath.Join(s.dir, "play.sock")
 	var sc net.Conn
-	for i := 0; i < 90; i++ { // the game's compositor takes a moment
+	for i := 0; i < 180; i++ { // the game's compositor takes a moment
+		h.givePad(s, sock)
 		if sc, err = (&net.Dialer{}).DialContext(r.Context(), "unix", sock); err == nil {
 			break
 		}
-		time.Sleep(time.Second)
+		time.Sleep(500 * time.Millisecond)
 	}
 	if sc == nil {
 		http.Error(w, "the session didn't come up: "+fmt.Sprint(err), http.StatusGatewayTimeout)
@@ -190,14 +195,25 @@ func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, 
 		}
 		spec.NetNS, spec.DNS, release = ns, exit.DNS, rel
 	}
+	// A controller for the player, plugged in before the game starts.
+	pad, perr := vpad.New("Ratlines pad")
+	if perr == nil {
+		spec.Devices = append(spec.Devices, pad.Event)
+		spec.Env = map[string]string{"RATLINES_PAD": pad.Event, "SDL_JOYSTICK_DISABLE_UDEV": "1"}
+	} else {
+		h.Logger.Warn("no controller for the session", "err", perr)
+	}
 	h.Runner.Stop(ctx, id) // a session left over from before an agent restart
 	if _, err := h.Runner.Start(ctx, spec); err != nil {
 		if release != nil {
 			release()
 		}
+		if pad != nil {
+			pad.Close()
+		}
 		return nil, fmt.Errorf("the session didn't start: %w", err)
 	}
-	s := &playSession{owner: owner, id: id, dir: sdir, release: release, network: exit != nil}
+	s := &playSession{owner: owner, id: id, dir: sdir, release: release, network: exit != nil, pad: pad}
 	h.plays.m[res.Name] = s
 	h.Logger.Info("play session started", "resource", res.Name, "for", dev, "network", exit != nil)
 	return s, nil
@@ -221,6 +237,9 @@ func (h *JobHost) stopSession(resource string, s *playSession) {
 	h.Runner.Stop(context.Background(), s.id)
 	if s.release != nil {
 		s.release()
+	}
+	if s.pad != nil {
+		s.pad.Close()
 	}
 	delete(h.plays.m, resource)
 	h.Logger.Info("play session ended", "resource", resource)
@@ -366,4 +385,22 @@ func (c *JobClient) closePlayExits() {
 			delete(c.playExits, k)
 		}
 	}
+}
+
+// givePad hands the session's controller to its game user: the session
+// socket is created by that user first thing, so its owner is the host uid
+// the container's game user maps to.
+func (h *JobHost) givePad(s *playSession, sock string) {
+	if s.pad == nil || s.padUser {
+		return
+	}
+	var st syscall.Stat_t
+	if syscall.Stat(sock, &st) != nil {
+		return
+	}
+	if err := s.pad.GiveTo(int(st.Uid), int(st.Gid)); err != nil {
+		h.Logger.Warn("controller", "err", err)
+		return
+	}
+	s.padUser = true
 }

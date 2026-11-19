@@ -77,6 +77,16 @@ func main() {
 		log.Print("stopping")
 		os.Exit(0)
 	}()
+	// The socket comes first: its owner tells the agent which host user is
+	// this container's game user (it hands the controller to it). Players
+	// wait until the picture is up.
+	os.Remove(*sock)
+	ln, err := net.Listen("unix", *sock)
+	if err != nil {
+		log.Fatal(err)
+	}
+	os.Chmod(*sock, 0o660)
+	go func() { <-ctx.Done(); ln.Close() }()
 	for _, c := range [][]string{{"pipewire"}, {"wireplumber"}, {"pipewire-pulse"}} {
 		cmd := exec.CommandContext(ctx, c[0], c[1:]...)
 		if err := cmd.Start(); err != nil {
@@ -98,13 +108,6 @@ func main() {
 	}
 	log.Printf("session up: %dx%d@%d, PipeWire node %d, running %s", *width, *height, *fps, node, strings.Join(app, " "))
 
-	os.Remove(*sock)
-	ln, err := net.Listen("unix", *sock)
-	if err != nil {
-		log.Fatal(err)
-	}
-	os.Chmod(*sock, 0o660)
-	go func() { <-ctx.Done(); ln.Close() }()
 	// One player at a time: a new connection takes over, after the old
 	// one's encoder has let go of the picture.
 	var prevCancel context.CancelFunc
@@ -229,7 +232,11 @@ func serve(ctx context.Context, c net.Conn, node int) {
 		return
 	}
 	defer enc.Wait()
-	hdr, _ := json.Marshal(map[string]any{"codec": codec, "width": *width, "height": *height, "fps": *fps, "audio": soundOK})
+	pad := openPad()
+	if pad != nil {
+		defer pad.f.Close()
+	}
+	hdr, _ := json.Marshal(map[string]any{"codec": codec, "width": *width, "height": *height, "fps": *fps, "audio": soundOK, "pad": pad != nil})
 	var wmu sync.Mutex
 	if _, err = c.Write(append(hdr, '\n')); err != nil {
 		return
@@ -251,7 +258,7 @@ func serve(ctx context.Context, c net.Conn, node int) {
 		go sound(sctx, send)
 	}
 	log.Printf("player connected (%s)", codec)
-	go input(sctx, r)
+	go input(sctx, r, pad)
 	split := splitAV1
 	if codec == "h264" {
 		split = splitH264
@@ -440,7 +447,7 @@ func xDisplay() string {
 
 var keyRE = regexp.MustCompile(`^[A-Za-z0-9_+]{1,32}$`)
 
-func input(ctx context.Context, r *bufio.Reader) {
+func input(ctx context.Context, r *bufio.Reader, pad *padDev) {
 	type ev struct {
 		T    string  `json:"t"`
 		X    float64 `json:"x"`
@@ -520,6 +527,108 @@ func input(ctx context.Context, r *bufio.Reader) {
 			if len(e.S) <= 256 {
 				run("type", "--", e.S)
 			}
+		case "pad":
+			if pad != nil {
+				var p padState
+				if json.Unmarshal(line, &p) == nil {
+					pad.set(p)
+				}
+			}
 		}
 	}
+}
+
+// --- the controller: the agent plugged it in on the host and gave its
+// event device to this container's game user; writing events to it is
+// pressing its buttons.
+
+// padState is a "pad" input line: buttons (bit 0 = A, then B, X, Y, LB,
+// RB, View, Menu, Home, L3, R3), sticks -1…1 (y down), triggers 0…1,
+// d-pad -1/0/1.
+type padState struct {
+	Buttons uint32  `json:"buttons"`
+	LX      float64 `json:"lx"`
+	LY      float64 `json:"ly"`
+	RX      float64 `json:"rx"`
+	RY      float64 `json:"ry"`
+	LT      float64 `json:"lt"`
+	RT      float64 `json:"rt"`
+	HX      int     `json:"hx"`
+	HY      int     `json:"hy"`
+}
+
+type padDev struct {
+	f    *os.File
+	last padState
+	init bool
+}
+
+var padButtons = []uint16{0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e}
+
+func openPad() *padDev {
+	path := os.Getenv("RATLINES_PAD")
+	if path == "" {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		log.Printf("controller %s: %v", path, err)
+		return nil
+	}
+	return &padDev{f: f}
+}
+
+func clamp(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// set writes what changed since the last state, then a sync.
+func (p *padDev) set(s padState) {
+	var buf []byte
+	ev := func(typ, code uint16, val int32) {
+		var e [24]byte // struct input_event: timeval (16), type, code, value
+		binary.LittleEndian.PutUint16(e[16:], typ)
+		binary.LittleEndian.PutUint16(e[18:], code)
+		binary.LittleEndian.PutUint32(e[20:], uint32(val))
+		buf = append(buf, e[:]...)
+	}
+	for i, code := range padButtons {
+		now, was := s.Buttons&(1<<i) != 0, p.last.Buttons&(1<<i) != 0
+		if now != was || !p.init {
+			v := int32(0)
+			if now {
+				v = 1
+			}
+			ev(1, code, v)
+		}
+	}
+	stick := func(v float64) int32 { return int32(clamp(v, -1, 1) * 32767) }
+	trig := func(v float64) int32 { return int32(clamp(v, 0, 1) * 255) }
+	axes := []struct {
+		code     uint16
+		now, was int32
+	}{
+		{0x00, stick(s.LX), stick(p.last.LX)}, {0x01, stick(s.LY), stick(p.last.LY)},
+		{0x03, stick(s.RX), stick(p.last.RX)}, {0x04, stick(s.RY), stick(p.last.RY)},
+		{0x02, trig(s.LT), trig(p.last.LT)}, {0x05, trig(s.RT), trig(p.last.RT)},
+		{0x10, int32(max(-1, min(1, s.HX))), int32(max(-1, min(1, p.last.HX)))},
+		{0x11, int32(max(-1, min(1, s.HY))), int32(max(-1, min(1, p.last.HY)))},
+	}
+	for _, a := range axes {
+		if a.now != a.was || !p.init {
+			ev(3, a.code, a.now)
+		}
+	}
+	if len(buf) == 0 {
+		return
+	}
+	ev(0, 0, 0) // SYN_REPORT
+	p.f.Write(buf)
+	p.last, p.init = s, true
 }
