@@ -900,6 +900,29 @@ running, add `-coordinator URL` to go to the coordinator directly. The
 desktop app has the same actions on its Devices and Settings pages. Roles can also do this
 automatically: see the dead-man's switch in ROLES.md.
 
+### Lost mode
+
+```
+ratlines-agent -lost phone            # from another of your devices: phone is lost or stolen
+ratlines-agent -lost-reports phone    # where it reported from (opened on the device holding your identity)
+ratlines-agent -found phone           # on the device holding your identity: it's back
+```
+
+- Any other device of yours can report one lost. It's cut off at once.
+  When it's next online it registers a beacon key, wipes every network
+  key (your identity and cloud key too, if it held them), and from then on
+  only reports where it is: public address, local addresses, router,
+  Wi-Fi networks in reach, who's logged in, uptime, hardware. Restarting
+  it doesn't bring anything back.
+- Reports are sealed to your owner key (its X25519 form); the coordinator
+  keeps them but can't read them, and only the device holding your
+  identity opens them. Your main device publishes your owner certificate,
+  so every device of yours knows the key.
+- If a thief reports your device first, your device may report theirs
+  back: both are cut off, and your identity decides (`-found`).
+- An autopanic wipe goes into lost mode too.
+- The desktop app does all of this on its Identity page.
+
 ## Known gaps
 
 - **NAT traversal relies on the relay for hard NATs.** Ordinary home

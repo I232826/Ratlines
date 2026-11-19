@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"ratlines/pkg/cert"
 	"strings"
 	"time"
 
@@ -86,6 +87,12 @@ type Network struct {
 	// restore them. The dead-man's switch quarantines a device that stops
 	// checking in for longer than its role's heartbeat_grace.
 	Quarantined []Quarantine `json:"quarantined,omitempty"`
+	// Lost devices (lost.go): reported lost or stolen, and cut off.
+	Lost []Lost `json:"lost,omitempty"`
+	// OwnerCerts are owners' certificates, published by their main
+	// devices; each device sees its own owner's (lost mode seals reports
+	// to that key).
+	OwnerCerts []cert.OwnerCert `json:"owner_certs,omitempty"`
 	// Bookings of exclusive resources (resources.go). Kept by the
 	// coordinator; devices see only the resulting Policy.Holds.
 	Bookings []roles.Booking `json:"bookings,omitempty"`

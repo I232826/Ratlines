@@ -83,6 +83,9 @@ func main() {
 		relFor          = flag.String("release-share-for", "", "with -release-share: whose share (when you keep several)")
 		recoverIdentity = flag.Bool("recover-identity", false, "bring your identity back onto this new device with your guardians' help (with -name and -coordinator)")
 		cloudLogin      = flag.String("cloud-login", "", "sign in to a Ratlines cloud: -cloud-login https://cloud.example CODE (the code its sign-in page shows)")
+		lostDev         = flag.String("lost", "", "report one of your other devices lost or stolen: it's cut off at once, wipes its keys, and reports where it is")
+		foundDev        = flag.String("found", "", "on the device holding your identity: take a device out of lost mode (comma-separated), e.g. after two reported each other")
+		lostReports     = flag.String("lost-reports", "", "show where a lost device reported from (opened with your identity on the main device)")
 		pairRoles       = flag.String("pair-roles", "", "with -pair or -join: roles for the device, comma-separated (default: what it asks for)")
 		jobExit         = flag.String("job-exit", "", "open a way out through this device for one of your jobs on another host: prints its config (needs -allow-exit on the running agent)")
 		jobClose        = flag.String("close-job-exit", "", "close a job exit (its name)")
@@ -153,6 +156,24 @@ func main() {
 	dir, err := resolveStateDir(*stateDir)
 	if err != nil {
 		fatal(logger, err)
+	}
+
+	// A lost device does nothing but report where it is.
+	if agent.IsLost(dir) {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if err := agent.RunBeacon(ctx, dir, logger); err != nil {
+			fatal(logger, err)
+		}
+		return
+	}
+
+	if *lostDev != "" || *foundDev != "" || *lostReports != "" {
+		if err := runLostCLI(controlSocket(dir, *ctlSocket), *lostDev, *foundDev, *lostReports); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	if *cloudLogin != "" {
@@ -485,6 +506,7 @@ func main() {
 	}
 
 	api := agent.NewAPI(n, src, rt)
+	var lostMode *agent.LostMode
 	api.AfterPanic = func() {
 		if api.Mode == "p2p" {
 			time.Sleep(agent.PanicSpreadTime) // let the self-revocation reach peers
@@ -511,6 +533,10 @@ func main() {
 	}
 	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
 		api.Pair = (&agent.Pairing{Src: hs, StateDir: dir}).API()
+		api.Lost = (&agent.LostControl{Src: hs, StateDir: dir}).API()
+		lostMode = &agent.LostMode{N: n, Src: hs, Dir: dir, Logger: logger, Teardown: func() { link.Delete() }}
+		go lostMode.Watch(ctx)
+		go lostMode.PublishOwnerCert(ctx)
 		gstore := guardian.Store{Dir: dir}
 		api.Guardians = (&agent.Guardians{N: n, Src: hs, StateDir: dir, Store: gstore}).API()
 		if ga, err := cert.NewTrustAnchors([]string{hs.DeviceCert().Anchor()}); err == nil {
@@ -569,6 +595,9 @@ func main() {
 		guard.Contact = rt.Gossip().LastHeard
 	}
 	guard.Wipe = func() {
+		if lostMode != nil {
+			lostMode.Enter(ctx, "autopanic") // wipes, then only reports where it is
+		}
 		logger.Warn("AUTOPANIC: wiping keys and shutting down")
 		agent.Wipe(dir, logger)
 		if err := link.Delete(); err != nil {

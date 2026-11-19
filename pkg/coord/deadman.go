@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"ratlines/pkg/roles"
@@ -146,6 +147,9 @@ func (s *Server) Restore(publicKey string) bool {
 		kept = append(kept, q)
 	}
 	s.net.Quarantined = kept
+	if lifted != nil {
+		s.net.Lost = slices.DeleteFunc(s.net.Lost, func(l Lost) bool { return l.PublicKey == publicKey }) // found again
+	}
 	if lifted != nil && lifted.Name != "" {
 		// Restart the clock without pretending the device checked in.
 		s.restoredAt[lifted.Name] = time.Now()

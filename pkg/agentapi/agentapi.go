@@ -128,6 +128,8 @@ type Server struct {
 	Guardians GuardiansControl
 	// CloudLogin approves cloud sign-ins (nil: needs a device certificate).
 	CloudLogin CloudLoginControl
+	// Lost is lost mode, the owner's side (nil: needs a coordinator).
+	Lost LostControl
 }
 
 // GuardiansControl is recovery by guardians: whom this owner chose, whose
@@ -137,6 +139,15 @@ type GuardiansControl interface {
 	Choose(ctx context.Context, devices []string, k int) (any, error)
 	Release(ctx context.Context, code, owner string) (any, error)
 	Drop(owner string) error
+}
+
+// LostControl is lost mode, the owner's side: report a device lost,
+// settle who's lost with the owner key, read a lost device's reports.
+type LostControl interface {
+	List(ctx context.Context) (any, error)
+	Report(ctx context.Context, device, reason string) (any, error)
+	Resolve(ctx context.Context, keep, lost []string) (any, error)
+	Reports(ctx context.Context, device string) (any, error)
 }
 
 // CloudLoginControl approves sign-ins to a Ratlines cloud.
@@ -541,6 +552,58 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	lostOr := func(w http.ResponseWriter) bool {
+		if s.Lost == nil {
+			http.Error(w, "lost mode needs a coordinator", http.StatusNotFound)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /lost", func(w http.ResponseWriter, r *http.Request) {
+		if s.Lost == nil {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		v, err := s.Lost.List(r.Context())
+		reply(w, v, err)
+	})
+	mux.HandleFunc("POST /lost", func(w http.ResponseWriter, r *http.Request) {
+		if !lostOr(w) {
+			return
+		}
+		var req struct {
+			Device string `json:"device"`
+			Reason string `json:"reason"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil || req.Device == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		v, err := s.Lost.Report(r.Context(), req.Device, req.Reason)
+		reply(w, v, err)
+	})
+	mux.HandleFunc("POST /lost/resolve", func(w http.ResponseWriter, r *http.Request) {
+		if !lostOr(w) {
+			return
+		}
+		var req struct {
+			Keep []string `json:"keep"`
+			Lost []string `json:"lost"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		v, err := s.Lost.Resolve(r.Context(), req.Keep, req.Lost)
+		reply(w, v, err)
+	})
+	mux.HandleFunc("GET /lost/{name}/reports", func(w http.ResponseWriter, r *http.Request) {
+		if !lostOr(w) {
+			return
+		}
+		v, err := s.Lost.Reports(r.Context(), r.PathValue("name"))
+		reply(w, v, err)
 	})
 	mux.HandleFunc("GET /cloud-login", func(w http.ResponseWriter, r *http.Request) {
 		if s.CloudLogin == nil {

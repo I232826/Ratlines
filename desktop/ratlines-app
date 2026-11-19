@@ -1652,8 +1652,13 @@ class IdentityPage(Page):
         self.last_paired = ""
 
     def refresh(self):
-        run(lambda: (agent("GET", "/guardians") or {}, agent("GET", "/pair") or {}), self.show,
-            lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+        def load():
+            try:
+                lost = agent("GET", "/lost") or []
+            except ApiError:
+                lost = []
+            return agent("GET", "/guardians") or {}, agent("GET", "/pair") or {}, agent("GET", "/devices") or [], lost
+        run(load, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
 
     def act(self, method, path, body=None, ok=None, then=None):
         run(lambda: agent(method, path, body),
@@ -1661,9 +1666,10 @@ class IdentityPage(Page):
             lambda m, _s: self.win.toast(m))
 
     def show(self, result):
-        g, pv = result
+        g, pv, devs, lost = result
         clear(self.body)
         owner = g.get("owner")
+        self.is_owner = owner
         if owner:
             self.body.append(label("This device holds your identity: add your devices and choose your guardians here.", wrap=True))
             self.body.append(label("Add a device", ("section",)))
@@ -1674,7 +1680,104 @@ class IdentityPage(Page):
             self.body.append(label("Your identity is on your main device: add devices and choose guardians there.", ("dim",), wrap=True))
         else:
             self.body.append(notice("This device has no certificate from a coordinator, so it can't take part in pairing or guardians.", "info"))
+        self.show_devices(devs, lost)
         self.show_held(g.get("held") or [])
+
+    # ── your devices, and lost mode
+
+    def show_devices(self, devs, lost):
+        me = next((d for d in devs if d.get("self")), None)
+        mine = [d for d in devs if me and me.get("owner") and d.get("owner") == me["owner"] and not d.get("self")]
+        lost_names = {l["name"] for l in lost}
+        if mine:
+            self.body.append(label("Your other devices", ("section",)))
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
+            for d in sorted(mine, key=lambda d: d["name"]):
+                row = Adw.ActionRow(title=GLib.markup_escape_text(d["name"]),
+                                    subtitle=GLib.markup_escape_text(" · ".join(x for x in (d.get("mesh_ip"), ", ".join(d.get("roles") or [])) if x)))
+                if d["name"] in lost_names:
+                    row.add_suffix(label("lost", ("chip", "chip-red")))
+                else:
+                    b = pill_button("Lost…")
+                    b.set_valign(Gtk.Align.CENTER)
+                    b.connect("clicked", lambda _b, n=d["name"]: self.report_lost(n))
+                    row.add_suffix(b)
+                lst.append(row)
+            self.body.append(lst)
+        if not lost:
+            return
+        self.body.append(label("Lost", ("section",)))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for l in lost:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(l["name"]),
+                                subtitle=GLib.markup_escape_text(f"reported by {l.get('reported_by')} · {ago(l.get('at'))}"
+                                                                 + (" · reporting" if l.get("beacon_key") else "")))
+            row.add_prefix(dot("off"))
+            where = pill_button("Where is it?")
+            where.set_valign(Gtk.Align.CENTER)
+            where.connect("clicked", lambda _b, n=l["name"]: self.where(n))
+            row.add_suffix(where)
+            if self.is_owner:
+                found = pill_button("Found it")
+                found.set_valign(Gtk.Align.CENTER)
+                found.connect("clicked", lambda _b, n=l["name"]: self.found(n))
+                row.add_suffix(found)
+            lst.append(row)
+        self.body.append(lst)
+
+    def report_lost(self, name):
+        dlg = Adw.AlertDialog(heading=f"Report {name} lost?",
+                              body="It's cut off at once. When it's next online it wipes its keys and from then on reports where it is, readable only with your identity.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("lost", "Report it lost")
+        dlg.set_response_appearance("lost", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, r: r == "lost" and self.act("POST", "/lost", {"device": name},
+                                                                       ok=lambda v: f"{name} is in lost mode" + (" (it had reported this device too: decide on your main device)" if (v or {}).get("mutual") else "")))
+        dlg.present(self.win)
+
+    def found(self, name):
+        dlg = Adw.AlertDialog(heading=f"Found {name}?",
+                              body="It's back in the network. If it already wiped its keys, add it again by QR code.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("found", "It's back")
+        dlg.set_response_appearance("found", Adw.ResponseAppearance.SUGGESTED)
+        dlg.connect("response", lambda _d, r: r == "found" and self.act("POST", "/lost/resolve", {"keep": [name]}, ok=f"{name} is back"))
+        dlg.present(self.win)
+
+    def where(self, name):
+        def show(reports):
+            win = Adw.Dialog(title=f"Where {name} reported from", content_width=560, content_height=520)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18, margin_start=18, margin_end=18)
+            if not reports:
+                box.append(label("No reports yet: it reports the next time it's online.", ("dim",), wrap=True))
+            for rp in (reports or [])[:20]:
+                c = card()
+                c.append(label(f"{ago(rp.get('at'))} · from {rp.get('from')}", ("card-title",)))
+                r = rp.get("report")
+                if not r:
+                    c.append(label("Sealed: it opens on the device that holds your identity.", ("dim",), wrap=True))
+                else:
+                    facts = [("Host name", r.get("hostname")), ("Up for", r.get("uptime")),
+                             ("Router", " ".join(x for x in (r.get("gateway"), r.get("router_mac")) if x)),
+                             ("Addresses", ", ".join(r.get("addrs") or [])), ("Logged in", ", ".join(r.get("users") or [])),
+                             ("Wi-Fi in reach", ", ".join(f"{w.get('ssid') or '?'} ({w.get('signal')}%)" for w in (r.get("wifi") or [])[:8])),
+                             ("Hardware", ", ".join(f"{k}: {v}" for k, v in (r.get("hardware") or {}).items()))]
+                    for k, v in facts:
+                        if v:
+                            c.append(eyebrow(k))
+                            c.append(label(v, wrap=True, selectable=True))
+                box.append(c)
+            sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+            sc.set_child(box)
+            tv = Adw.ToolbarView()
+            tv.add_top_bar(Adw.HeaderBar())
+            tv.set_content(sc)
+            win.set_child(tv)
+            win.present(self.win)
+
+        run(lambda: agent("GET", f"/lost/{urllib.parse.quote(name)}/reports"), show, lambda m, _s: self.win.toast(m))
 
     # ── adding a device
 

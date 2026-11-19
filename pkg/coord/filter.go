@@ -32,6 +32,17 @@ func FilterFor(n Network, deviceName string) Network {
 	out := Network{Policy: n.Policy, Revoked: n.Revoked}
 
 	out.Quarantined = n.Quarantined
+	for _, l := range n.Lost {
+		l.Reports = nil // the owner fetches them; nobody else sees where it is
+		out.Lost = append(out.Lost, l)
+	}
+	if self, ok := n.Device(deviceName); ok && self.Owner != "" {
+		for _, oc := range n.OwnerCerts {
+			if oc.Owner == self.Owner {
+				out.OwnerCerts = append(out.OwnerCerts, oc)
+			}
+		}
+	}
 	self, ok := n.Device(deviceName)
 	if !ok {
 		return out
