@@ -3,76 +3,35 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"testing"
 )
 
-type got struct {
-	frame []byte
-	key   bool
+func gdpPacket(typ uint16, flags uint16, payload []byte) []byte {
+	h := make([]byte, 62)
+	h[0], h[1] = 1, 0
+	binary.BigEndian.PutUint16(h[4:], typ)
+	binary.BigEndian.PutUint32(h[6:], uint32(len(payload)))
+	binary.BigEndian.PutUint16(h[42:], flags)
+	return append(h, payload...)
 }
 
-func collect(t *testing.T, split func(*bufio.Reader, func([]byte, bool) error) error, stream []byte) []got {
+func TestReadGDP(t *testing.T) {
+	var s []byte
+	s = append(s, gdpPacket(0x284e, 0, []byte("stream-start event"))...)
+	s = append(s, gdpPacket(2, 0, []byte("video/x-av1"))...)
+	s = append(s, gdpPacket(1, 0, []byte("KEYFRAME"))...)
+	s = append(s, gdpPacket(1, 0x2000, []byte("delta"))...)
+	type got struct {
+		b   string
+		key bool
+	}
 	var out []got
-	split(bufio.NewReader(bytes.NewReader(stream)), func(f []byte, k bool) error {
-		out = append(out, got{append([]byte(nil), f...), k})
+	readGDP(bufio.NewReader(bytes.NewReader(s)), func(b []byte, key bool) error {
+		out = append(out, got{string(b), key})
 		return nil
 	})
-	return out
-}
-
-func TestSplitAV1(t *testing.T) {
-	td := []byte{0x12, 0x00}             // temporal delimiter
-	sh := []byte{0x0A, 0x01, 0xAA}       // sequence header, 1 byte
-	fr := []byte{0x32, 0x02, 0xBB, 0xCC} // frame, 2 bytes
-	var s []byte
-	for _, p := range [][]byte{td, sh, fr, td, fr, td, sh, fr, td} {
-		s = append(s, p...)
-	}
-	out := collect(t, splitAV1, s)
-	if len(out) != 3 || !out[0].key || out[1].key || !out[2].key {
-		t.Fatalf("units: %+v", out)
-	}
-	if !bytes.Equal(out[0].frame, append(append(append([]byte{}, td...), sh...), fr...)) || !bytes.Equal(out[1].frame, append(append([]byte{}, td...), fr...)) {
-		t.Fatalf("unit bytes: %x / %x", out[0].frame, out[1].frame)
-	}
-}
-
-func TestSplitH264(t *testing.T) {
-	aud := []byte{0, 0, 0, 1, 0x09, 0xF0}
-	sps := []byte{0, 0, 0, 1, 0x67, 0x42, 0x00}
-	idr := []byte{0, 0, 1, 0x65, 0x88, 0x00, 0x00, 0x03, 0x01} // contains 00 00 03 (emulation prevention)
-	p := []byte{0, 0, 1, 0x41, 0x9A, 0x00}
-	var s []byte
-	for _, x := range [][]byte{aud, sps, idr, aud, p, aud, p, aud} {
-		s = append(s, x...)
-	}
-	out := collect(t, splitH264, s)
-	if len(out) != 3 || !out[0].key || out[1].key || out[2].key {
-		t.Fatalf("units: %d %+v", len(out), out)
-	}
-	want0 := append(append(append([]byte{}, aud...), sps...), idr...)
-	if !bytes.Equal(out[0].frame, want0) || !bytes.Equal(out[1].frame, append(append([]byte{}, aud...), p...)) {
-		t.Fatalf("unit bytes:\n%x\n%x", out[0].frame, out[1].frame)
-	}
-}
-
-func TestOggPackets(t *testing.T) {
-	page := func(lacing []byte, data []byte) []byte {
-		h := []byte("OggS\x00\x00")
-		h = append(h, make([]byte, 20)...) // granule, serial, sequence, crc
-		h = append(h, byte(len(lacing)))
-		return append(append(h, lacing...), data...)
-	}
-	big := bytes.Repeat([]byte{7}, 300) // spans two lacing values
-	var s []byte
-	s = append(s, page([]byte{3, 255, 45}, append([]byte("abc"), big...))...)
-	s = append(s, page([]byte{2}, []byte("xy"))...)
-	var got [][]byte
-	oggPackets(bufio.NewReader(bytes.NewReader(s)), func(p []byte) error {
-		got = append(got, append([]byte(nil), p...))
-		return nil
-	})
-	if len(got) != 3 || string(got[0]) != "abc" || !bytes.Equal(got[1], big) || string(got[2]) != "xy" {
-		t.Fatalf("packets: %d %q", len(got), got)
+	if len(out) != 2 || out[0] != (got{"KEYFRAME", true}) || out[1] != (got{"delta", false}) {
+		t.Fatalf("%+v", out)
 	}
 }

@@ -183,18 +183,23 @@ func hasElement(name string) bool {
 	return exec.Command("gst-inspect-1.0", "--exists", name).Run() == nil
 }
 
-// pipeline is the encoder for codec, writing to stdout.
+// pipeline is the encoder for codec, writing frames to stdout in GDP
+// (each buffer with its length and flags): a frame leaves the moment it's
+// encoded. Tuned for latency: the newest picture only (leaky queue), no
+// future references or B-frames, one reference, the fastest preset, and a
+// rate-control buffer of about two frames.
 func pipeline(codec string, node int) []string {
-	src := fmt.Sprintf("pipewiresrc path=%d do-timestamp=true keepalive-time=100 ! videorate max-rate=%d drop-only=true ! videoconvert ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12", node, *fps)
+	src := fmt.Sprintf("pipewiresrc path=%d do-timestamp=true keepalive-time=100 ! queue max-size-buffers=1 leaky=downstream ! videorate max-rate=%d drop-only=true ! videoconvert ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12", node, *fps)
 	gop := *fps * 2
+	cpb := *bitrate * 2 / *fps
 	var enc string
 	switch codec {
 	case "av1":
-		enc = fmt.Sprintf("vaav1enc rate-control=cbr bitrate=%d key-int-max=%d ! av1parse ! video/x-av1,stream-format=obu-stream,alignment=tu", *bitrate, gop)
+		enc = fmt.Sprintf("vaav1enc rate-control=cbr bitrate=%d cpb-size=%d key-int-max=%d target-usage=7 hierarchical-level=1 ref-frames=1 ! av1parse ! video/x-av1,stream-format=obu-stream,alignment=tu", *bitrate, cpb, gop)
 	default:
-		enc = fmt.Sprintf("vah264enc rate-control=cbr bitrate=%d key-int-max=%d b-frames=0 aud=true ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au", *bitrate, gop)
+		enc = fmt.Sprintf("vah264enc rate-control=cbr bitrate=%d cpb-size=%d key-int-max=%d target-usage=7 b-frames=0 ref-frames=1 aud=true ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au", *bitrate, cpb, gop)
 	}
-	return append([]string{"-q"}, strings.Fields(src+" ! "+enc+" ! fdsink fd=1")...)
+	return append([]string{"-q"}, strings.Fields(src+" ! "+enc+" ! gdppay ! fdsink fd=1 sync=false")...)
 }
 
 func serve(ctx context.Context, c net.Conn, node int) {
@@ -259,11 +264,7 @@ func serve(ctx context.Context, c net.Conn, node int) {
 	}
 	log.Printf("player connected (%s)", codec)
 	go input(sctx, r, pad)
-	split := splitAV1
-	if codec == "h264" {
-		split = splitH264
-	}
-	err = split(bufio.NewReaderSize(out, 1<<20), func(frame []byte, key bool) error {
+	err = readGDP(bufio.NewReaderSize(out, 1<<20), func(frame []byte, key bool) error {
 		var flag byte
 		if key {
 			flag = 1
@@ -279,7 +280,7 @@ func serve(ctx context.Context, c net.Conn, node int) {
 func sound(ctx context.Context, send func(byte, []byte) error) {
 	cmd := exec.CommandContext(ctx, "gst-launch-1.0", "-q", "pulsesrc", "device=ratlines.monitor", "buffer-time=20000", "latency-time=10000",
 		"!", "audio/x-raw,rate=48000,channels=2", "!", "opusenc", "bitrate=128000", "frame-size=10",
-		"!", "oggmux", "max-delay=0", "max-page-delay=0", "!", "fdsink", "fd=1")
+		"!", "gdppay", "!", "fdsink", "fd=1", "sync=false")
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -290,147 +291,42 @@ func sound(ctx context.Context, send func(byte, []byte) error) {
 		return
 	}
 	defer cmd.Wait()
-	n := 0
-	err = oggPackets(bufio.NewReader(out), func(p []byte) error {
-		n++
-		if n <= 2 { // OpusHead and OpusTags: the player knows the format
-			return nil
-		}
-		return send(2, p)
-	})
+	err = readGDP(bufio.NewReader(out), func(p []byte, _ bool) error { return send(2, p) })
 	if ctx.Err() == nil {
 		log.Printf("sound stopped: %v", err)
 	}
 }
 
-// oggPackets reads Ogg pages and hands out the packets in them.
-func oggPackets(r *bufio.Reader, emit func([]byte) error) error {
-	var hdr [27]byte
-	var pkt []byte
-	for {
-		if _, err := io.ReadFull(r, hdr[:]); err != nil {
-			return err
-		}
-		if string(hdr[:4]) != "OggS" {
-			return errors.New("ogg: lost sync")
-		}
-		segs := make([]byte, hdr[26])
-		if _, err := io.ReadFull(r, segs); err != nil {
-			return err
-		}
-		for _, l := range segs {
-			b := make([]byte, l)
-			if _, err := io.ReadFull(r, b); err != nil {
-				return err
-			}
-			pkt = append(pkt, b...)
-			if l < 255 { // the packet ends here
-				if err := emit(pkt); err != nil {
-					return err
-				}
-				pkt = nil
-			}
-		}
-	}
-}
-
 // --- framing
 
-func leb128(r *bufio.Reader) (uint64, []byte, error) {
-	var v uint64
-	var raw []byte
-	for i := 0; i < 8; i++ {
-		b, err := r.ReadByte()
-		if err != nil {
-			return 0, nil, err
-		}
-		raw = append(raw, b)
-		v |= uint64(b&0x7f) << (7 * i)
-		if b&0x80 == 0 {
-			return v, raw, nil
-		}
-	}
-	return 0, nil, errors.New("leb128 too long")
-}
-
-// splitAV1 cuts an OBU stream into temporal units (each begins with a
-// temporal delimiter); a unit with a sequence header is a keyframe.
-func splitAV1(r *bufio.Reader, emit func([]byte, bool) error) error {
-	var tu []byte
-	key := false
+// readGDP reads GStreamer's data protocol (gdppay) and hands out each
+// buffer, keyframe or not; caps and events are skipped. The header is 62
+// bytes: payload type (big-endian u16 at 4), payload length (u32 at 6),
+// buffer flags (u16 at 42; 0x2000 = a delta unit, not a keyframe).
+func readGDP(r *bufio.Reader, emit func([]byte, bool) error) error {
+	var h [62]byte
 	for {
-		h, err := r.ReadByte()
-		if err != nil {
+		if _, err := io.ReadFull(r, h[:]); err != nil {
 			return err
 		}
-		obu := []byte{h}
-		typ := (h >> 3) & 0xf
-		if h&0x04 != 0 { // extension header
-			e, err := r.ReadByte()
-			if err != nil {
-				return err
-			}
-			obu = append(obu, e)
+		if h[0] != 1 {
+			return errors.New("gdp: not GDP 1.x")
 		}
-		if h&0x02 == 0 {
-			return errors.New("av1: OBU without a size field")
+		typ := binary.BigEndian.Uint16(h[4:])
+		n := binary.BigEndian.Uint32(h[6:])
+		if n > 64<<20 {
+			return errors.New("gdp: payload too large")
 		}
-		size, raw, err := leb128(r)
-		if err != nil {
+		payload := make([]byte, n)
+		if _, err := io.ReadFull(r, payload); err != nil {
 			return err
 		}
-		if size > 64<<20 {
-			return errors.New("av1: OBU too large")
-		}
-		obu = append(obu, raw...)
-		body := make([]byte, size)
-		if _, err := io.ReadFull(r, body); err != nil {
-			return err
-		}
-		obu = append(obu, body...)
-		if typ == 2 && len(tu) > 0 { // temporal delimiter: the previous unit is complete
-			if err := emit(tu, key); err != nil {
-				return err
-			}
-			tu, key = nil, false
-		}
-		if typ == 1 {
-			key = true
-		}
-		tu = append(tu, obu...)
-	}
-}
-
-// splitH264 cuts an Annex B stream into access units at access unit
-// delimiters; one with an IDR slice is a keyframe.
-func splitH264(r *bufio.Reader, emit func([]byte, bool) error) error {
-	var buf []byte
-	key := false
-	for {
-		b, err := r.ReadByte()
-		if err != nil {
-			return err
-		}
-		buf = append(buf, b)
-		n := len(buf)
-		// b is a NAL header if 00 00 01 came just before it.
-		if n < 4 || buf[n-4] != 0 || buf[n-3] != 0 || buf[n-2] != 1 {
+		if typ != 1 { // caps and events
 			continue
 		}
-		sc := n - 4
-		if sc > 0 && buf[sc-1] == 0 { // four-byte start code
-			sc--
-		}
-		switch b & 0x1f {
-		case 9: // an access unit delimiter: the previous unit is complete
-			if sc > 0 {
-				if err := emit(append([]byte(nil), buf[:sc]...), key); err != nil {
-					return err
-				}
-				buf, key = append([]byte(nil), buf[sc:]...), false
-			}
-		case 5:
-			key = true
+		key := binary.BigEndian.Uint16(h[42:])&0x2000 == 0
+		if err := emit(payload, key); err != nil {
+			return err
 		}
 	}
 }
