@@ -305,8 +305,8 @@ a VM with GPU passthrough. These are **exclusive resources**:
     stolen, do you recognise this place / network / IP?" to an audience
     they pick (co-owners, verifiers, certain people, the whole network);
     replies go privately to the owner, and the alert updates as new
-    reports come in. Only a provable owner (for shared hardware, the
-    co-owners together) can raise one; details are shared in steps; every
+    reports come in. Any owner of the device can raise one (for shared
+    hardware any single co-owner: the thief may be one of them); every
     alert is signed and visible to the network. Its existence (a sticker,
     a login banner) is the deterrent.
 10. Desktop app (Linux) with everything: sharing (offers, grants, compute),
