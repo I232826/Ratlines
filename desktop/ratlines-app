@@ -15,6 +15,7 @@ import os
 import socket
 import ssl
 import struct
+import glob
 import shlex
 import sys
 import threading
@@ -1266,6 +1267,10 @@ class PlayerWindow(Adw.Window):
         self.set_content(box)
         self.input_controllers()
         self.connect("close-request", lambda *_: self.stop())
+        self.pad = {"t": "pad", "buttons": 0, "lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0, "hx": 0, "hy": 0}
+        self.closed = False
+        for js in sorted(glob.glob("/dev/input/js*")):
+            threading.Thread(target=self.joystick, args=(js,), daemon=True).start()
         threading.Thread(target=self.stream, daemon=True).start()
 
     # --- picture
@@ -1372,6 +1377,7 @@ class PlayerWindow(Adw.Window):
         return False
 
     def stop(self):
+        self.closed = True
         for p in (getattr(self, "pipe", None), getattr(self, "audio", None)):
             if p:
                 p.set_state(Gst.State.NULL)
@@ -1420,6 +1426,37 @@ class PlayerWindow(Adw.Window):
         keys.connect("key-pressed", lambda _c, kv, _code, _st: self.key(kv, True))
         keys.connect("key-released", lambda _c, kv, _code, _st: self.key(kv, False))
         self.picture.add_controller(keys)
+
+    def joystick(self, path):
+        """A physical controller (Linux joystick API, Xbox layout as the
+        kernel's xpad driver reports it) drives the session's pad."""
+        try:
+            f = open(path, "rb")
+        except OSError:
+            return
+        axis = {0: "lx", 1: "ly", 3: "rx", 4: "ry"}
+        with f:
+            while not self.closed:
+                ev = f.read(8)  # struct js_event: time, value, type, number
+                if len(ev) < 8:
+                    return
+                _t, value, typ, num = struct.unpack("<IhBB", ev)
+                typ &= 0x7F  # without JS_EVENT_INIT
+                p = self.pad
+                if typ == 1 and num < 11:
+                    p["buttons"] = p["buttons"] | (1 << num) if value else p["buttons"] & ~(1 << num)
+                elif typ == 2:
+                    if num in axis:
+                        p[axis[num]] = value / 32767
+                    elif num in (2, 5):  # triggers: -32767 (released) … 32767
+                        p["lt" if num == 2 else "rt"] = (value + 32767) / 65534
+                    elif num == 6:
+                        p["hx"] = (value > 0) - (value < 0)
+                    elif num == 7:
+                        p["hy"] = (value > 0) - (value < 0)
+                else:
+                    continue
+                self.send(dict(p))
 
     def key(self, keyval, down):
         name = Gdk.keyval_name(keyval)  # X keysym names, as xdotool wants them
