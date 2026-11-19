@@ -185,8 +185,17 @@ class Cloud:
                 with open(os.open(self.cookie_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                     f.write(self.cookie)
 
-    def login(self, name, password):
-        return self.request("POST", "/api/login", json.dumps({"name": name, "password": password}), {"Content-Type": "application/json"})
+    def login(self):
+        """Signs in through this device: the cloud shows a code, the agent
+        approves it with the device's certificate (no passwords)."""
+        start = self.request("POST", "/api/login")
+        agent("POST", "/cloud-login", {"server": SETTINGS["cloud_url"], "code": start["code"]})
+        for _ in range(10):
+            r = self.request("GET", f"/api/login/{start['id']}")
+            if r:
+                return r
+            time.sleep(1)
+        raise ApiError("The cloud didn't confirm the sign-in.")
 
     def logout(self):
         try:
@@ -475,7 +484,8 @@ class OverviewPage(Page):
                 self.netshares = agent("GET", "/netshares")
             except ApiError:
                 self.netshares = None
-            for attr, path in (("upkeep", "/upkeep"), ("upkeep_mine", "/upkeep/mine"), ("resources", "/resources"), ("offer", "/offer")):
+            for attr, path in (("upkeep", "/upkeep"), ("upkeep_mine", "/upkeep/mine"), ("resources", "/resources"), ("offer", "/offer"),
+                               ("autopanic", "/autopanic")):
                 try:
                     setattr(self, attr, agent("GET", path))
                 except ApiError:
@@ -500,6 +510,7 @@ class OverviewPage(Page):
                                     + ("restores it." if st["cut_off"] == "quarantined" else "re-enrolls it."), "warn"))
         elif st.get("last_error"):
             self.body.append(notice("Last sync failed: " + st["last_error"], "warn"))
+        self.show_autopanic()
 
         me = card()
         head = Gtk.Box(spacing=12)
@@ -575,6 +586,9 @@ class OverviewPage(Page):
                     self.body.append(label(f"  {names.get(p['owner'], p['owner'])}{' (you, the host)' if p.get('host') else ''}: {p['amount']:.2f} {cur}", ("dim",)))
             for o in owes:
                 self.body.append(label(f"You owe {o['host_owner'] or o['host']} {o['amount']:.2f} {o['currency']} for {o['host']} ({o['month']}).", wrap=True))
+
+        bt = st.get("bluetooth")
+        if bt:
             near = bt.get("peers") or []
             fresh = [p for p in near if p.get("last_sync") and ago_seconds(p["last_sync"]) < 120]
             self.body.append(label(f"Bluetooth · {bt.get('addr', '?')}", ("section",)))
@@ -590,6 +604,48 @@ class OverviewPage(Page):
                     row.add_suffix(label("synced " + ago(p["last_sync"]) if p.get("last_sync") else "not needed yet", ("dim",)))
                     bl.append(row)
                 self.body.append(bl)
+
+
+def until_text(iso):
+    """How long until an RFC 3339 time, as people say it."""
+    try:
+        s = _parse_time(iso) - time.time()
+    except (ValueError, AttributeError):
+        return "?"
+    if s <= 0:
+        return "now"
+    if s < 3600:
+        return f"in {int(s // 60) + 1} min"
+    if s < 86400:
+        return f"in {int(s // 3600)} h {int(s % 3600 // 60)} min"
+    return f"in {int(s // 86400)} days"
+
+
+def _autopanic(self):
+    ap = getattr(self, "autopanic", None) or {}
+    pending = ap.get("pending") or []
+    wipe = ap.get("wipe_at") or ""
+    if not pending and (not wipe or wipe.startswith("0001")):
+        return
+    c = card()
+    c.add_css_class("bf-warn-card")
+    c.append(label("Autopanic is counting down", ("card-title",)))
+    trig = dict(AP_TRIGGERS)
+    for p in pending:
+        c.append(label(f"{trig.get(p['trigger'], p['trigger'])}: this device will {AP_ACTIONS.get(p['action'], p['action'])} "
+                       f"{until_text(p['deadline'])}.", wrap=True))
+    if wipe and not wipe.startswith("0001"):
+        c.append(label(f"Quarantined; its keys are wiped {until_text(wipe)}.", wrap=True))
+    b = pill_button("All is well — stop it", primary=True)
+    b.set_halign(Gtk.Align.START)
+    b.connect("clicked", lambda *_: run(lambda: agent("POST", "/autopanic/cancel"),
+                                        lambda _r: (self.win.toast("Autopanic stopped"), self.refresh()),
+                                        lambda m, _s: self.win.toast(m)))
+    c.append(b)
+    self.body.append(c)
+
+
+OverviewPage.show_autopanic = _autopanic
 
 
 class DevicesPage(Page):
@@ -854,29 +910,57 @@ class FilesPage(Page):
         c.append(label("Sign in to your cloud", ("card-title",)))
         if why:
             c.append(notice(why, "warn"))
+        c.append(label("This device signs you in with its certificate. There's no password.", ("dim",), wrap=True))
         url = Gtk.Entry(text=SETTINGS["cloud_url"], placeholder_text="http://10.44.0.1:8444")
-        name = Gtk.Entry(placeholder_text="Name")
-        pw = Gtk.PasswordEntry(placeholder_text="Password", show_peek_icon=True)
-        for w in (url, name, pw):
-            w.add_css_class("bf-entry")
+        url.add_css_class("bf-entry")
         err = label("", ("error-text",), wrap=True)
-        go = pill_button("Sign in", primary=True)
+        go = pill_button("Sign in with this device", primary=True)
         go.set_halign(Gtk.Align.START)
 
         def submit(*_):
             SETTINGS["cloud_url"] = url.get_text().strip().rstrip("/")
             err.set_label("")
-            run(lambda: CLOUD.login(name.get_text().strip(), pw.get_text()), lambda _r: self.refresh(),
-                lambda m, _s: err.set_label(m))
+            run(CLOUD.login, lambda _r: self.refresh(), lambda m, _s: err.set_label(m))
 
         go.connect("clicked", submit)
-        pw.connect("activate", submit)
-        for w, t in ((url, "Cloud address"), (name, "Name"), (pw, "Password")):
-            c.append(eyebrow(t))
-            c.append(w)
+        url.connect("activate", submit)
+        c.append(eyebrow("Cloud address"))
+        c.append(url)
         c.append(err)
         c.append(go)
         self.body.append(c)
+
+    def approve_browser(self):
+        """Signs a browser elsewhere in: the code its sign-in page shows."""
+        dlg = Adw.AlertDialog(heading="Sign in a browser", body="Enter the code the cloud's sign-in page shows.")
+        code = Gtk.Entry(placeholder_text="ABCD-EFGH")
+        code.add_css_class("bf-entry")
+        dlg.set_extra_child(code)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("look", "Continue")
+        dlg.set_response_appearance("look", Adw.ResponseAppearance.SUGGESTED)
+        server = SETTINGS["cloud_url"]
+
+        def confirm(info, c):
+            d2 = Adw.AlertDialog(heading="Sign this browser in?",
+                                 body=f"From {info.get('ip', '?')}\n{info.get('browser', '?')}")
+            d2.add_response("cancel", "No")
+            d2.add_response("ok", "Sign it in")
+            d2.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+            d2.connect("response", lambda _d, r: r == "ok" and run(
+                lambda: agent("POST", "/cloud-login", {"server": server, "code": c}),
+                lambda v: self.win.toast(f"Signed in as {v.get('name')}"), lambda m, _s: self.win.toast(m)))
+            d2.present(self.win)
+
+        def look(_d, r):
+            c = code.get_text().strip()
+            if r != "look" or not c:
+                return
+            q = urllib.parse.urlencode({"server": server, "code": c})
+            run(lambda: agent("GET", "/cloud-login?" + q), lambda info: confirm(info, c), lambda m, _s: self.win.toast(m))
+
+        dlg.connect("response", look)
+        dlg.present(self.win)
 
     def show_files(self, result):
         files, nodes = result
@@ -886,7 +970,10 @@ class FilesPage(Page):
         up.connect("clicked", lambda *_: self.pick_upload())
         out = pill_button("Sign out")
         out.connect("clicked", lambda *_: run(CLOUD.logout, lambda _r: self.show_login(), lambda m, _s: self.show_login()))
+        other = pill_button("Sign in a browser…")
+        other.connect("clicked", lambda *_: self.approve_browser())
         actions.append(up)
+        actions.append(other)
         actions.append(out)
         self.progress = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER, visible=False)
         actions.append(self.progress)
@@ -1004,8 +1091,32 @@ class SharingPage(Page):
         self.box.append(self.body)
 
     def refresh(self):
-        run(lambda: agent("GET", "/offers"), self.show,
-            lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+        def both():
+            try:
+                self.ai = agent("GET", "/ai")
+            except ApiError:
+                self.ai = None
+            return agent("GET", "/offers")
+        run(both, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+
+    def show_ai(self):
+        ai = getattr(self, "ai", None)
+        if not ai:
+            return
+        self.body.append(label("Shared AI", ("section",)))
+        waiting = ai.get("waiting") or {}
+        today = ai.get("today") or {}
+        self.body.append(label(f"{ai.get('running', 0)} request(s) running, {sum(waiting.values())} waiting. "
+                               "Everyone gets a fair turn: one queue per person, served in rotation.", wrap=True))
+        if today:
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
+            for who, n in sorted(today.items(), key=lambda x: -x[1]):
+                row = Adw.ActionRow(title=GLib.markup_escape_text(who), subtitle=f"{n} today")
+                if waiting.get(who):
+                    row.add_suffix(label(f"{waiting[who]} waiting", ("chip",)))
+                lst.append(row)
+            self.body.append(lst)
 
     def act(self, method, path, body=None, ok=None):
         run(lambda: agent(method, path, body), lambda _r: (self.win.toast(ok) if ok else None, self.refresh()),
@@ -1016,6 +1127,7 @@ class SharingPage(Page):
         if not v or "netshares" not in v:
             self.body.append(notice("This device doesn't forward anything (it runs with -share=false, or isn't Linux), "
                                     "so it can't offer shares or compute.", "info"))
+            self.show_ai()
             return
         names = v.get("names") or {}
         grants = v.get("grants") or []
@@ -1109,6 +1221,7 @@ class SharingPage(Page):
         # Grant
         self.body.append(label("Grant", ("section",)))
         self.body.append(self.grant_form([s["name"] for s in shares] + (["@compute"] if c else []), names))
+        self.show_ai()
 
     def add_share_form(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -1523,6 +1636,215 @@ class PlayerWindow(Adw.Window):
 
 
 
+class IdentityPage(Page):
+    """Your identity: certificates only. Adding devices by QR code, the
+    guardians who can bring it back, and the shares you keep for others."""
+    title, icon = "Identity", "avatar-default-symbolic"
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.widget, self.box = page_scaffold("Identity", "Your identity is a key on your main device. Your other devices "
+                                                          "get their certificates from it; there are no passwords.")
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.box.append(self.body)
+        self.pair_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.pair_tick = None
+        self.last_paired = ""
+
+    def refresh(self):
+        run(lambda: (agent("GET", "/guardians") or {}, agent("GET", "/pair") or {}), self.show,
+            lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+
+    def act(self, method, path, body=None, ok=None, then=None):
+        run(lambda: agent(method, path, body),
+            lambda r: (self.win.toast(ok(r) if callable(ok) else ok) if ok else None, (then or self.refresh)()),
+            lambda m, _s: self.win.toast(m))
+
+    def show(self, result):
+        g, pv = result
+        clear(self.body)
+        owner = g.get("owner")
+        if owner:
+            self.body.append(label("This device holds your identity: add your devices and choose your guardians here.", wrap=True))
+            self.body.append(label("Add a device", ("section",)))
+            self.body.append(self.pair_box)
+            self.show_pair(pv)
+            self.show_guardians(g)
+        elif "held" in g:
+            self.body.append(label("Your identity is on your main device: add devices and choose guardians there.", ("dim",), wrap=True))
+        else:
+            self.body.append(notice("This device has no certificate from a coordinator, so it can't take part in pairing or guardians.", "info"))
+        self.show_held(g.get("held") or [])
+
+    # ── adding a device
+
+    def show_pair(self, pv):
+        clear(self.pair_box)
+        if pv.get("paired") and pv["paired"] != self.last_paired:
+            self.last_paired = pv["paired"]
+            self.win.toast(f"Added {pv['paired']}")
+        c = card()
+        if not pv.get("active"):
+            self.stop_tick()
+            c.append(label("Show a code here and scan it with the new device (the Ratlines app), or give it the code:", wrap=True))
+            c.append(label("ratlines-agent -join CODE -name NAME", ("code",), selectable=True))
+            b = pill_button("Add a device", primary=True)
+            b.set_halign(Gtk.Align.START)
+            b.connect("clicked", lambda *_: run(lambda: agent("POST", "/pair"), self.show_pair, lambda m, _s: self.win.toast(m)))
+            c.append(b)
+            self.pair_box.append(c)
+            return
+        j = pv.get("joined")
+        if j:
+            self.stop_tick()
+            c.append(label(f"“{j['name']}” wants to join", ("card-title",)))
+            roles = j.get("roles") or []
+            c.append(label("as " + ", ".join(roles) if roles else "with this device's roles", ("dim",)))
+            row = Gtk.Box(spacing=8)
+            ok = pill_button("Add it", primary=True)
+            ok.connect("clicked", lambda *_: self.act("POST", "/pair/approve", {"roles": roles},
+                                                      ok=lambda r: f"Added {r.get('name')} ({r.get('mesh_ip')})"))
+            no = pill_button("Not this one")
+            no.connect("clicked", lambda *_: self.act("DELETE", "/pair"))
+            row.append(ok)
+            row.append(no)
+            c.append(row)
+            self.pair_box.append(c)
+            return
+        inner = Gtk.Box(spacing=18)
+        if pv.get("qr_png"):
+            import base64
+            tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(base64.b64decode(pv["qr_png"])))
+            pic = Gtk.Picture.new_for_paintable(tex)
+            pic.set_size_request(220, 220)
+            pic.set_can_shrink(True)
+            pic.add_css_class("qr")
+            inner.append(pic)
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.CENTER, hexpand=True)
+        side.append(label("Scan this with the new device.", ("card-title",), wrap=True))
+        side.append(label("Or, on the new device:", ("dim",)))
+        side.append(label(f"ratlines-agent -join {pv['code']} -name NAME", ("code",), wrap=True, selectable=True))
+        side.append(label("Waiting for a device… The code works for 10 minutes.", ("dim",), wrap=True))
+        cancel = pill_button("Cancel")
+        cancel.set_halign(Gtk.Align.START)
+        cancel.connect("clicked", lambda *_: self.act("DELETE", "/pair"))
+        side.append(cancel)
+        inner.append(side)
+        c.append(inner)
+        self.pair_box.append(c)
+        if not self.pair_tick:
+            self.pair_tick = GLib.timeout_add_seconds(2, self.tick)
+
+    def tick(self):
+        if self.win.current() is not self:
+            self.pair_tick = None
+            return False
+        run(lambda: agent("GET", "/pair") or {}, self.show_pair)
+        return True
+
+    def stop_tick(self):
+        if self.pair_tick:
+            GLib.source_remove(self.pair_tick)
+            self.pair_tick = None
+
+    # ── guardians
+
+    def show_guardians(self, g):
+        self.body.append(label("Guardians", ("section",)))
+        self.body.append(label("If all your devices are lost, people you choose bring your identity back. "
+                               "Each keeps a share on their device; fewer than you set reveal nothing.", ("dim",), wrap=True))
+        mine = g.get("mine")
+        chosen = {e["device"] for e in (mine or {}).get("devices") or []}
+        if mine:
+            self.body.append(label(f"Any {mine['k']} of your {mine['n']} guardians can bring it back (since {mine['created'][:10]}).", wrap=True))
+        cands = g.get("candidates") or []
+        if not cands:
+            self.body.append(label("No other people's devices are in this device's view of the network yet.", ("dim",), wrap=True))
+            return
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        checks = []
+        for cnd in cands:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(cnd["device"]), subtitle=GLib.markup_escape_text(cnd["owner"]))
+            chk = Gtk.CheckButton(active=cnd["device"] in chosen, valign=Gtk.Align.CENTER)
+            row.add_prefix(chk)
+            row.set_activatable_widget(chk)
+            checks.append((cnd, chk))
+            lst.append(row)
+        self.body.append(lst)
+        k = Adw.SpinRow.new_with_range(2, max(2, len(cands)), 1)
+        k.set_title("Guardians needed to bring it back")
+        k.set_value((mine or {}).get("k") or 2)
+        kl = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        kl.add_css_class("boxed-list")
+        kl.append(k)
+        self.body.append(kl)
+        save = pill_button("Save guardians", primary=True)
+        save.set_halign(Gtk.Align.START)
+
+        def do_save(*_):
+            picked = [c["device"] for c, chk in checks if chk.get_active()]
+            owners = [c["owner"] for c, chk in checks if chk.get_active()]
+            if len(set(owners)) != len(owners):
+                self.win.toast("One device per person")
+                return
+            need = int(k.get_value())
+            if len(picked) < need:
+                self.win.toast(f"Pick at least {need}")
+                return
+            self.act("POST", "/guardians", {"devices": picked, "k": need}, ok=f"Your identity is split among {len(picked)} guardians")
+
+        save.connect("clicked", do_save)
+        self.body.append(save)
+
+    # ── shares kept for others
+
+    def show_held(self, held):
+        self.body.append(label("You guard", ("section",)))
+        if not held:
+            self.body.append(label("Nobody has chosen this device as a guardian.", ("dim",), wrap=True))
+            return
+        self.body.append(label("When someone you guard has lost all their devices, their new device shows a code. "
+                               "Hand your share over once they've told you that code.", ("dim",), wrap=True))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for h in held:
+            who = (h.get("owner_cert") or {}).get("owner_name") or h["owner"]
+            row = Adw.ActionRow(title=GLib.markup_escape_text(who),
+                                subtitle=GLib.markup_escape_text(f"from {h.get('from')} · {h.get('k')} of {h.get('n')} needed · since {(h.get('received') or '')[:10]}"))
+            give = pill_button("Hand over…")
+            give.set_valign(Gtk.Align.CENTER)
+            give.connect("clicked", lambda _b, h=h, who=who: self.release(h, who))
+            drop = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Stop guarding")
+            drop.add_css_class("flat")
+            drop.connect("clicked", lambda _b, h=h, who=who: self.drop(h, who))
+            row.add_suffix(give)
+            row.add_suffix(drop)
+            lst.append(row)
+        self.body.append(lst)
+
+    def release(self, h, who):
+        dlg = Adw.AlertDialog(heading=f"Hand over {who}'s share", body="Enter the code their new device shows.")
+        code = Gtk.Entry(placeholder_text="ABC-DEF")
+        code.add_css_class("bf-entry")
+        dlg.set_extra_child(code)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("give", "Hand over")
+        dlg.set_response_appearance("give", Adw.ResponseAppearance.SUGGESTED)
+        dlg.connect("response", lambda _d, r: r == "give" and code.get_text().strip() and self.act(
+            "POST", "/guardians/release", {"code": code.get_text().strip(), "owner": h["owner"]}, ok=f"Handed over {who}'s share"))
+        dlg.present(self.win)
+
+    def drop(self, h, who):
+        dlg = Adw.AlertDialog(heading=f"Stop guarding {who}?", body="Your share is deleted from this device. They can choose another guardian.")
+        dlg.add_response("cancel", "Keep it")
+        dlg.add_response("drop", "Delete the share")
+        dlg.set_response_appearance("drop", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, r: r == "drop" and self.act(
+            "DELETE", "/guardians/held/" + urllib.parse.quote(h["owner"], safe=""), ok="Share deleted"))
+        dlg.present(self.win)
+
+
 class AdminPage(Page):
     title, icon = "Admin", "emblem-system-symbolic"
 
@@ -1660,7 +1982,7 @@ class Window(Adw.ApplicationWindow):
         self.status = None
         self.toasts = Adw.ToastOverlay()
 
-        self.pages = [OverviewPage(self), DevicesPage(self), SharingPage(self), JobsPage(self), ChatPage(self), FilesPage(self), AdminPage(self), SettingsPage(self)]
+        self.pages = [OverviewPage(self), DevicesPage(self), IdentityPage(self), SharingPage(self), JobsPage(self), ChatPage(self), FilesPage(self), AdminPage(self), SettingsPage(self)]
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         for p in self.pages:
             self.stack.add_named(p.widget, p.title)
@@ -1835,6 +2157,8 @@ window, dialog, popover { font-family: "Inter", sans-serif; }
 .conn-pill { border: 1.5px solid var(--border-color); border-radius: 999px; padding: 8px 14px; }
 .notice { padding: 12px 16px; border-radius: 16px; border: 1.5px solid var(--border-color); }
 .notice.warn { border-color: var(--bf-red); color: var(--bf-red); }
+.bf-card.bf-warn-card { border-color: var(--bf-red); }
+.qr { background: white; border-radius: 12px; padding: 10px; }
 .error-text { color: var(--bf-red); }
 button.pill { border-radius: 999px; padding: 8px 20px; font-weight: 600; min-height: 28px; background: transparent; box-shadow: inset 0 0 0 1.5px var(--window-fg-color); }
 button.pill.bf-primary { background: var(--window-fg-color); color: var(--window-bg-color); box-shadow: none; }

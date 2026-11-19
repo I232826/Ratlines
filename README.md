@@ -838,6 +838,18 @@ ratlines-agent -join CODE -name phone                 # new device: asks to join
 Signing in again with the same login is refused right after sign-in: add
 the device from the main device instead.
 
+Networks without login enrollment make a main device by hand: the device
+makes its owner key, and the network's anchor certifies it.
+
+```
+ratlines-agent -state-dir LAPTOP_DIR -gen-owner-key                    # prints the owner key
+ratlines-agent -state-dir ANCHOR_DIR -sign-owner-cert -for-key KEY \
+  -for-owner login:rafe -for-owner-name rafe -for-roles desktop,mobile > LAPTOP_DIR/owner.cert
+```
+
+The desktop app's Identity page does all of this too: it shows the QR code,
+asks before adding a device, chooses guardians, and hands over a share.
+
 ### Guardians
 
 If every device of yours is lost, people you chose bring your identity

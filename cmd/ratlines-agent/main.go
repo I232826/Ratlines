@@ -124,6 +124,8 @@ func main() {
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
 		signCert      = flag.Bool("sign-cert", false, "sign a device certificate (owner operation)")
+		genOwnerKey   = flag.Bool("gen-owner-key", false, "make this device the main device: print its owner public key (creating one if needed) and exit; the network's anchor then certifies it with -sign-owner-cert")
+		signOwnerCert = flag.Bool("sign-owner-cert", false, "certify an owner key with this (anchor) device's signing key: -for-key OWNERKEY -for-owner ID -for-owner-name NAME -for-roles ROLES; prints owner.cert")
 		forName       = flag.String("for-name", "", "device name to certify (with -sign-cert)")
 		forKey        = flag.String("for-key", "", "WireGuard public key to certify (with -sign-cert)")
 		forSigningKey = flag.String("for-signing-key", "", "device's signing public key to certify (with -sign-cert)")
@@ -308,6 +310,37 @@ func main() {
 		}
 		id := cert.UserOwnerID(ui)
 		fmt.Printf("user number: #%s\nowner ID:    %s\n", cert.OwnerNumber(id), id)
+		return
+	}
+
+	if *genOwnerKey {
+		k, err := cert.NewOwnerKey(dir)
+		if err != nil {
+			fatal(logger, err)
+		}
+		fmt.Println(k.PublicKeyHex())
+		return
+	}
+	if *signOwnerCert {
+		anchor, err := cert.LoadSigningIdentity(dir)
+		if err != nil {
+			fatal(logger, fmt.Errorf("load signing key: %w", err))
+		}
+		if err := cert.ValidOwnerName(*forOwnerName); err != nil {
+			fatal(logger, err)
+		}
+		var rs []string
+		for _, r := range strings.Split(*forRoles, ",") {
+			if r = strings.TrimSpace(r); r != "" {
+				rs = append(rs, r)
+			}
+		}
+		oc, err := cert.SignOwnerCert(cert.Owner{ID: *forOwner, Name: *forOwnerName}, *forKey, rs, time.Time{}, anchor)
+		if err != nil {
+			fatal(logger, err)
+		}
+		raw, _ := json.MarshalIndent(oc, "", "  ")
+		fmt.Println(string(raw))
 		return
 	}
 

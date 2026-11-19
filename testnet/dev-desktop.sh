@@ -58,6 +58,11 @@ for n in $NODES; do
   owned=(); case "$n" in laptop|phone) owned=(-for-owner login:rafe -for-owner-name rafe);; esac
   agent owner -sign-cert -for-name "$n" -for-key "${KEY[$n]}" -for-signing-key "${SIG[$n]}" -for-roles "${ROLE[$n]}" "${owned[@]}" > "$DEV/$n/device.cert" || exit 1
 done
+# The laptop is rafe's main device: it holds the owner identity (add
+# devices by QR code, choose guardians).
+RAFEKEY=$(agent laptop -gen-owner-key) || exit 1
+agent owner -sign-owner-cert -for-key "$RAFEKEY" -for-owner login:rafe -for-owner-name rafe \
+  -for-roles owner,server,desktop,mobile > "$DEV/laptop/owner.cert" || exit 1
 
 cat > "$DEV/network.json" <<JSON
 {"policy": {"roles": [
