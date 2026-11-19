@@ -38,6 +38,10 @@ fun SetupScreen(vm: RatVM) {
     val id by vm.identity.collectAsState()
     val enrolling by vm.enrolling.collectAsState()
     val busy by vm.busy.collectAsState()
+    val scanned by vm.pairCode.collectAsState()
+    val joining by vm.joining.collectAsState()
+    var code by rememberSaveable { mutableStateOf("") }
+    androidx.compose.runtime.LaunchedEffect(scanned) { if (scanned.isNotEmpty()) code = scanned }
     val ctx = LocalContext.current
     val clip = LocalClipboardManager.current
     var server by rememberSaveable { mutableStateOf("") }
@@ -58,13 +62,26 @@ fun SetupScreen(vm: RatVM) {
             }
         }
         Text("Join a network", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
-        Dim("This phone has its own keys already. It needs a certificate from the network's owner: sign in, or get one signed by hand.")
+        Dim("This phone has its own keys already. It needs a certificate: from your main device, by signing in, or signed by hand.")
+
+        BfCard {
+            Text("From your main device", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
+            if (!joining) {
+                Dim("On your main device, open Identity → Add a device. Scan its QR code with this phone's camera (it opens here), or paste the code.")
+                Field(code, { code = it }, "Code (ratlines-pair:…)", mono = true)
+                Field(name, { name = it }, "This phone's name")
+                Primary("Join", { vm.join(code, name) }, enabled = !busy && code.startsWith("ratlines-pair:") && name.isNotBlank())
+            } else {
+                Dim("Confirm on your main device…")
+                Secondary("Cancel", { vm.joinCancel() })
+            }
+        }
 
         BfCard {
             Text("Sign in", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
             val e = enrolling
             if (e == null) {
-                Dim("With GitHub, Google or Microsoft, at your network's enrollment server.")
+                Dim("With GitHub, Google or Microsoft, at your network's enrollment server. The device you sign in on holds your identity; your other devices join from it.")
                 Field(server, { server = it }, "Server, e.g. https://coord.example.org")
                 Field(name, { name = it }, "This phone's name")
                 Field(ownerName, { ownerName = it }, "Your username (a pseudonym others see as the owner)")

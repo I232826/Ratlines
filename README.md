@@ -765,9 +765,12 @@ cd android && ./gradlew assembleDebug
 - **Keys:** sealed on disk under a key held by the Android Keystore
   (StrongBox where available). Settings shows which; Panic and "Start
   over" destroy it.
-- **Joining:** sign in at the network's enrollment server
-  (GitHub/Google/Microsoft), or show an owner the phone's two keys and
-  paste the certificate they sign.
+- **Joining:** from your main device: scan the QR code its Identity page
+  (or `ratlines-agent -pair`) shows with the phone's camera, which opens
+  Ratlines with the code, or paste it; then confirm on the main device.
+  If the phone is your first device, sign in at the network's enrollment
+  server (GitHub/Google/Microsoft): it then holds your identity. Or show
+  an owner the phone's two keys and paste the certificate they sign.
 - **Routing:** only the mesh network goes through the VPN; the phone's
   other traffic doesn't.
 - **Directionality:** Android apps can't use iptables. Instead the

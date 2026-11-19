@@ -52,6 +52,11 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     val messages: StateFlow<List<Message>> = _messages.asStateFlow()
     private val _enrolling = MutableStateFlow<Enrolling?>(null)
     val enrolling: StateFlow<Enrolling?> = _enrolling.asStateFlow()
+    private val _pairCode = MutableStateFlow("")
+    /** A pairing code from a scanned QR code, for the setup screen. */
+    val pairCode: StateFlow<String> = _pairCode.asStateFlow()
+    private val _joining = MutableStateFlow(false)
+    val joining: StateFlow<Boolean> = _joining.asStateFlow()
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast.asStateFlow()
     private val _busy = MutableStateFlow(false)
@@ -153,6 +158,23 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     }
 
     fun enrollCancel() = act(busy = false) { io { Core.op("enroll.cancel") } }
+
+    fun setPairCode(code: String) { _pairCode.value = code }
+
+    /** Joins with the main device's code; waits until the owner approves there. */
+    fun join(code: String, name: String) = act(busy = false) {
+        _joining.value = true
+        try {
+            io { Core.op("join") { put("code", code.trim()); put("name", name.trim()) } }
+            _pairCode.value = ""
+            reload()
+            notify("Joined. Welcome to the network.")
+        } finally {
+            _joining.value = false
+        }
+    }
+
+    fun joinCancel() = act(busy = false) { io { Core.op("join.cancel") } }
 
     fun importCert(text: String, coordinator: String) = act {
         val cert = try { JSONObject(text.trim()) } catch (e: Exception) { throw Core.Error("That isn't a certificate (paste the JSON an owner signed)") }

@@ -144,7 +144,8 @@ func (r *rig) start(name string, roles ...string) (StartResponse, string, string
 	r.t.Helper()
 	wg, _ := wgtypes.GeneratePrivateKey()
 	sig, _ := cert.NewSigningIdentity()
-	body, _ := json.Marshal(StartRequest{Name: name, WireGuardKey: wg.PublicKey().String(), SigningKey: sig.PublicKeyHex(), Roles: roles})
+	owner, _ := cert.NewSigningIdentity()
+	body, _ := json.Marshal(StartRequest{Name: name, WireGuardKey: wg.PublicKey().String(), SigningKey: sig.PublicKeyHex(), OwnerKey: owner.PublicKeyHex(), Roles: roles})
 	resp, err := http.Post(r.ts.URL+"/v1/enroll/start", "application/json", bytes.NewReader(body))
 	if err != nil {
 		r.t.Fatal(err)
@@ -346,6 +347,12 @@ func TestOwnerEnrollmentOnce(t *testing.T) {
 	ownerKey, _ := cert.NewSigningIdentity()
 	wg, _ := wgtypes.GeneratePrivateKey()
 	sig, _ := cert.NewSigningIdentity()
+	// Without an owner key there's no enrolling: the device that signs in
+	// holds the identity.
+	noOwner, _ := json.Marshal(StartRequest{Name: "old-app", WireGuardKey: wg.PublicKey().String(), SigningKey: sig.PublicKeyHex()})
+	if resp, err := http.Post(r.ts.URL+"/v1/enroll/start", "application/json", bytes.NewReader(noOwner)); err != nil || resp.StatusCode != 400 {
+		t.Fatalf("enrolling without an owner key: %v %v", err, resp.Status)
+	}
 	body, _ := json.Marshal(StartRequest{Name: "main-pc", WireGuardKey: wg.PublicKey().String(), SigningKey: sig.PublicKeyHex(), OwnerKey: ownerKey.PublicKeyHex(), Roles: []string{"desktop"}})
 	resp, err := http.Post(r.ts.URL+"/v1/enroll/start", "application/json", bytes.NewReader(body))
 	if err != nil {

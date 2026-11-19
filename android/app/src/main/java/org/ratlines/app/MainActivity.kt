@@ -59,6 +59,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         maybeEnableBt(intent)
+        maybePairCode(intent)
+    }
+
+    /** A pairing code (ratlines-pair:…) from a scanned QR code. */
+    private fun maybePairCode(intent: android.content.Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "ratlines-pair") {
+            vm.setPairCode(data.toString())
+            intent.data = null
+        }
     }
 
     /** Android's "allow this app to set up a VPN" dialog. */
@@ -79,6 +89,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         maybeEnableBt(intent)
+        maybePairCode(intent)
         perms.launch(buildList {
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
             if (Build.VERSION.SDK_INT >= 37) add(Manifest.permission.ACCESS_LOCAL_NETWORK)

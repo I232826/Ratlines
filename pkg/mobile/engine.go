@@ -42,6 +42,7 @@ import (
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/enroll"
+	"ratlines/pkg/pair"
 	"ratlines/pkg/identity"
 	"ratlines/pkg/mesh"
 	"ratlines/pkg/node"
@@ -144,6 +145,7 @@ type Request struct {
 	Wait   int             `json:"wait_ms,omitempty"`
 	Reason string          `json:"reason,omitempty"`
 	Owner  string          `json:"owner_name,omitempty"`
+	Code   string          `json:"code,omitempty"` // join: the code from the main device
 }
 
 // Response is the answer: Error set, or Result.
@@ -241,7 +243,9 @@ func (e *Engine) do(r Request) (any, error) {
 		return e.enrollBegin(r.Server, r.Name, r.Roles, r.Owner)
 	case "enroll.wait":
 		return e.enrollWait(r.Server, r.Name)
-	case "enroll.cancel":
+	case "join":
+		return e.join(r.Code, r.Name)
+	case "enroll.cancel", "join.cancel":
 		e.mu.Lock()
 		if e.enroll != nil {
 			e.enroll()
@@ -359,7 +363,14 @@ func (e *Engine) enrollBegin(server, name string, roles []string, ownerName stri
 	if err != nil {
 		return enroll.StartResponse{}, err
 	}
-	st, err := enroll.Begin(context.Background(), server, enroll.StartRequest{Name: strings.TrimSpace(name), WireGuardKey: k.WireGuardKey, SigningKey: k.SigningKey, Roles: roles, OwnerName: strings.TrimSpace(ownerName)})
+	// The device that signs in holds the owner identity (certificates
+	// only): its owner key is made here and never leaves it.
+	ok, err := cert.NewOwnerKey(e.dir)
+	if err != nil {
+		return enroll.StartResponse{}, err
+	}
+	st, err := enroll.Begin(context.Background(), server, enroll.StartRequest{Name: strings.TrimSpace(name), WireGuardKey: k.WireGuardKey, SigningKey: k.SigningKey,
+		OwnerKey: ok.PublicKeyHex(), Roles: roles, OwnerName: strings.TrimSpace(ownerName)})
 	if err != nil {
 		return st, err
 	}
@@ -399,6 +410,11 @@ func (e *Engine) enrollWait(server, name string) (*cert.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
+	if res.OwnerCert != nil {
+		if err := cert.SaveOwnerCert(e.dir, *res.OwnerCert); err != nil {
+			return nil, err
+		}
+	}
 	cfg, _ := e.config()
 	if cfg.Coordinator == "" && cfg.P2P == nil {
 		// The enrollment server is the coordinator (ratlines-coord
@@ -406,6 +422,46 @@ func (e *Engine) enrollWait(server, name string) (*cert.Certificate, error) {
 		cfg.Coordinator = strings.TrimRight(server, "/")
 	}
 	cfg.Name = c.Name
+	return c, e.saveConfig(cfg)
+}
+
+// join adds this phone to its owner's identity with the code the main
+// device shows (pkg/pair): the phone sends its public keys and waits until
+// the owner approves there. Blocking; cancelled by join.cancel.
+func (e *Engine) join(codeText, name string) (*cert.Certificate, error) {
+	code, err := pair.Parse(codeText)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("joining needs a name for this phone")
+	}
+	k, err := e.keys()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	e.mu.Lock()
+	if e.enroll != nil {
+		e.enroll()
+	}
+	e.enroll = cancel
+	e.mu.Unlock()
+	defer cancel()
+	res, err := pair.Join(ctx, code, strings.TrimSpace(name), k.WireGuardKey, k.SigningKey, nil)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, errors.New("cancelled")
+		}
+		return nil, err
+	}
+	raw, _ := json.Marshal(res.Cert)
+	c, err := e.importCert(raw)
+	if err != nil {
+		return nil, err
+	}
+	cfg, _ := e.config()
+	cfg.Coordinator, cfg.P2P, cfg.Name = code.Coordinator, nil, c.Name
 	return c, e.saveConfig(cfg)
 }
 

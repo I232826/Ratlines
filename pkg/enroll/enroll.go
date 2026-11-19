@@ -262,11 +262,11 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad signing_key", http.StatusBadRequest)
 		return
 	}
-	if req.OwnerKey != "" {
-		if _, err := cert.ParsePublicKey(req.OwnerKey); err != nil {
-			http.Error(w, "bad owner_key", http.StatusBadRequest)
-			return
-		}
+	// Certificates only: the device that signs in becomes the main device
+	// and holds the owner identity, so it brings its owner key.
+	if _, err := cert.ParsePublicKey(req.OwnerKey); err != nil {
+		http.Error(w, "this device sends no owner key: update Ratlines (the device that signs in holds your identity)", http.StatusBadRequest)
+		return
 	}
 	p := &pending{
 		id: randHex(12), pollToken: randHex(24), code: userCode(),
@@ -451,13 +451,11 @@ func (s *Server) issue(p *pending) (*Result, error) {
 		return nil, err
 	}
 	res.Cert = c
-	if p.ownerKey != "" {
-		oc, err := cert.SignOwnerCert(owner, p.ownerKey, s.rolesFor(*p.identity, nil), time.Time{}, s.signer)
-		if err != nil {
-			return nil, err
-		}
-		res.OwnerCert = &oc
+	oc, err := cert.SignOwnerCert(owner, p.ownerKey, s.rolesFor(*p.identity, nil), time.Time{}, s.signer)
+	if err != nil {
+		return nil, err
 	}
+	res.OwnerCert = &oc
 	if err := s.markEnrolled(owner.ID); err != nil {
 		return nil, err
 	}
