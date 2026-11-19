@@ -285,6 +285,13 @@ a VM with GPU passthrough. These are **exclusive resources**:
 8. Fair-exchange accounting, and paying with prepaid credits: top up,
    usage draws down, empty means access stops (no debts).
 9. Host hardening (TPM), continuously alongside.
+8. Network profiles: verification, onion routing, address attestation,
+   credits and price ceilings, and community alerts are network settings
+   (set by the admin, or signed by the owner keys in decentralized mode),
+   each on its own or through presets: "friends" (a private network of a
+   few people: all of these off; lost-mode alerts go only to the owner's
+   own devices) and "community" (strangers: all on). Certificates-only
+   identity (8a) is not a setting: it's always on.
 8a. Identity: certificates only. Login enrollment happens exactly once
     (on the main PC) and yields the owner identity; it's never used again,
     and Ratlines has no passwords at all. Further devices join by QR code
