@@ -524,6 +524,33 @@ ratlines-agent -remove-offer jellyfin
 
 `testnet/run-offers.sh` covers this end to end, including a forged grant.
 
+## Cloud gaming: play sessions
+
+A gaming PC can be shared as a cloud-gaming machine: whoever books it gets
+their own session (their own Steam, saves and settings) streamed to their
+desktop or phone, with sound and a controller. No VMs: a rootless
+container on the host's own GPU (COMPUTE.md has the details).
+
+- **The host:**
+  - runs the agent with `-sandbox-user`;
+  - builds the play image (`play/Containerfile`, with `cmd/ratlines-play`
+    copied in) and loads it into the sandbox account's Podman.
+- **The admin:**
+  - adds a resource with a `play` setting: web admin → Resources → New
+    play machine;
+  - picks the picture there: 1080p120 (snappiest), 1440p60, 4K30;
+  - **High GPU clocks while playing** makes the larger pictures possible;
+    it costs the owner power.
+- **Players:**
+  - book the machine and press **Play**: in the desktop app (Overview →
+    Shared machines, or `ratlines-app --play HOST RESOURCE`) or on Android
+    (Shared machines);
+  - the session's internet goes through the player's own device, never
+    the host's line;
+  - mouse, keyboard and controllers go back to the session (Xbox and Sony
+    pads; on Android also an on-screen pad);
+  - the desktop player shows the round trip in its title.
+
 ## Running jobs on others' hardware
 
 A host offers compute and grants it. Granted guests then run jobs there in

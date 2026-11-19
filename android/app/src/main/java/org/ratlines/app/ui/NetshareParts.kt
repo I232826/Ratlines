@@ -137,6 +137,9 @@ fun ResourcesCard(vm: RatVM) {
                 else -> "free"
             }
             Fact(r.optString("name"), state)
+            r.optJSONObject("play")?.let { pl ->
+                Dim("Play machine: ${pl.optInt("width", 1920)}×${pl.optInt("height", 1080)} at ${pl.optInt("fps", 60)} fps")
+            }
             if (mine) {
                 r.optJSONArray("share_details").objects().forEach { sh ->
                     Fact("connect to", sh.optString("address"))

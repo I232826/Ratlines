@@ -1978,6 +1978,10 @@ def _overview_show_resources(self):
             btn.connect("clicked", book)
             row.append(btn)
         self.body.append(row)
+        if r.get("play"):
+            pl = r["play"]
+            self.body.append(label(f"  Play machine: {pl.get('width', 1920)}×{pl.get('height', 1080)} at {pl.get('fps', 60)} fps"
+                                   + (", with your controller, sound and Steam" if not pl.get("command") else ""), ("dim",)))
         for b in r.get("bookings") or []:
             who = "you" if b.get("mine") else b["who"]
             self.body.append(label(f"  {hhmm(b['from'])}–{hhmm(b['until'])}  {who} ({b['class']})", ("dim",)))

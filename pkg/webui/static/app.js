@@ -1174,27 +1174,59 @@ async function renderUpkeep(container) {
 
 // --- Resources: exclusive hardware (a shared gaming PC), who holds it, bookings.
 async function renderResources(container) {
-  const rs = (await this.api('/v1/admin/resources')) || [];
+  const [rs, devs] = await Promise.all([this.api('/v1/admin/resources'), this.api('/v1/admin/devices')]);
   const { el } = this;
   container.innerHTML = '';
   container.appendChild(el('h1', null, 'Resources'));
   container.appendChild(el('p', { className: 'ap-hint' },
-    'Hardware one person uses at a time. Define resources in the policy (Roles → JSON, or PUT /v1/admin/policy); people book them from their devices (ratlines-agent -book NAME:MINUTES).'));
-  if (!rs.length) {
-    container.appendChild(el('p', null, 'No resources defined.'));
-    return;
-  }
+    'Hardware one person uses at a time — a shared gaming PC, say. People book them from their devices; a play machine then runs the holder\'s own session (their Steam, their saves) and streams it to them.'));
+  // Change the policy's resources and save it.
+  const savePolicy = async (change) => {
+    const policy = await this.api('/v1/admin/policy');
+    policy.resources = policy.resources || [];
+    change(policy);
+    await this.api('/v1/admin/policy', { method: 'PUT', body: JSON.stringify(policy) });
+    this.render();
+  };
   const t = s => new Date(s).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
-  rs.forEach(r => {
+  (rs || []).forEach(r => {
     let state = 'free';
     if (r.present) state = 'someone is at the machine';
     else if (r.hold) state = 'held by ' + r.hold.who + ' (' + r.hold.class + ') until ' + t(r.hold.until);
     else if (!r.offered) state = 'not offered right now (volunteer mode)';
+    const play = r.play;
     const card = el('div', { className: 'role-card' },
       el('h3', null, r.name, el('span', { style: 'font-weight:400;color:var(--text-dim);margin-left:.5rem;font-size:.85rem' }, 'on ' + r.host + ' · ' + state)),
       el('div', { className: 'meta' },
         'Classes: ' + r.classes.map(c => c.name + ' (' + c.for.join(', ') + (c.weekly_hours ? ', ' + c.weekly_hours + ' h/week' : '') + ')').join(' > ') +
-        ' · shares: ' + (r.shares || []).join(', ') + (r.volunteer ? ' · volunteer mode' : '')));
+        ((r.shares || []).length ? ' · shares: ' + r.shares.join(', ') : '') + (r.volunteer ? ' · volunteer mode' : '')));
+    if (play) {
+      card.appendChild(el('div', { className: 'meta' }, 'Play machine: ' + (play.width || 1920) + '×' + (play.height || 1080) + ' at ' +
+        (play.fps || 60) + ' fps, ' + ((play.bitrate || 20000) / 1000) + ' Mbit/s' + (play.performance ? ', GPU held at high clocks during sessions' : '') +
+        ' · image ' + play.image + (play.command ? ' · runs ' + play.command.join(' ') : ' · runs Steam')));
+      // Picture settings. Measured on an RX 7600: about 250 Mpixel/s, so
+      // 1080p120, 1440p60 or 4K30.
+      const presets = [['1080p, 120 fps (snappiest)', 1920, 1080, 120, 30000], ['1440p, 60 fps (sharper)', 2560, 1440, 60, 40000],
+        ['4K, 30 fps', 3840, 2160, 30, 50000], ['720p, 60 fps (weak networks)', 1280, 720, 60, 8000]];
+      const sel = el('select', null, ...presets.map((p, i) => el('option', { value: String(i) }, p[0])));
+      const cur = presets.findIndex(p => p[1] === (play.width || 1920) && p[2] === (play.height || 1080) && p[3] === (play.fps || 60));
+      if (cur >= 0) sel.value = String(cur);
+      const perf = el('input', { type: 'checkbox' });
+      perf.checked = !!play.performance;
+      const save = el('button', { className: 'btn btn-sm' }, 'Save');
+      save.onclick = async () => {
+        save.disabled = true;
+        const [, w, h, f, b] = presets[+sel.value];
+        try {
+          await savePolicy(pol => {
+            const x = pol.resources.find(y => y.name === r.name);
+            Object.assign(x.play, { width: w, height: h, fps: f, bitrate: b, performance: perf.checked });
+          });
+        } catch (e) { save.textContent = e.message; }
+      };
+      card.appendChild(el('div', { className: 'ap-row', style: 'margin-top:.4rem' },
+        el('label', null, 'Picture'), sel, el('label', { style: 'margin-left:.8rem' }, perf, ' high GPU clocks while playing (costs power)'), save));
+    }
     const list = el('div', { style: 'margin-top:.4rem' });
     if (!r.bookings.length) list.appendChild(el('div', { className: 'meta' }, 'No bookings.'));
     r.bookings.forEach(b => {
@@ -1208,6 +1240,32 @@ async function renderResources(container) {
       list.appendChild(el('div', { className: 'meta' }, t(b.from) + ' – ' + t(b.until) + ' · ' + b.who + ' (' + b.class + ')', rel));
     });
     card.appendChild(list);
+    const rm = el('button', { className: 'btn btn-sm', style: 'margin-top:.4rem' }, 'Remove resource');
+    rm.onclick = () => savePolicy(pol => { pol.resources = pol.resources.filter(y => y.name !== r.name); }).catch(e => { rm.textContent = e.message; });
+    card.appendChild(rm);
     container.appendChild(card);
   });
+  if (!(rs || []).length) container.appendChild(el('p', null, 'No resources yet.'));
+
+  // A new play machine: everyone may book it, first come first served.
+  container.appendChild(el('h3', null, 'New play machine'));
+  container.appendChild(el('p', { className: 'ap-hint' },
+    'The machine runs the agent with -sandbox-user and has the play image loaded (play/Containerfile). Players book it and press Play in their app.'));
+  const name = el('input', { placeholder: 'name, e.g. living-room-pc' });
+  const dev = el('select', null, ...(devs || []).map(d => el('option', { value: d.name }, d.name)));
+  const image = el('input', { value: 'localhost/ratlines-play:0' });
+  const add = el('button', { className: 'btn' }, 'Add');
+  add.onclick = async () => {
+    if (!name.value.trim()) return;
+    add.disabled = true;
+    try {
+      await savePolicy(pol => pol.resources.push({ name: name.value.trim(), device: dev.value,
+        classes: [{ name: 'everyone', for: ['*'] }],
+        play: { image: image.value.trim(), width: 1920, height: 1080, fps: 120, bitrate: 30000, performance: false } }));
+    } catch (e) { add.disabled = false; add.textContent = e.message; }
+  };
+  container.appendChild(el('div', { className: 'ap-row' }, el('label', null, 'Name'), name));
+  container.appendChild(el('div', { className: 'ap-row' }, el('label', null, 'Machine'), dev));
+  container.appendChild(el('div', { className: 'ap-row' }, el('label', null, 'Image'), image));
+  container.appendChild(add);
 }
