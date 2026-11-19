@@ -285,6 +285,30 @@ a VM with GPU passthrough. These are **exclusive resources**:
 8. Fair-exchange accounting, and paying with prepaid credits: top up,
    usage draws down, empty means access stops (no debts).
 9. Host hardening (TPM), continuously alongside.
+9a. Verification and co-ownership: verifiers (people or groups the network
+    trusts) check identities in person and sign "this owner key is a real,
+    known person"; the network sees only who verified whom. Real names and
+    addresses stay sealed with the verifier and are opened only with
+    several keys together (the verifier and harmed co-owners). Co-owners
+    of shared hardware see each other openly in a generated co-ownership
+    agreement (in Germany a GbR), signed with their owner keys, so a
+    co-owner who runs off with the hardware is a known person bound by a
+    signed agreement. Required where the stakes are high (group
+    purchases, hosting others' hardware); everything else stays
+    pseudonymous. Comes before group purchases and prepaid credits.
+9b. Lost mode: the owner marks a device stolen (or an autopanic wipe
+    happens); it wipes every network key but keeps a beacon key and the
+    owner's public key, and reports whenever it's online, encrypted to the
+    owner, to addresses the owner chose (plus a DNS fallback): public IP,
+    local network, router MAC, Wi-Fi names in reach, users, uptime,
+    changed hardware. Community alert: the owner sends "this device was
+    stolen, do you recognise this place / network / IP?" to an audience
+    they pick (co-owners, verifiers, certain people, the whole network);
+    replies go privately to the owner, and the alert updates as new
+    reports come in. Only a provable owner (for shared hardware, the
+    co-owners together) can raise one; details are shared in steps; every
+    alert is signed and visible to the network. Its existence (a sticker,
+    a login banner) is the deterrent.
 10. Desktop app (Linux) with everything: sharing (offers, grants, compute),
     jobs, bookings, upkeep, and the play-session client.
 11. Ship to Windows: the agent (Wintun/WireGuardNT, a WFP packet filter in
