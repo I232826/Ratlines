@@ -306,6 +306,11 @@ a VM with GPU passthrough. These are **exclusive resources**:
     device of the same owner can report a sibling lost (it's cut off at
     once); if two report each other, both are cut off and the owner key
     decides.
+    Built: owner certificates (anchor → owner key → device), login
+    enrollment once per login (refused right after sign-in otherwise),
+    QR pairing (`ratlines-agent -pair` on the main device, `-join <code>`
+    on the new one; the coordinator only sees the secret's hash).
+    Next: guardians, certificate login for the web cloud.
 8b. Onion routing in the mesh: three-hop circuits with layered
     encryption, chosen by latency among nearby peers; hidden services so
     client and server never learn each other's address; no exits to the

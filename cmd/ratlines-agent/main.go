@@ -77,6 +77,9 @@ func main() {
 		resBook   = flag.String("book", "", "book an exclusive resource: NAME or NAME:MINUTES (default 60), now or -at")
 		resAt     = flag.String("at", "", "with -book: start at \"YYYY-MM-DD HH:MM\" local time")
 		resFree   = flag.String("release", "", "release a booking (its ID)")
+		pairDev   = flag.Bool("pair", false, "add a device to your identity (on your main device): shows a QR code to scan with it")
+		joinCode  = flag.String("join", "", "join your identity with the code from your main device (-pair there); needs -name")
+		pairRoles = flag.String("pair-roles", "", "with -pair or -join: roles for the device, comma-separated (default: what it asks for)")
 		jobExit   = flag.String("job-exit", "", "open a way out through this device for one of your jobs on another host: prints its config (needs -allow-exit on the running agent)")
 		jobClose  = flag.String("close-job-exit", "", "close a job exit (its name)")
 		jobAttach = flag.String("attach-job", "", "(host, root) give the network namespace at this path the job exit in -job-config: its only way out")
@@ -151,6 +154,26 @@ func main() {
 			err = runRecover(dir, flag.Args(), *overwrite)
 		} else {
 			err = runBackup(dir, *backupTo, *backupK)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *pairDev || *joinCode != "" {
+		var rs []string
+		for _, r := range strings.Split(*pairRoles, ",") {
+			if r = strings.TrimSpace(r); r != "" {
+				rs = append(rs, r)
+			}
+		}
+		var err error
+		if *pairDev {
+			err = runPair(controlSocket(dir, *ctlSocket), rs)
+		} else {
+			err = runJoin(*joinCode, *name, dir, rs)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -427,6 +450,7 @@ func main() {
 		go offers.Run(ctx)
 	}
 	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
+		api.Pair = (&agent.Pairing{Src: hs, StateDir: dir}).API()
 		jc := &agent.JobClient{N: n, Src: hs, Offers: offers}
 		api.Jobs = jc.API()
 		go jc.Sweep(ctx)

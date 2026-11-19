@@ -373,10 +373,13 @@ func TestOwnerEnrollmentOnce(t *testing.T) {
 		t.Fatalf("device via owner: %v", err)
 	}
 	// The same login can't enroll again.
+	// Refused right after sign-in: no confirm form, and the device is told.
 	sr2, _, _ := r.start("another")
-	_, _, form2 := r.browser(sr2.LoginURL, "github")
-	page, st2 := r.confirm(form2)
-	if st2 == 200 || !strings.Contains(page, "already has its identity") {
+	page, st2, form2 := r.browser(sr2.LoginURL, "github")
+	if st2 != http.StatusConflict || form2 != nil || !strings.Contains(page, "already has its identity") {
 		t.Fatalf("second enrollment: %d %s", st2, page)
+	}
+	if st, _ := r.poll(sr2, sr2.PollToken); st != http.StatusForbidden {
+		t.Fatalf("second enrollment poll: %d", st)
 	}
 }

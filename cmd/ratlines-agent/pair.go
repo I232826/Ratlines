@@ -1,0 +1,124 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"ratlines/pkg/agentapi"
+	"ratlines/pkg/cert"
+	"ratlines/pkg/identity"
+	"ratlines/pkg/pair"
+)
+
+// runPair adds a device from the main device: show the code, wait for a
+// scan, ask, approve (through the running agent).
+func runPair(sock string, roles []string) error {
+	c := agentapi.Client(sock)
+	do := func(method, path string, body any) (map[string]any, error) {
+		var rd io.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rd = strings.NewReader(string(raw))
+		}
+		req, _ := http.NewRequest(method, "http://agent"+path, rd)
+		resp, err := c.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("can't reach the running agent: %w", err)
+		}
+		defer resp.Body.Close()
+		if err := agentapi.ReadError(resp); err != nil {
+			return nil, err
+		}
+		var out map[string]any
+		json.NewDecoder(resp.Body).Decode(&out)
+		return out, nil
+	}
+	v, err := do(http.MethodPost, "/pair", nil)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("\nScan this with the new device (or give it the code below). It's valid for 10 minutes.\n\n%s\n%s\n\nWaiting for a device", v["qr_text"], v["code"])
+	for {
+		time.Sleep(2 * time.Second)
+		v, err = do(http.MethodGet, "/pair", nil)
+		if err != nil {
+			return err
+		}
+		if v["active"] != true {
+			return fmt.Errorf("\nthe code expired; run -pair again")
+		}
+		j, ok := v["joined"].(map[string]any)
+		if !ok {
+			fmt.Print(".")
+			continue
+		}
+		asked := []string{}
+		if rs, ok := j["roles"].([]any); ok {
+			for _, r := range rs {
+				asked = append(asked, fmt.Sprint(r))
+			}
+		}
+		give := roles
+		if len(give) == 0 {
+			give = asked
+		}
+		as := strings.Join(give, ", ")
+		if as == "" {
+			as = "this device's roles"
+		}
+		fmt.Printf("\n\n%q wants to join as %s. Add it? [y/N] ", j["name"], as)
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		if strings.ToLower(strings.TrimSpace(line)) != "y" {
+			do(http.MethodDelete, "/pair", nil)
+			return fmt.Errorf("not added")
+		}
+		res, err := do(http.MethodPost, "/pair/approve", map[string]any{"roles": give})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Added %s (mesh address %s).\n", res["name"], res["mesh_ip"])
+		return nil
+	}
+}
+
+// runJoin joins this (new) device to its owner's identity with a code from
+// the main device. Its keys are made here and never leave it.
+func runJoin(codeText, name, stateDir string, roles []string) error {
+	if name == "" {
+		return fmt.Errorf("-join needs -name (what this device should be called)")
+	}
+	code, err := pair.Parse(codeText)
+	if err != nil {
+		return err
+	}
+	id, err := identity.LoadOrCreate(stateDir)
+	if err != nil {
+		return err
+	}
+	signer, err := cert.LoadOrCreateSigningIdentity(stateDir)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Asking to join as %q. Confirm on your main device", name)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	res, err := pair.Join(ctx, code, name, id.PublicKey.String(), signer.PublicKeyHex(), roles)
+	if err != nil {
+		return fmt.Errorf("\n%w", err)
+	}
+	raw, _ := json.MarshalIndent(res.Cert, "", "  ")
+	if err := os.WriteFile(filepath.Join(stateDir, "device.cert"), raw, 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("\n\nJoined as %q (%s), mesh address %s. Start the agent with:\n\n    ratlines-agent -name %s -coordinator %s\n\n",
+		name, cert.Owner{ID: res.Cert.Owner, Name: res.Cert.OwnerName}, res.MeshIP, name, code.Coordinator)
+	return nil
+}

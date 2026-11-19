@@ -24,7 +24,7 @@ cleanup() {
     for f in "$WORK"/*.out; do [ -f "$f" ] && sed "s|^|  [$(basename "$f")] |" "$f" | tail -8; done
   fi
   echo; echo "--- cleaning up ---"
-  for c in coord idp srv laptop mallory browser; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
+  for c in coord idp srv laptop mallory second again browser; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
   docker network rm "$NET" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -121,6 +121,40 @@ docker run -d --name "$P-laptop" --network "$NET" --cap-add NET_ADMIN --device /
   "$IMAGE" ratlines-agent -name laptop -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 \
   -advertise "$P-laptop:51820" -sync-interval 2s >/dev/null || exit 1
 check "laptop -> srv over the mesh" yes eventually 20 docker exec "$P-laptop" ping -c 2 -W 2 10.44.0.1
+
+echo
+echo "=== the laptop is the main device: a second device joins by code ==="
+check "the laptop holds the owner identity" yes bash -c "docker run --rm -v '$WORK/laptop:/state' $IMAGE sh -c 'test -s /state/owner.key && test -s /state/owner.cert'"
+mkdir -p "$WORK/second"
+( (sleep 25; echo y) | docker exec -i "$P-laptop" ratlines-agent -state-dir /state -pair > "$WORK/pair.out" 2>&1 ) &
+PAIRPID=$!
+check "the main device shows a code" yes eventually 15 grep -q "ratlines-pair:v1:" "$WORK/pair.out"
+PCODE=$(grep -o 'ratlines-pair:v1:[A-Za-z0-9_:-]*' "$WORK/pair.out" | head -1)
+docker run --rm --network "$NET" -v "$WORK/second:/state" "$IMAGE" \
+  ratlines-agent -state-dir /state -join "$PCODE" -name second > "$WORK/join.out" 2>&1 &
+JOINPID=$!
+wait $PAIRPID; wait $JOINPID
+check "the owner confirmed it" yes grep -q "Added second" "$WORK/pair.out"
+check "the second device got its certificate" yes grep -q "Joined as" "$WORK/join.out"
+check "issued by the owner's key, certified by the enrollment key" yes bash -c "docker run --rm -v '$WORK/second:/state' $IMAGE cat /state/device.cert | jq -e '.delegation.issuer == \"$ENROLL_KEY\" and .issuer == .delegation.key and .roles == [\"desktop\"]'"
+check "registered by the owner" yes bash -c "jq -e '.devices[] | select(.name==\"second\" and (.enrolled_by | startswith(\"owner:\")))' '$WORK/network.json'"
+check "no key file left the main device" yes bash -c "! docker run --rm -v '$WORK/second:/state' $IMAGE ls /state/owner.key 2>/dev/null"
+docker run -d --name "$P-second" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/second:/state" \
+  "$IMAGE" ratlines-agent -name second -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 \
+  -advertise "$P-second:51820" -sync-interval 2s >/dev/null || exit 1
+check "second -> srv over the mesh" yes eventually 20 docker exec "$P-second" ping -c 2 -W 2 10.44.0.1
+
+echo
+echo "=== the login can't enroll a second time ==="
+mkdir -p "$WORK/again"
+docker run -d --name "$P-again" --network "$NET" -v "$WORK/again:/state" "$IMAGE" \
+  ratlines-agent -state-dir /state -enroll "http://$P-coord:8080" -name again >/dev/null || exit 1
+check "it gets a link" yes eventually 10 bash -c "[ -n \"\$(docker logs $P-again 2>&1 | grep -o '/v1/enroll/login/')\" ]"
+AURL=$(docker logs "$P-again" 2>&1 | grep -o 'http://[^ ]*/v1/enroll/login/[0-9a-f]*' | head -1)
+browser "$AURL" > "$WORK/again.out" 2>&1
+check "no confirm form for a login that's already in" yes grep -q NO-CONFIRM-FORM "$WORK/again.out"
+check "the device is told why" yes eventually 15 bash -c "docker logs $P-again 2>&1 | grep -q 'already has its identity'"
+check "no certificate" yes bash -c "sleep 3; [ ! -e '$WORK/again/device.cert' ]"
 
 echo
 echo "=== an identity that isn't allowed gets nothing ==="

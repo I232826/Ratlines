@@ -1,0 +1,234 @@
+// Package pair adds a device to its owner's identity by QR code
+// (certificates only, SHARING.md 8a). The main device shows a code with the
+// coordinator's address and a one-time secret; the new device, having
+// scanned it, sends its public keys; the owner confirms on the main device,
+// whose owner key signs the new device's certificate. No key and no
+// password ever travels. The coordinator (coord/pair.go) is only the
+// meeting point: it sees the secret's hash, never the secret.
+package pair
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"ratlines/pkg/cert"
+	"ratlines/pkg/coord"
+)
+
+const prefix = "ratlines-pair:v1:"
+
+// Code is what the QR code holds.
+type Code struct {
+	Coordinator string
+	Secret      []byte
+}
+
+// NewCode makes a fresh code for coordinator.
+func NewCode(coordinator string) Code {
+	s := make([]byte, 32)
+	rand.Read(s)
+	return Code{Coordinator: strings.TrimRight(coordinator, "/"), Secret: s}
+}
+
+func (c Code) String() string {
+	b := base64.RawURLEncoding
+	return prefix + b.EncodeToString([]byte(c.Coordinator)) + ":" + b.EncodeToString(c.Secret)
+}
+
+// Parse reads a code.
+func Parse(s string) (Code, error) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(s), prefix)
+	if !ok {
+		return Code{}, errors.New("pair: that's not a Ratlines pairing code")
+	}
+	a, b, ok := strings.Cut(rest, ":")
+	if !ok {
+		return Code{}, errors.New("pair: malformed code")
+	}
+	u, err1 := base64.RawURLEncoding.DecodeString(a)
+	sec, err2 := base64.RawURLEncoding.DecodeString(b)
+	if err1 != nil || err2 != nil || len(sec) != 32 || !strings.HasPrefix(string(u), "http") {
+		return Code{}, errors.New("pair: malformed code")
+	}
+	return Code{Coordinator: string(u), Secret: sec}, nil
+}
+
+// ID is the slot at the coordinator: the secret's hash.
+func (c Code) ID() string { s := sha256.Sum256(c.Secret); return hex.EncodeToString(s[:]) }
+
+func (c Code) mac(parts ...string) string {
+	m := hmac.New(sha256.New, c.Secret)
+	m.Write([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// JoinMAC authenticates a join request.
+func (c Code) JoinMAC(j coord.PairJoin) string {
+	return c.mac("join", j.Name, j.WireGuardKey, j.SigningKey, strings.Join(j.Roles, ","))
+}
+
+// ResultMAC authenticates the certificate the main device approved.
+func (c Code) ResultMAC(certificate cert.Certificate) string {
+	raw, _ := json.Marshal(certificate)
+	return c.mac("result", string(raw))
+}
+
+// --- the new device
+
+// Join asks to be added (with this device's public keys) and waits until
+// the owner approves on the main device. It returns the certificate and
+// mesh address.
+func Join(ctx context.Context, code Code, name, wgKey, signingKey string, roles []string) (coord.PairResult, error) {
+	j := coord.PairJoin{Name: name, WireGuardKey: wgKey, SigningKey: signingKey, Roles: roles}
+	j.MAC = code.JoinMAC(j)
+	body, _ := json.Marshal(j)
+	base := code.Coordinator + "/v1/pair/" + code.ID()
+	resp, err := httpDo(ctx, http.MethodPost, base+"/join", body)
+	if err != nil {
+		return coord.PairResult{}, err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		return coord.PairResult{}, fmt.Errorf("pair: %s", resp.Status)
+	}
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return coord.PairResult{}, ctx.Err()
+		case <-t.C:
+		}
+		resp, err := httpDo(ctx, http.MethodGet, base+"/result", nil)
+		if err != nil {
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		resp.Body.Close()
+		switch resp.StatusCode {
+		case http.StatusAccepted:
+			continue
+		case http.StatusOK:
+		default:
+			return coord.PairResult{}, fmt.Errorf("pair: %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+		}
+		var res coord.PairResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return res, err
+		}
+		// Only the main device knows the secret: anything else is a forgery.
+		if !hmac.Equal([]byte(res.MAC), []byte(code.ResultMAC(res.Cert))) {
+			return res, errors.New("pair: the answer isn't from the device that showed the code")
+		}
+		if res.Cert.PublicKey != wgKey || res.Cert.SigningKey != signingKey || res.Cert.Name != name {
+			return res, errors.New("pair: the certificate is for another device")
+		}
+		return res, nil
+	}
+}
+
+var client = &http.Client{Timeout: 15 * time.Second}
+
+func httpDo(ctx context.Context, method, url string, body []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return client.Do(req)
+}
+
+// --- the main device
+
+// Main runs pairings on the owner's main device, through its coordinator
+// connection (requests signed as this device).
+type Main struct {
+	Src   *coord.HTTPSource
+	Owner *cert.OwnerIdentity
+}
+
+// Open starts a pairing and returns its code.
+func (m Main) Open(ctx context.Context) (Code, error) {
+	code := NewCode(m.Src.BaseURL())
+	body, _ := json.Marshal(map[string]string{"id": code.ID()})
+	resp, err := m.Src.Request(ctx, http.MethodPost, "/v1/pair", body)
+	if err != nil {
+		return Code{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return Code{}, fmt.Errorf("pair: %s", strings.TrimSpace(string(msg)))
+	}
+	return code, nil
+}
+
+// Pending is the join request on code, if a device has scanned it and its
+// request carries the secret; nil while nobody has.
+func (m Main) Pending(ctx context.Context, code Code) (*coord.PairJoin, error) {
+	resp, err := m.Src.Request(ctx, http.MethodGet, "/v1/pair/"+code.ID(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return nil, fmt.Errorf("pair: %s", strings.TrimSpace(string(msg)))
+	}
+	var j coord.PairJoin
+	if err := json.NewDecoder(resp.Body).Decode(&j); err != nil {
+		return nil, err
+	}
+	if !hmac.Equal([]byte(j.MAC), []byte(code.JoinMAC(j))) {
+		return nil, errors.New("pair: a device joined without the code's secret: ignored")
+	}
+	return &j, nil
+}
+
+// Approve signs the joined device's certificate with the owner key (roles
+// as asked, within the owner's) and hands it over; it returns the new
+// device's mesh address.
+func (m Main) Approve(ctx context.Context, code Code, j coord.PairJoin, roles []string) (string, error) {
+	if len(roles) == 0 {
+		roles = j.Roles
+	}
+	if len(roles) == 0 {
+		return "", errors.New("pair: which roles should the device have?")
+	}
+	c, err := cert.SignDeviceCert(j.Name, j.WireGuardKey, j.SigningKey, roles, time.Time{}, m.Owner.Cert, m.Owner.Key)
+	if err != nil {
+		return "", err
+	}
+	body, _ := json.Marshal(map[string]any{"cert": c, "mac": code.ResultMAC(c)})
+	resp, err := m.Src.Request(ctx, http.MethodPost, "/v1/pair/"+code.ID()+"/approve", body)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("pair: %s", strings.TrimSpace(string(raw)))
+	}
+	var out struct {
+		MeshIP string `json:"mesh_ip"`
+	}
+	json.Unmarshal(raw, &out)
+	return out.MeshIP, nil
+}

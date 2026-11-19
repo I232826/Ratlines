@@ -374,6 +374,14 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 			"An admin can allow it by adding one of these to the enrollment config:", id.Keys)
 		return
 	}
+	if s.enrolled(s.ownerID(p.provider, id)) {
+		s.mu.Lock()
+		p.done, p.failure = true, ErrAlreadyEnrolled.Error()
+		s.mu.Unlock()
+		s.page(w, http.StatusConflict, "Already in the network", "You signed in as "+id.Display+". "+
+			"This login already has its identity in the network: add "+p.name+" from the device that holds it (pair by QR code).", nil)
+		return
+	}
 	s.mu.Lock()
 	p.identity, p.confirmToken = &id, randHex(16)
 	p.roles = granted
@@ -414,11 +422,17 @@ func (s *Server) handleConfirm(w http.ResponseWriter, r *http.Request) {
 	s.page(w, http.StatusOK, p.name+" is enrolled", "You can close this page; the device picks up its certificate by itself.", nil)
 }
 
+// ownerID is the pseudonymous owner a login maps to (same person, same ID,
+// on this server), keyed with a secret derived from the server's own key.
+func (s *Server) ownerID(provider string, id Identity) string {
+	secret := sha256.Sum256(append([]byte("ratlines-owner-id\x00"), s.signer.Private.Seed()...))
+	return cert.LoginOwnerID(secret[:], provider, id.Keys[0])
+}
+
 func (s *Server) issue(p *pending) (*Result, error) {
 	// The owner: pseudonymous, from the login (same person, same ID, on
 	// this server), keyed with a secret derived from the server's own key.
-	secret := sha256.Sum256(append([]byte("ratlines-owner-id\x00"), s.signer.Private.Seed()...))
-	owner := cert.Owner{ID: cert.LoginOwnerID(secret[:], p.provider, p.identity.Keys[0]), Name: p.ownerName}
+	owner := cert.Owner{ID: s.ownerID(p.provider, *p.identity), Name: p.ownerName}
 	// A login gets its identity in the network once; further devices join
 	// through the device that holds it.
 	if s.enrolled(owner.ID) {

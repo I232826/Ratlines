@@ -120,6 +120,17 @@ type Server struct {
 	AI func() any
 	// Jobs runs this owner's jobs on hosts (nil: needs a coordinator).
 	Jobs JobsControl
+	// Pair adds devices to this owner's identity by QR code (nil: needs a
+	// coordinator).
+	Pair PairControl
+}
+
+// PairControl is "add a device" on the owner's main device.
+type PairControl interface {
+	Start(ctx context.Context) (any, error)
+	Status(ctx context.Context) any
+	Approve(ctx context.Context, roles []string) (any, error)
+	Cancel()
 }
 
 // OffersControl is this machine's offers and grants, as the API sees it.
@@ -402,6 +413,52 @@ func (s *Server) Handler() http.Handler {
 		go func() { io.Copy(remote, buf.Reader); done <- struct{}{} }()
 		go func() { io.Copy(c, remote); done <- struct{}{} }()
 		<-done
+	})
+	pairOr := func(w http.ResponseWriter) bool {
+		if s.Pair == nil {
+			http.Error(w, "adding devices needs a coordinator", http.StatusNotFound)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("POST /pair", func(w http.ResponseWriter, r *http.Request) {
+		if !pairOr(w) {
+			return
+		}
+		v, err := s.Pair.Start(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("GET /pair", func(w http.ResponseWriter, r *http.Request) {
+		if s.Pair == nil {
+			writeJSON(w, http.StatusOK, struct{}{})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Pair.Status(r.Context()))
+	})
+	mux.HandleFunc("POST /pair/approve", func(w http.ResponseWriter, r *http.Request) {
+		if !pairOr(w) {
+			return
+		}
+		var req struct {
+			Roles []string `json:"roles"`
+		}
+		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+		v, err := s.Pair.Approve(r.Context(), req.Roles)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("DELETE /pair", func(w http.ResponseWriter, r *http.Request) {
+		if pairOr(w) {
+			s.Pair.Cancel()
+			w.WriteHeader(http.StatusNoContent)
+		}
 	})
 	mux.HandleFunc("GET /jobs", func(w http.ResponseWriter, r *http.Request) {
 		if s.Jobs == nil {
