@@ -21,25 +21,8 @@ import (
 // runPair adds a device from the main device: show the code, wait for a
 // scan, ask, approve (through the running agent).
 func runPair(sock string, roles []string) error {
-	c := agentapi.Client(sock)
 	do := func(method, path string, body any) (map[string]any, error) {
-		var rd io.Reader
-		if body != nil {
-			raw, _ := json.Marshal(body)
-			rd = strings.NewReader(string(raw))
-		}
-		req, _ := http.NewRequest(method, "http://agent"+path, rd)
-		resp, err := c.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("can't reach the running agent: %w", err)
-		}
-		defer resp.Body.Close()
-		if err := agentapi.ReadError(resp); err != nil {
-			return nil, err
-		}
-		var out map[string]any
-		json.NewDecoder(resp.Body).Decode(&out)
-		return out, nil
+		return agentCall(sock, method, path, body)
 	}
 	v, err := do(http.MethodPost, "/pair", nil)
 	if err != nil {
@@ -121,4 +104,25 @@ func runJoin(codeText, name, stateDir string, roles []string) error {
 	fmt.Printf("\n\nJoined as %q (%s), mesh address %s. Start the agent with:\n\n    ratlines-agent -name %s -coordinator %s\n\n",
 		name, cert.Owner{ID: res.Cert.Owner, Name: res.Cert.OwnerName}, res.MeshIP, name, code.Coordinator)
 	return nil
+}
+
+// agentCall sends one request to the running agent's control socket.
+func agentCall(sock, method, path string, body any) (map[string]any, error) {
+	var rd io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		rd = strings.NewReader(string(raw))
+	}
+	req, _ := http.NewRequest(method, "http://agent"+path, rd)
+	resp, err := agentapi.Client(sock).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("can't reach the running agent: %w", err)
+	}
+	defer resp.Body.Close()
+	if err := agentapi.ReadError(resp); err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	json.NewDecoder(resp.Body).Decode(&out)
+	return out, nil
 }

@@ -104,25 +104,28 @@ steps, because `VpnService` needs the address before it creates the TUN:
 The UI talks to the same agent API as the desktop app, through a single
 JSON-in, JSON-out JNI call.
 
-### Identity backup and recovery (built)
+### Identity: certificates only (built)
 
-`pkg/backup`, via `ratlines-agent -backup` / `-recover`. A backup bundles
-the state directory's identity files (signing key, WireGuard key,
-certificate, libp2p host key, listen port, chat replica, known peers).
-It comes in two forms:
+No passwords, no key files. Chain: trust anchor → owner certificate
+(`pkg/cert/delegation.go`) → device certificates signed by the owner key.
 
-- **Passphrase:** Argon2id → XChaCha20-Poly1305, with the KDF parameters
-  in the authenticated header.
-- **k-of-n shares:** Shamir over GF(2^8), byte-wise, with constant-time
-  field arithmetic. Each share carries the set ID, k, n, its index and
-  the SHA-256 of the bundle, so mixed sets and damaged shares are caught.
-  With spare shares, the other k-subsets are tried.
-
-What matters most is the owner key: losing it means no new certificates
-and no revocations. Several owners, and a backup of each, cover that.
-For ordinary devices, re-enrolling is usually better than restoring. Not
-built yet: keeping shares on mesh devices with a guardian-approved
-release, so recovery needs no files carried around by hand.
+- **Enrollment:** a login gets its owner identity once (`owner.key`,
+  `owner.cert` on the main device); a second enrollment is refused
+  right after sign-in (`enrolled.json` beside the enrollment key).
+- **Pairing** (`pkg/pair`, `coord/pair.go`): the QR code carries the
+  coordinator's address and a 32-byte secret; the coordinator only sees
+  its hash. HMACs with the secret authenticate the join and the signed
+  result; the coordinator checks the chain before registering.
+- **Guardians** (`pkg/guardian`, `coord/recover.go`, `agent/guardian.go`):
+  Shamir over GF(2^8) (constant-time field arithmetic) splits the owner
+  key's seed and the zero-knowledge cloud key k-of-n onto other owners'
+  devices, which take shares on their mesh address (port 7172, signed
+  requests, the sender must be the share's owner). Recovery: the new
+  device posts a throwaway X25519 key; its code is 30 bits of the key's
+  hash. A guardian looks the code up, checks it against the key, and
+  seals its share to it (X25519, HKDF-SHA256, XChaCha20-Poly1305). With
+  k shares the new device checks the key against the owner certificate,
+  signs its own device certificate and registers.
 
 ## 3. Coordination: hybrid centralized / decentralized
 

@@ -45,7 +45,8 @@ not built.
 | `pkg/cert` | Ed25519 signing identities and per-device certificates |
 | `pkg/p2p` | libp2p host, NAT traversal, and gossip-backed network state |
 | `pkg/bluetooth` | Bluetooth LE transport (Linux kernel sockets) and simulated radios for tests |
-| `pkg/backup` | Identity backup and recovery: passphrase-encrypted, or k-of-n shares |
+| `pkg/pair` | Adding a device to its owner's identity by QR code |
+| `pkg/guardian` | Recovery by guardians: the owner key split k-of-n onto other people's devices |
 | `pkg/agentapi` | The agent's local control API (unix socket) used by the app and CLI |
 | `pkg/mobile`, `cmd/ratlines-android` | The agent as a library, and its JNI build for Android |
 | `android/` | The Android app (Kotlin, Compose) |
@@ -413,8 +414,8 @@ ratlines-agent -zk-check                    # proofs and repair; run it from a t
 - **Encrypted on the device:**
   - every file has its own key and is sealed with XChaCha20-Poly1305;
   - the file list is encrypted too, under `zk.key`.
-  - The key never leaves the device, except in the identity backup,
-    which includes `zk.key` and `zk.root`.
+  - The key never leaves the device, except as guardian shares (split
+    together with the owner key, below).
 - **What storage nodes see:** opaque pieces addressed by their hash. No
   names, no sizes beyond the piece's own, no contents.
 - **Erasure coding** (Reed-Solomon, k data plus m parity pieces per
@@ -810,37 +811,53 @@ two storage nodes, a server, a phone and "laptop", whose socket is
 mounted onto this machine — and prints how to run the app against it.
 `testnet/dev-desktop.sh down` removes it.
 
-## Backing up an identity
+## Your identity: certificates only
 
-A device's identity is its keys, its certificate and its chat replica,
-in its state directory. Lose the disk and the device has to be enrolled
-again. That's fine for most devices, but not for an **owner**: the owner's
-signing key is the network's trust anchor. Back it up.
+There are no passwords and no key files. Signing in (GitHub, Google,
+Microsoft) happens once per person, on the main device, which then holds
+your identity (the owner key). Every other device makes its own keys,
+which never leave it, and gets its certificate from the main device:
 
 ```
-ratlines-agent -state-dir OWNER_DIR -backup owner.rlb                       # one file, encrypted with a passphrase
-ratlines-agent -state-dir OWNER_DIR -backup owner -backup-shares 2/3        # owner.1-of-3 … owner.3-of-3
-ratlines-agent -state-dir OWNER_DIR -recover owner.rlb                      # asks for the passphrase
-ratlines-agent -state-dir OWNER_DIR -recover owner.1-of-3 owner.3-of-3      # any 2 of the 3
+ratlines-agent -pair                                  # main device: shows a QR code (the agent must be running)
+ratlines-agent -join CODE -name phone                 # new device: asks to join; confirm on the main device
 ```
 
-- **Passphrase backups** use Argon2id (64 MiB, 3 passes) and
-  XChaCha20-Poly1305. The passphrase comes from
-  `RATLINES_BACKUP_PASSPHRASE`, or is asked for on the terminal.
-- **Shares** use Shamir's secret sharing: give each share to a different
-  device or person. Any K of them recover the identity, so up to N−K can
-  be lost. Fewer than K reveal nothing about it. A damaged share is
-  detected; with a spare share, recovery still works.
-- Backups and shares are text files: print them, or keep them in a
-  password manager. They never overwrite an existing file.
-  `-recover` won't replace an identity already in the state directory
-  without `-overwrite`.
-- A backup is a full copy of the device. If the device is stolen, revoke
-  it; don't restore the backup onto a new machine. Revocation follows the
-  keys, so a recovered identity that was revoked stays revoked: enroll
-  again instead.
-- The desktop app doesn't make backups: the agent's keys are root's, and
-  the app runs as you.
+Signing in again with the same login is refused right after sign-in: add
+the device from the main device instead.
+
+### Guardians
+
+If every device of yours is lost, people you chose bring your identity
+back. The owner key (and your cloud key) is split among their devices;
+any K of them recover it, fewer reveal nothing:
+
+```
+ratlines-agent -guardians bob-pc,carol-pc,dana-pc -guardians-k 2    # main device
+ratlines-agent -guardians-show                                      # yours, and the shares you keep for others
+```
+
+To recover, on a new device:
+
+```
+ratlines-agent -recover-identity -name new-pc -coordinator http://coord:8080
+```
+
+It shows a code. Tell it to your guardians, in person or by phone; each
+enters it on their device:
+
+```
+ratlines-agent -release-share ABC-DEF        # -release-share-for NAME when you keep several
+```
+
+- Guardians are other people: one device per person, none of your own.
+- The share travels sealed to the recovering device's one-time key. The
+  coordinator relays it but can't read it, and can't slip in its own key:
+  the code would change.
+- Choosing guardians again replaces the old ones; those not chosen again
+  drop their shares.
+- The cloud's file list location (`zk.root`) isn't in the shares yet: a
+  recovered cloud key opens files once the list is found again.
 
 ## When a device is lost or stolen
 

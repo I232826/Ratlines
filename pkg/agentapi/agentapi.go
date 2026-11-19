@@ -123,6 +123,18 @@ type Server struct {
 	// Pair adds devices to this owner's identity by QR code (nil: needs a
 	// coordinator).
 	Pair PairControl
+	// Guardians: recovery of the owner key by chosen people (nil: needs a
+	// coordinator).
+	Guardians GuardiansControl
+}
+
+// GuardiansControl is recovery by guardians: whom this owner chose, whose
+// shares this device keeps, and handing one over by code.
+type GuardiansControl interface {
+	View(ctx context.Context) any
+	Choose(ctx context.Context, devices []string, k int) (any, error)
+	Release(ctx context.Context, code, owner string) (any, error)
+	Drop(owner string) error
 }
 
 // PairControl is "add a device" on the owner's main device.
@@ -459,6 +471,68 @@ func (s *Server) Handler() http.Handler {
 			s.Pair.Cancel()
 			w.WriteHeader(http.StatusNoContent)
 		}
+	})
+	guardOr := func(w http.ResponseWriter) bool {
+		if s.Guardians == nil {
+			http.Error(w, "guardians need a coordinator", http.StatusNotFound)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /guardians", func(w http.ResponseWriter, r *http.Request) {
+		if s.Guardians == nil {
+			writeJSON(w, http.StatusOK, struct{}{})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Guardians.View(r.Context()))
+	})
+	mux.HandleFunc("POST /guardians", func(w http.ResponseWriter, r *http.Request) {
+		if !guardOr(w) {
+			return
+		}
+		var req struct {
+			Devices []string `json:"devices"`
+			K       int      `json:"k"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		v, err := s.Guardians.Choose(r.Context(), req.Devices, req.K)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("POST /guardians/release", func(w http.ResponseWriter, r *http.Request) {
+		if !guardOr(w) {
+			return
+		}
+		var req struct {
+			Code  string `json:"code"`
+			Owner string `json:"owner"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		v, err := s.Guardians.Release(r.Context(), req.Code, req.Owner)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("DELETE /guardians/held/{owner}", func(w http.ResponseWriter, r *http.Request) {
+		if !guardOr(w) {
+			return
+		}
+		if err := s.Guardians.Drop(r.PathValue("owner")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /jobs", func(w http.ResponseWriter, r *http.Request) {
 		if s.Jobs == nil {

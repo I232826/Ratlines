@@ -1,0 +1,168 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"ratlines/pkg/cert"
+	"ratlines/pkg/coord"
+	"ratlines/pkg/guardian"
+	"ratlines/pkg/identity"
+)
+
+// runGuardians chooses guardians (on the main device), or shows them.
+func runGuardians(sock, devices string, k int) error {
+	if devices == "" {
+		v, err := agentCall(sock, http.MethodGet, "/guardians", nil)
+		if err != nil {
+			return err
+		}
+		raw, _ := json.MarshalIndent(v, "", "  ")
+		fmt.Println(string(raw))
+		return nil
+	}
+	var ds []string
+	for _, d := range strings.Split(devices, ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			ds = append(ds, d)
+		}
+	}
+	if k == 0 {
+		k = len(ds)/2 + 1
+	}
+	if _, err := agentCall(sock, http.MethodPost, "/guardians", map[string]any{"devices": ds, "k": k}); err != nil {
+		return err
+	}
+	fmt.Printf("Your identity is split among %d guardians; any %d of them can bring it back: %s\n", len(ds), k, strings.Join(ds, ", "))
+	return nil
+}
+
+// runRelease hands this device's share to someone recovering, by the code
+// they read out.
+func runRelease(sock, code, owner string) error {
+	v, err := agentCall(sock, http.MethodPost, "/guardians/release", map[string]string{"code": code, "owner": owner})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Handed your share for %s to the device showing %s.\n", v["owner"], guardian.NormalizeCode(code))
+	return nil
+}
+
+// runRecoverIdentity brings the owner identity back onto this new device
+// with shares from guardians, then certifies and registers this device.
+func runRecoverIdentity(coordURL, name, stateDir string, roles []string) error {
+	if name == "" || coordURL == "" {
+		return fmt.Errorf("-recover-identity needs -name (this device) and -coordinator")
+	}
+	if _, err := cert.LoadOwnerIdentity(stateDir); err == nil {
+		return fmt.Errorf("%s already holds an identity", stateDir)
+	}
+	coordURL = strings.TrimRight(coordURL, "/")
+	rk, err := guardian.NewRecoveryKey()
+	if err != nil {
+		return err
+	}
+	post := func(path string, v any) (*http.Response, error) {
+		raw, _ := json.Marshal(v)
+		return http.Post(coordURL+path, "application/json", bytes.NewReader(raw))
+	}
+	resp, err := post("/v1/recover", map[string]any{"key": rk.PublicKey().Bytes(), "name": name})
+	if err != nil {
+		return err
+	}
+	var open struct{ ID, Code string }
+	json.NewDecoder(resp.Body).Decode(&open)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		return fmt.Errorf("coordinator: %s", resp.Status)
+	}
+	fmt.Printf("\nTell your guardians this code. Each one enters it on their device:\n\n        %s\n\nWaiting for shares", open.Code)
+	var rec *guardian.Recovered
+	deadline := time.Now().Add(time.Hour)
+	for rec == nil {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("\nnot enough guardians answered within an hour; start again")
+		}
+		time.Sleep(3 * time.Second)
+		resp, err := http.Get(coordURL + "/v1/recover/" + open.ID)
+		if err != nil {
+			continue
+		}
+		var got struct{ Shares []coord.SealedShare }
+		json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&got)
+		resp.Body.Close()
+		var shares []guardian.Share
+		for _, ss := range got.Shares {
+			if s, err := guardian.Open(ss.Sealed, rk); err == nil {
+				shares = append(shares, s)
+			}
+		}
+		fmt.Printf("\rWaiting for shares: %d so far   ", len(shares))
+		if len(shares) > 0 {
+			rec, _ = guardian.Combine(shares)
+		}
+	}
+	o := rec.Owner
+	if err := cert.SaveOwnerKey(stateDir, o.Key); err != nil {
+		return err
+	}
+	if err := cert.SaveOwnerCert(stateDir, o.Cert); err != nil {
+		return err
+	}
+	if rec.ZKKey != nil {
+		if err := os.WriteFile(filepath.Join(stateDir, "zk.key"), rec.ZKKey, 0o600); err != nil {
+			return err
+		}
+	}
+	id, err := identity.LoadOrCreate(stateDir)
+	if err != nil {
+		return err
+	}
+	signer, err := cert.LoadOrCreateSigningIdentity(stateDir)
+	if err != nil {
+		return err
+	}
+	if len(roles) == 0 {
+		roles = o.Cert.Roles
+	}
+	c, err := cert.SignDeviceCert(name, id.PublicKey.String(), signer.PublicKeyHex(), roles, time.Time{}, o.Cert, o.Key)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	raw, _ := json.Marshal(map[string]any{"cert": c})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, coordURL+"/v1/recover/"+open.ID+"/register", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("\nregistering %s: %s", name, strings.TrimSpace(string(body)))
+	}
+	var reg struct {
+		MeshIP string `json:"mesh_ip"`
+	}
+	json.Unmarshal(body, &reg)
+	craw, _ := json.MarshalIndent(c, "", "  ")
+	if err := os.WriteFile(filepath.Join(stateDir, "device.cert"), craw, 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("\n\nYour identity is back (%s). This device is %q, mesh address %s. Start the agent with:\n\n    ratlines-agent -name %s -coordinator %s\n\n",
+		cert.Owner{ID: o.Cert.Owner, Name: o.Cert.OwnerName}, name, reg.MeshIP, name, coordURL)
+	if rec.ZKKey != nil {
+		fmt.Println("Your cloud key is back too.")
+	}
+	return nil
+}

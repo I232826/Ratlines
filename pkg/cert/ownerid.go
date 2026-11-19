@@ -96,3 +96,15 @@ func LoadOwnerIdentity(dir string) (*OwnerIdentity, error) {
 // ErrNotOwner: this device holds no owner identity (it isn't the main
 // device).
 var ErrNotOwner = errors.New("cert: this device holds no owner identity")
+
+// SaveOwnerKey stores a recovered owner key (refusing to replace one).
+func SaveOwnerKey(dir string, k *SigningIdentity) error {
+	p := filepath.Join(dir, ownerKeyFile)
+	if _, err := os.Stat(p); err == nil {
+		return fmt.Errorf("cert: %s already holds an owner key", dir)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return secretfile.Write(p, []byte(hex.EncodeToString(k.Private.Seed())), 0o600)
+}

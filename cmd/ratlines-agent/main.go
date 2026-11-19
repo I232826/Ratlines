@@ -27,6 +27,7 @@ import (
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/energy"
+	"ratlines/pkg/guardian"
 	"ratlines/pkg/identity"
 	"ratlines/pkg/mesh"
 	"ratlines/pkg/netmark"
@@ -38,85 +39,87 @@ import (
 
 func main() {
 	var (
-		name      = flag.String("name", "", "this device's name in the network (required)")
-		iface     = flag.String("iface", "rat0", "WireGuard interface to manage")
-		wgMode    = flag.String("wg", "auto", "WireGuard implementation: auto (kernel, else wireguard-go), kernel, or userspace")
-		port      = flag.Int("port", 0, "UDP port for WireGuard to listen on (0 = this device's own random port, picked once and kept in the state dir)")
-		stateDir  = flag.String("state-dir", "", "directory holding this device's identity (default: user config dir)")
-		statePath = flag.String("state-file", "", "path to a static network state JSON file")
-		server    = flag.String("coordinator", "", "base URL of a central coordinator, e.g. http://coord:8080")
-		token     = flag.String("token", "", "bearer token for the coordinator")
-		certFile  = flag.String("cert", "", "device certificate for signing coordinator requests (default: device.cert in the state dir, if present)")
-		p2pConf   = flag.String("p2p-config", "", "path to a p2p config file, for decentralized mode")
-		genKey    = flag.Bool("gen-network-key", false, "print a fresh p2p network key and exit")
-		advertise = flag.String("advertise", "", "host:port other nodes should use to reach this one")
-		cidr      = flag.Int("cidr", 24, "prefix length for this device's mesh address")
-		interval  = flag.Duration("sync-interval", 15*time.Second, "how often to re-sync network state")
-		showKey   = flag.Bool("show-key", false, "print this device's public key and exit")
-		panicNow  = flag.Bool("panic", false, "DURESS: revoke this device network-wide and destroy its keys (irreversible; the device must be re-enrolled)")
-		quarant   = flag.String("quarantine", "", "cut off the named device until restored (needs admin/revoke rights)")
-		restoreD  = flag.String("restore", "", "lift the named device's quarantine (needs admin/revoke rights)")
-		useRelay  = flag.Bool("relay", true, "fall back to relaying WireGuard through the coordinator (or, in decentralized mode, through libp2p) for peers that can't be reached directly")
-		enrollURL = flag.String("enroll", "", "enroll this device by signing in with GitHub/Google/Microsoft at this enrollment server (with -name; optional -for-roles)")
-		storeDir  = flag.String("storage-dir", "", "make this device a cloud storage node, keeping encrypted chunks in this directory")
-		storeAddr = flag.String("storage-listen", "", "address the storage node listens on; use this device's mesh IP, e.g. 10.44.0.5:7070")
-		ctlSocket = flag.String("control-socket", "", "where the agent serves its local control API, for the desktop app and -chat/-panic (default: agent.sock in the state dir)")
-		ctlOwner  = flag.String("control-owner", "", "user (name or uid) who may use the control socket; the agent runs as root, the desktop app as you")
-		backupTo  = flag.String("backup", "", "back up this device's identity (keys, certificate, chat) to this file, encrypted with a passphrase (RATLINES_BACKUP_PASSPHRASE or asked for); for an owner, this is the network's trust anchor")
-		backupK   = flag.String("backup-shares", "", "with -backup: instead split it into N share files, any K of which recover it, e.g. 2/3 (no passphrase)")
-		recoverID = flag.Bool("recover", false, "restore an identity into the state dir: -recover BACKUP, or -recover SHARE SHARE... (with at least K shares)")
-		overwrite = flag.Bool("overwrite", false, "with -recover: replace an identity already in the state dir")
-		btSpec    = flag.String("bluetooth", "auto", "gossip network state over Bluetooth when IP is down (decentralized mode): auto (if an adapter is up), off, or an adapter like hci0")
-		shareGW   = flag.Bool("share", true, "forward the netshares (host, port, subnet) the policy routes through this device; -share=false refuses all")
-		allowExit = flag.Bool("allow-exit", false, "consent to being an exit: forward allowed devices' internet traffic through this device's connection (off: an admin can't make you one)")
-		useExit   = flag.String("exit", "", "send this device's internet traffic through the named exit share")
-		energyCfg = flag.String("energy", "", "measure this machine's power and keep upkeep statements, with the settings in this JSON file (price per kWh, meter: shelly/tasmota/fritz/ipmi/nut/command/estimate, wear, split)")
-		apCancel  = flag.Bool("autopanic-cancel", false, "tell the running agent all is well: stops autopanic countdowns")
-		apStatus  = flag.Bool("autopanic", false, "show this device's autopanic settings and any countdowns")
-		resList   = flag.Bool("resources", false, "list the exclusive resources (a shared gaming PC…) you can book, who has them, and the bookings")
-		resBook   = flag.String("book", "", "book an exclusive resource: NAME or NAME:MINUTES (default 60), now or -at")
-		resAt     = flag.String("at", "", "with -book: start at \"YYYY-MM-DD HH:MM\" local time")
-		resFree   = flag.String("release", "", "release a booking (its ID)")
-		pairDev   = flag.Bool("pair", false, "add a device to your identity (on your main device): shows a QR code to scan with it")
-		joinCode  = flag.String("join", "", "join your identity with the code from your main device (-pair there); needs -name")
-		pairRoles = flag.String("pair-roles", "", "with -pair or -join: roles for the device, comma-separated (default: what it asks for)")
-		jobExit   = flag.String("job-exit", "", "open a way out through this device for one of your jobs on another host: prints its config (needs -allow-exit on the running agent)")
-		jobClose  = flag.String("close-job-exit", "", "close a job exit (its name)")
-		jobAttach = flag.String("attach-job", "", "(host, root) give the network namespace at this path the job exit in -job-config: its only way out")
-		jobConfig = flag.String("job-config", "", "with -attach-job: the job exit config (JSON from -job-exit)")
-		sbUser    = flag.String("sandbox-user", "", "run others' granted jobs here, in rootless containers as this dedicated account (see COMPUTE.md)")
-		sbPodman  = flag.String("sandbox-podman", "podman", "with -sandbox-user: the podman binary")
-		offerComp = flag.String("offer-compute", "", "offer compute: JSON {cpus, memory_mb, max_minutes, gpu, concurrent, images}, or off; grant it with -grant @compute")
-		runOn     = flag.String("run", "", "run a job on this host (a device name): -image IMAGE [-egress] [-gpu] [-minutes N] -- command…")
-		runImage  = flag.String("image", "", "with -run: the container image")
-		runEgress = flag.Bool("egress", false, "with -run: give the job internet, through this device's own line")
-		runGPU    = flag.Bool("gpu", false, "with -run: the host's GPU")
-		runMins   = flag.Int("minutes", 0, "with -run: how long at most (default: the host's limit)")
-		jobsList  = flag.Bool("jobs", false, "list your jobs on all hosts")
-		jobLogs   = flag.String("job-logs", "", "a job's output: HOST/ID")
-		jobStop   = flag.String("stop-job", "", "stop a job: HOST/ID")
-		aiCfg     = flag.String("ai", "", "share this machine's AI endpoint fairly: a JSON file {listen, upstream, concurrent, requests_per_day}; offer the listen address as a share")
-		zkPut     = flag.String("zk-put", "", "store a file in the zero-knowledge cloud: encrypted here, coded k-of-n over the storage nodes")
-		zkGet     = flag.String("zk-get", "", "fetch a file from the zero-knowledge cloud (to -o, or stdout)")
-		zkOut     = flag.String("o", "", "with -zk-get: write to this file")
-		zkName    = flag.String("zk-name", "", "with -zk-put: the name to store it under (default: the file's base name)")
-		zkLs      = flag.Bool("zk-ls", false, "list your files in the zero-knowledge cloud")
-		zkRm      = flag.String("zk-rm", "", "delete a file from the zero-knowledge cloud")
-		zkCheck   = flag.Bool("zk-check", false, "challenge every storage node to prove it still holds its pieces, and rebuild lost ones")
-		zkNodes   = flag.String("zk-nodes", os.Getenv("RATLINES_STORAGE_NODES"), "storage nodes for the zero-knowledge cloud, comma-separated URLs (env RATLINES_STORAGE_NODES)")
-		zkK       = flag.Int("zk-k", 3, "pieces needed to rebuild (k)")
-		zkM       = flag.Int("zk-m", 2, "extra pieces: how many nodes may vanish (n-k)")
-		offList   = flag.Bool("offers", false, "list what this machine offers, its grants and their use")
-		offAdd    = flag.String("add-offer", "", "offer a share from this machine: a netshare as JSON, e.g. '{\"name\":\"jellyfin\",\"kind\":\"port\",\"target\":\"192.168.1.20\",\"ports\":[\"8096/tcp\"]}'")
-		offDel    = flag.String("remove-offer", "", "stop offering a share (and drop its grants)")
-		grShare   = flag.String("grant", "", "grant an offered share (its name) -to someone")
-		grTo      = flag.String("to", "", "with -grant: owner IDs (user:…), device:NAME or roles, comma-separated")
-		grQuota   = flag.Int64("quota-mb", 0, "with -grant: megabytes per -period (0: no quota)")
-		grPeriod  = flag.String("period", "month", "with -grant: day or month")
-		grExpires = flag.Duration("expires", 0, "with -grant: how long it lasts (e.g. 720h; 0: until revoked)")
-		grRevoke  = flag.String("revoke-grant", "", "revoke a grant (its ID)")
-		resOffer  = flag.String("offer", "", "on/off: offer this machine (an exclusive resource) to others while nobody is at it")
-		chatCmd   = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
+		name            = flag.String("name", "", "this device's name in the network (required)")
+		iface           = flag.String("iface", "rat0", "WireGuard interface to manage")
+		wgMode          = flag.String("wg", "auto", "WireGuard implementation: auto (kernel, else wireguard-go), kernel, or userspace")
+		port            = flag.Int("port", 0, "UDP port for WireGuard to listen on (0 = this device's own random port, picked once and kept in the state dir)")
+		stateDir        = flag.String("state-dir", "", "directory holding this device's identity (default: user config dir)")
+		statePath       = flag.String("state-file", "", "path to a static network state JSON file")
+		server          = flag.String("coordinator", "", "base URL of a central coordinator, e.g. http://coord:8080")
+		token           = flag.String("token", "", "bearer token for the coordinator")
+		certFile        = flag.String("cert", "", "device certificate for signing coordinator requests (default: device.cert in the state dir, if present)")
+		p2pConf         = flag.String("p2p-config", "", "path to a p2p config file, for decentralized mode")
+		genKey          = flag.Bool("gen-network-key", false, "print a fresh p2p network key and exit")
+		advertise       = flag.String("advertise", "", "host:port other nodes should use to reach this one")
+		cidr            = flag.Int("cidr", 24, "prefix length for this device's mesh address")
+		interval        = flag.Duration("sync-interval", 15*time.Second, "how often to re-sync network state")
+		showKey         = flag.Bool("show-key", false, "print this device's public key and exit")
+		panicNow        = flag.Bool("panic", false, "DURESS: revoke this device network-wide and destroy its keys (irreversible; the device must be re-enrolled)")
+		quarant         = flag.String("quarantine", "", "cut off the named device until restored (needs admin/revoke rights)")
+		restoreD        = flag.String("restore", "", "lift the named device's quarantine (needs admin/revoke rights)")
+		useRelay        = flag.Bool("relay", true, "fall back to relaying WireGuard through the coordinator (or, in decentralized mode, through libp2p) for peers that can't be reached directly")
+		enrollURL       = flag.String("enroll", "", "enroll this device by signing in with GitHub/Google/Microsoft at this enrollment server (with -name; optional -for-roles)")
+		storeDir        = flag.String("storage-dir", "", "make this device a cloud storage node, keeping encrypted chunks in this directory")
+		storeAddr       = flag.String("storage-listen", "", "address the storage node listens on; use this device's mesh IP, e.g. 10.44.0.5:7070")
+		ctlSocket       = flag.String("control-socket", "", "where the agent serves its local control API, for the desktop app and -chat/-panic (default: agent.sock in the state dir)")
+		ctlOwner        = flag.String("control-owner", "", "user (name or uid) who may use the control socket; the agent runs as root, the desktop app as you")
+		btSpec          = flag.String("bluetooth", "auto", "gossip network state over Bluetooth when IP is down (decentralized mode): auto (if an adapter is up), off, or an adapter like hci0")
+		shareGW         = flag.Bool("share", true, "forward the netshares (host, port, subnet) the policy routes through this device; -share=false refuses all")
+		allowExit       = flag.Bool("allow-exit", false, "consent to being an exit: forward allowed devices' internet traffic through this device's connection (off: an admin can't make you one)")
+		useExit         = flag.String("exit", "", "send this device's internet traffic through the named exit share")
+		energyCfg       = flag.String("energy", "", "measure this machine's power and keep upkeep statements, with the settings in this JSON file (price per kWh, meter: shelly/tasmota/fritz/ipmi/nut/command/estimate, wear, split)")
+		apCancel        = flag.Bool("autopanic-cancel", false, "tell the running agent all is well: stops autopanic countdowns")
+		apStatus        = flag.Bool("autopanic", false, "show this device's autopanic settings and any countdowns")
+		resList         = flag.Bool("resources", false, "list the exclusive resources (a shared gaming PC…) you can book, who has them, and the bookings")
+		resBook         = flag.String("book", "", "book an exclusive resource: NAME or NAME:MINUTES (default 60), now or -at")
+		resAt           = flag.String("at", "", "with -book: start at \"YYYY-MM-DD HH:MM\" local time")
+		resFree         = flag.String("release", "", "release a booking (its ID)")
+		pairDev         = flag.Bool("pair", false, "add a device to your identity (on your main device): shows a QR code to scan with it")
+		joinCode        = flag.String("join", "", "join your identity with the code from your main device (-pair there); needs -name")
+		guardList       = flag.String("guardians", "", "on your main device: split your identity among these other people's devices (comma-separated)")
+		guardK          = flag.Int("guardians-k", 0, "with -guardians: how many guardians it takes to bring your identity back (default: a majority)")
+		guardShow       = flag.Bool("guardians-show", false, "show your guardians and the shares this device keeps for others")
+		release         = flag.String("release-share", "", "as a guardian: hand your share to the recovering device showing this code")
+		relFor          = flag.String("release-share-for", "", "with -release-share: whose share (when you keep several)")
+		recoverIdentity = flag.Bool("recover-identity", false, "bring your identity back onto this new device with your guardians' help (with -name and -coordinator)")
+		pairRoles       = flag.String("pair-roles", "", "with -pair or -join: roles for the device, comma-separated (default: what it asks for)")
+		jobExit         = flag.String("job-exit", "", "open a way out through this device for one of your jobs on another host: prints its config (needs -allow-exit on the running agent)")
+		jobClose        = flag.String("close-job-exit", "", "close a job exit (its name)")
+		jobAttach       = flag.String("attach-job", "", "(host, root) give the network namespace at this path the job exit in -job-config: its only way out")
+		jobConfig       = flag.String("job-config", "", "with -attach-job: the job exit config (JSON from -job-exit)")
+		sbUser          = flag.String("sandbox-user", "", "run others' granted jobs here, in rootless containers as this dedicated account (see COMPUTE.md)")
+		sbPodman        = flag.String("sandbox-podman", "podman", "with -sandbox-user: the podman binary")
+		offerComp       = flag.String("offer-compute", "", "offer compute: JSON {cpus, memory_mb, max_minutes, gpu, concurrent, images}, or off; grant it with -grant @compute")
+		runOn           = flag.String("run", "", "run a job on this host (a device name): -image IMAGE [-egress] [-gpu] [-minutes N] -- command…")
+		runImage        = flag.String("image", "", "with -run: the container image")
+		runEgress       = flag.Bool("egress", false, "with -run: give the job internet, through this device's own line")
+		runGPU          = flag.Bool("gpu", false, "with -run: the host's GPU")
+		runMins         = flag.Int("minutes", 0, "with -run: how long at most (default: the host's limit)")
+		jobsList        = flag.Bool("jobs", false, "list your jobs on all hosts")
+		jobLogs         = flag.String("job-logs", "", "a job's output: HOST/ID")
+		jobStop         = flag.String("stop-job", "", "stop a job: HOST/ID")
+		aiCfg           = flag.String("ai", "", "share this machine's AI endpoint fairly: a JSON file {listen, upstream, concurrent, requests_per_day}; offer the listen address as a share")
+		zkPut           = flag.String("zk-put", "", "store a file in the zero-knowledge cloud: encrypted here, coded k-of-n over the storage nodes")
+		zkGet           = flag.String("zk-get", "", "fetch a file from the zero-knowledge cloud (to -o, or stdout)")
+		zkOut           = flag.String("o", "", "with -zk-get: write to this file")
+		zkName          = flag.String("zk-name", "", "with -zk-put: the name to store it under (default: the file's base name)")
+		zkLs            = flag.Bool("zk-ls", false, "list your files in the zero-knowledge cloud")
+		zkRm            = flag.String("zk-rm", "", "delete a file from the zero-knowledge cloud")
+		zkCheck         = flag.Bool("zk-check", false, "challenge every storage node to prove it still holds its pieces, and rebuild lost ones")
+		zkNodes         = flag.String("zk-nodes", os.Getenv("RATLINES_STORAGE_NODES"), "storage nodes for the zero-knowledge cloud, comma-separated URLs (env RATLINES_STORAGE_NODES)")
+		zkK             = flag.Int("zk-k", 3, "pieces needed to rebuild (k)")
+		zkM             = flag.Int("zk-m", 2, "extra pieces: how many nodes may vanish (n-k)")
+		offList         = flag.Bool("offers", false, "list what this machine offers, its grants and their use")
+		offAdd          = flag.String("add-offer", "", "offer a share from this machine: a netshare as JSON, e.g. '{\"name\":\"jellyfin\",\"kind\":\"port\",\"target\":\"192.168.1.20\",\"ports\":[\"8096/tcp\"]}'")
+		offDel          = flag.String("remove-offer", "", "stop offering a share (and drop its grants)")
+		grShare         = flag.String("grant", "", "grant an offered share (its name) -to someone")
+		grTo            = flag.String("to", "", "with -grant: owner IDs (user:…), device:NAME or roles, comma-separated")
+		grQuota         = flag.Int64("quota-mb", 0, "with -grant: megabytes per -period (0: no quota)")
+		grPeriod        = flag.String("period", "month", "with -grant: day or month")
+		grExpires       = flag.Duration("expires", 0, "with -grant: how long it lasts (e.g. 720h; 0: until revoked)")
+		grRevoke        = flag.String("revoke-grant", "", "revoke a grant (its ID)")
+		resOffer        = flag.String("offer", "", "on/off: offer this machine (an exclusive resource) to others while nobody is at it")
+		chatCmd         = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
 		signCert      = flag.Bool("sign-cert", false, "sign a device certificate (owner operation)")
@@ -149,11 +152,22 @@ func main() {
 		fatal(logger, err)
 	}
 
-	if *backupTo != "" || *recoverID {
-		if *recoverID {
-			err = runRecover(dir, flag.Args(), *overwrite)
-		} else {
-			err = runBackup(dir, *backupTo, *backupK)
+	if *guardList != "" || *guardShow || *release != "" || *recoverIdentity {
+		var err error
+		sock := controlSocket(dir, *ctlSocket)
+		switch {
+		case *recoverIdentity:
+			var rs []string
+			for _, r := range strings.Split(*pairRoles, ",") {
+				if r = strings.TrimSpace(r); r != "" {
+					rs = append(rs, r)
+				}
+			}
+			err = runRecoverIdentity(*server, *name, dir, rs)
+		case *release != "":
+			err = runRelease(sock, *release, *relFor)
+		default:
+			err = runGuardians(sock, *guardList, *guardK)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -374,8 +388,9 @@ func main() {
 		gw := mesh.NewGateway(*iface)
 		gw.AllowExit = *allowExit
 		gw.ListenPort = listenPort
+		gw.OpenPorts = []int{agent.GuardianPort}
 		if *sbUser != "" {
-			gw.OpenPorts = []int{agent.JobPort}
+			gw.OpenPorts = append(gw.OpenPorts, agent.JobPort)
 		}
 		gateway = gw
 	}
@@ -451,6 +466,12 @@ func main() {
 	}
 	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
 		api.Pair = (&agent.Pairing{Src: hs, StateDir: dir}).API()
+		gstore := guardian.Store{Dir: dir}
+		api.Guardians = (&agent.Guardians{N: n, Src: hs, StateDir: dir, Store: gstore}).API()
+		if ga, err := cert.NewTrustAnchors([]string{hs.DeviceCert().Anchor()}); err == nil {
+			gh := &agent.GuardianHost{N: n, Self: *hs.DeviceCert(), Anchors: ga, Store: gstore, Logger: logger}
+			go gh.Serve(ctx)
+		}
 		jc := &agent.JobClient{N: n, Src: hs, Offers: offers}
 		api.Jobs = jc.API()
 		go jc.Sweep(ctx)
@@ -458,7 +479,7 @@ func main() {
 			if offers == nil {
 				fatal(logger, fmt.Errorf("-sandbox-user needs this device to forward (not -share=false)"))
 			}
-			anchors, err := cert.NewTrustAnchors([]string{hs.DeviceCert().Issuer})
+			anchors, err := cert.NewTrustAnchors([]string{hs.DeviceCert().Anchor()})
 			if err != nil {
 				fatal(logger, err)
 			}

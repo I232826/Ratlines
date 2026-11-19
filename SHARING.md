@@ -309,8 +309,9 @@ a VM with GPU passthrough. These are **exclusive resources**:
     Built: owner certificates (anchor → owner key → device), login
     enrollment once per login (refused right after sign-in otherwise),
     QR pairing (`ratlines-agent -pair` on the main device, `-join <code>`
-    on the new one; the coordinator only sees the secret's hash).
-    Next: guardians, certificate login for the web cloud.
+    on the new one; the coordinator only sees the secret's hash);
+    guardians replace the passphrase backup (`-guardians`, `-release-share`,
+    `-recover-identity`). Next: certificate login for the web cloud.
 8b. Onion routing in the mesh: three-hop circuits with layered
     encryption, chosen by latency among nearby peers; hidden services so
     client and server never learn each other's address; no exits to the

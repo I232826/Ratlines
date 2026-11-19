@@ -3,7 +3,10 @@
 #
 #   laptop runs -enroll -> a "browser" signs in and confirms the code ->
 #   laptop gets a cert + mesh IP -> joins the mesh with no token at all.
-#   An identity that isn't allowed gets nothing.
+#   The laptop holds the owner identity: a second device joins by QR code,
+#   and the login can't enroll again. An identity that isn't allowed gets
+#   nothing. Guardians (bob, carol) bring the identity back onto a new
+#   device after everything's lost.
 #
 # Requires: docker, the wireguard kernel module, a Go toolchain.
 set -uo pipefail
@@ -24,7 +27,7 @@ cleanup() {
     for f in "$WORK"/*.out; do [ -f "$f" ] && sed "s|^|  [$(basename "$f")] |" "$f" | tail -8; done
   fi
   echo; echo "--- cleaning up ---"
-  for c in coord idp srv laptop mallory second again browser; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
+  for c in coord idp srv laptop mallory second again browser bob carol phoenix; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
   docker network rm "$NET" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -83,7 +86,9 @@ cat > "$WORK/enroll.json" <<JSON
                           "web_base": "http://$P-idp:9000", "api_base": "http://$P-idp:9000"}},
  "signing_key_dir": "/work/enrollkey",
  "mesh_cidr": "10.44.0.0/24",
- "allow": [{"identity": "github:anyrat", "roles": ["desktop"]}]}
+ "allow": [{"identity": "github:anyrat", "roles": ["desktop"]},
+           {"identity": "github:bob", "roles": ["desktop"]},
+           {"identity": "github:carol", "roles": ["desktop"]}]}
 JSON
 
 echo "=== fake GitHub, coordinator with enrollment, srv ==="
@@ -169,6 +174,57 @@ check "no confirm form for an identity that isn't allowed" yes grep -q "NO-CONFI
 check "the refusal names the identity an admin could allow" yes grep -q "github:mallory" "$WORK/mallory.out"
 check "no certificate for mallory" yes bash -c "sleep 3; [ ! -e '$WORK/mallory/device.cert' ]"
 check "not registered" yes bash -c "! jq -e '.devices[] | select(.name==\"sneaky\")' '$WORK/network.json'"
+
+echo
+echo "=== guardians: everything's lost, two friends bring the identity back ==="
+set_user() {
+  docker exec "$P-idp" sh -c "wget -q -O- --post-data= 'http://localhost:9000/set-user?login=$1'" >/dev/null 2>&1 \
+    || docker run --rm --network "$NET" "$IMAGE" curl -s -X POST "http://$P-idp:9000/set-user?login=$1" >/dev/null
+}
+# enroll_person LOGIN DEVICE: sign in as LOGIN, enroll DEVICE, start its agent
+enroll_person() {
+  set_user "$1"; mkdir -p "$WORK/$2"
+  docker run -d --name "$P-$2" --network "$NET" -v "$WORK/$2:/state" "$IMAGE" \
+    ratlines-agent -state-dir /state -enroll "http://$P-coord:8080" -name "$2" >/dev/null || return 1
+  eventually 10 bash -c "docker logs $P-$2 2>&1 | grep -q /v1/enroll/login/" || return 1
+  browser "$(docker logs "$P-$2" 2>&1 | grep -o 'http://[^ ]*/v1/enroll/login/[0-9a-f]*' | head -1)" > "$WORK/$2-enroll.out" 2>&1
+  eventually 10 bash -c "[ -s '$WORK/$2/device.cert' ]" || return 1
+  docker rm -f "$P-$2" >/dev/null
+  docker run -d --name "$P-$2" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/$2:/state" \
+    "$IMAGE" ratlines-agent -name "$2" -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 \
+    -advertise "$P-$2:51820" -sync-interval 2s >/dev/null
+}
+check "bob enrolls his PC" yes enroll_person bob bob
+check "carol enrolls hers" yes enroll_person carol carol
+check "bob's PC is on the mesh" yes eventually 20 docker exec "$P-bob" ping -c 1 -W 2 10.44.0.1
+check "carol's PC is on the mesh" yes eventually 20 docker exec "$P-carol" ping -c 1 -W 2 10.44.0.1
+check "the owner's own devices can't be guardians" no docker exec "$P-laptop" ratlines-agent -state-dir /state -guardians second,bob
+check "two devices of one person can't both be" no docker exec "$P-laptop" ratlines-agent -state-dir /state -guardians bob,bob -guardians-k 2
+check "the laptop picks bob and carol, both needed" yes eventually 20 bash -c "docker exec $P-laptop ratlines-agent -state-dir /state -guardians bob,carol -guardians-k 2 > '$WORK/guardians.out' 2>&1"
+check "bob keeps a share (sealed, in his state)" yes bash -c "docker run --rm -v '$WORK/bob:/state' $IMAGE sh -c 'ls /state/guardian/ | grep -q .'"
+check "carol keeps one" yes bash -c "docker run --rm -v '$WORK/carol:/state' $IMAGE sh -c 'ls /state/guardian/ | grep -q .'"
+
+# Everything of the owner's is gone: a new device, empty.
+docker rm -f "$P-laptop" "$P-second" >/dev/null 2>&1
+mkdir -p "$WORK/phoenix"
+docker run -d --name "$P-phoenix" --network "$NET" -v "$WORK/phoenix:/state" "$IMAGE" \
+  ratlines-agent -state-dir /state -recover-identity -name phoenix -coordinator "http://$P-coord:8080" >/dev/null || exit 1
+check "the new device shows a code" yes eventually 10 bash -c "docker logs $P-phoenix 2>&1 | grep -qE '^ +[A-Z2-7]{3}-[A-Z2-7]{3}'"
+RCODE=$(docker logs "$P-phoenix" 2>&1 | grep -oE '^ +[A-Z2-7]{3}-[A-Z2-7]{3}' | tr -d ' ' | head -1)
+check "a wrong code releases nothing" no docker exec "$P-bob" ratlines-agent -state-dir /state -release-share AAA-AAA
+check "bob releases his share" yes docker exec "$P-bob" ratlines-agent -state-dir /state -release-share "$RCODE"
+check "one share isn't enough" no bash -c "sleep 5; docker logs $P-phoenix 2>&1 | grep -q 'identity is back'"
+check "carol releases hers (typed loosely)" yes docker exec "$P-carol" ratlines-agent -state-dir /state -release-share "$(echo "$RCODE" | tr 'A-Z' 'a-z' | tr -d -)"
+check "the identity is back" yes eventually 15 bash -c "docker logs $P-phoenix 2>&1 | grep -q 'identity is back'"
+docker logs "$P-phoenix" > "$WORK/phoenix.out" 2>&1
+check "the new device holds the owner key" yes bash -c "docker run --rm -v '$WORK/phoenix:/state' $IMAGE sh -c 'test -s /state/owner.key && test -s /state/owner.cert'"
+check "its certificate is signed by the recovered owner key" yes bash -c "docker run --rm -v '$WORK/phoenix:/state' $IMAGE cat /state/device.cert | jq -e '.delegation.issuer == \"$ENROLL_KEY\" and .issuer == .delegation.key'"
+check "registered by the owner" yes bash -c "jq -e '.devices[] | select(.name==\"phoenix\" and (.enrolled_by | startswith(\"owner:\")))' '$WORK/network.json'"
+docker rm -f "$P-phoenix" >/dev/null
+docker run -d --name "$P-phoenix" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/phoenix:/state" \
+  "$IMAGE" ratlines-agent -name phoenix -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 \
+  -advertise "$P-phoenix:51820" -sync-interval 2s >/dev/null || exit 1
+check "phoenix -> srv over the mesh" yes eventually 20 docker exec "$P-phoenix" ping -c 2 -W 2 10.44.0.1
 
 echo
 echo "======================================="

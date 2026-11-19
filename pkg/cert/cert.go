@@ -264,3 +264,12 @@ func (sr SignedRecord) VerifyRecord(ta TrustAnchors) error {
 	}
 	return nil
 }
+
+// Anchor is the trust anchor a certificate leads back to: its issuer, or
+// for a device certified by its owner's key, the owner certificate's.
+func (c Certificate) Anchor() string {
+	if c.Delegation != nil {
+		return c.Delegation.Issuer
+	}
+	return c.Issuer
+}

@@ -312,6 +312,7 @@ type Server struct {
 	activity  map[string]time.Time        // by mesh IP
 	holdSince map[string]time.Time        // by booking ID
 	pairs     pairSlots
+	recovers  recoverSlots
 	lastSeen  map[string]time.Time
 	// restoredAt restarts a device's dead-man's switch on restore
 	// without faking a check-in in lastSeen.
@@ -482,6 +483,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/resources", s.handleResources)
 	mux.HandleFunc("/v1/pair", s.handlePair)
 	mux.HandleFunc("/v1/pair/", s.handlePair)
+	mux.HandleFunc("/v1/recover", s.handleRecover)
+	mux.HandleFunc("/v1/recover/", s.handleRecover)
 	mux.HandleFunc("/v1/bookings", s.handleBookings)
 	mux.HandleFunc("/v1/bookings/", s.handleBookings)
 	mux.HandleFunc("/v1/relay", s.handleRelay)
