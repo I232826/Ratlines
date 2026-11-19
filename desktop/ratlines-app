@@ -1247,6 +1247,21 @@ class JobsPage(Page):
 
 
 
+def joystick_name(path):
+    try:
+        with open(f"/sys/class/input/{os.path.basename(path)}/device/name") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def is_controller(name):
+    """Real controllers only: not motion sensors, touchpads or the virtual
+    pointers remote-desktop tools make, which show up as joysticks too."""
+    skip = ("Motion Sensors", "Touchpad", "Mouse", "libvirtualhid", "Tunnelrat", "Ratlines")
+    return bool(name) and not any(s in name for s in skip)
+
+
 class PlayerWindow(Adw.Window):
     """A play session (COMPUTE.md): the picture from a shared gaming machine,
     decoded here; mouse and keyboard go back to it. Only the holder of the
@@ -1270,7 +1285,9 @@ class PlayerWindow(Adw.Window):
         self.pad = {"t": "pad", "buttons": 0, "lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0, "hx": 0, "hy": 0}
         self.closed = False
         for js in sorted(glob.glob("/dev/input/js*")):
-            threading.Thread(target=self.joystick, args=(js,), daemon=True).start()
+            name = joystick_name(js)
+            if is_controller(name):
+                threading.Thread(target=self.joystick, args=(js, name), daemon=True).start()
         threading.Thread(target=self.stream, daemon=True).start()
 
     # --- picture
@@ -1429,13 +1446,21 @@ class PlayerWindow(Adw.Window):
         keys.connect("key-released", lambda _c, kv, _code, _st: self.key(kv, False))
         self.picture.add_controller(keys)
 
-    def joystick(self, path):
-        """A physical controller (Linux joystick API, Xbox layout as the
-        kernel's xpad driver reports it) drives the session's pad."""
+    def joystick(self, path, name):
+        """A physical controller (Linux joystick API) drives the session's
+        pad, mapped to Xbox positions."""
         try:
             f = open(path, "rb")
         except OSError:
             return
+        # Joystick button number → pad bit (A, B, X, Y, LB, RB, View, Menu,
+        # Home, L3, R3 = bits 0…10). Xbox pads (xpad) report them in that
+        # order; Sony's (hid-playstation) as Cross, Circle, Triangle, Square,
+        # L1, R1, L2, R2, Create, Options, PS, L3, R3.
+        if "Sony" in name or "DualSense" in name or "DualShock" in name or "Wireless Controller" in name:
+            bits = {0: 0, 1: 1, 2: 3, 3: 2, 4: 4, 5: 5, 8: 6, 9: 7, 10: 8, 11: 9, 12: 10}
+        else:
+            bits = {i: i for i in range(11)}
         axis = {0: "lx", 1: "ly", 3: "rx", 4: "ry"}
         with f:
             while not self.closed:
@@ -1445,8 +1470,11 @@ class PlayerWindow(Adw.Window):
                 _t, value, typ, num = struct.unpack("<IhBB", ev)
                 typ &= 0x7F  # without JS_EVENT_INIT
                 p = self.pad
-                if typ == 1 and num < 11:
-                    p["buttons"] = p["buttons"] | (1 << num) if value else p["buttons"] & ~(1 << num)
+                if typ == 1:
+                    if num not in bits:
+                        continue
+                    bit = 1 << bits[num]
+                    p["buttons"] = p["buttons"] | bit if value else p["buttons"] & ~bit
                 elif typ == 2:
                     if num in axis:
                         p[axis[num]] = value / 32767
