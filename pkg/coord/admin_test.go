@@ -344,3 +344,38 @@ func TestDeviceCertInfo(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminProfile(t *testing.T) {
+	srv := NewServer(testNetwork(), "secret", "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	var got struct {
+		Features struct {
+			Preset  string `json:"preset"`
+			Onion   bool   `json:"onion"`
+			Credits bool   `json:"credits"`
+		} `json:"features"`
+	}
+	resp, _ := adminGet(ts, "/v1/admin/profile", "secret")
+	json.NewDecoder(resp.Body).Decode(&got)
+	resp.Body.Close()
+	if got.Features.Preset != "friends" || got.Features.Onion {
+		t.Fatalf("default profile: %+v", got)
+	}
+	if resp, _ := adminPut(ts, "/v1/admin/profile", "", map[string]any{"preset": "community"}); resp.StatusCode != 401 {
+		t.Errorf("unauthenticated change: %s", resp.Status)
+	}
+	if resp, _ := adminPut(ts, "/v1/admin/profile", "secret", map[string]any{"attestation": true}); resp.StatusCode != 400 {
+		t.Errorf("attestation without verification: %s", resp.Status)
+	}
+	resp, _ = adminPut(ts, "/v1/admin/profile", "secret", map[string]any{"preset": "community", "onion": false})
+	json.NewDecoder(resp.Body).Decode(&got)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || got.Features.Preset != "community" || got.Features.Onion || !got.Features.Credits {
+		t.Fatalf("community without onion: %s %+v", resp.Status, got)
+	}
+	// Devices see it in their view of the network.
+	if f := FilterFor(srv.net, "pc").Policy.Profile.Features(); f.Preset != "community" {
+		t.Fatalf("device view: %+v", f)
+	}
+}

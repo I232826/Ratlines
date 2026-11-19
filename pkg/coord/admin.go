@@ -18,6 +18,7 @@ func (s *Server) adminHandler() http.Handler {
 	mux.HandleFunc("/v1/admin/devices", s.handleAdminDevices)
 	mux.HandleFunc("/v1/admin/devices/", s.handleAdminDevice)
 	mux.HandleFunc("/v1/admin/policy", s.handleAdminPolicy)
+	mux.HandleFunc("/v1/admin/profile", s.handleAdminProfile)
 	mux.HandleFunc("/v1/admin/handouts", s.handleAdminHandouts)
 	mux.HandleFunc("/v1/admin/upkeep", s.handleAdminUpkeep)
 	mux.HandleFunc("/v1/admin/resources", s.handleAdminResources)
@@ -516,4 +517,44 @@ func (s *Server) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+// handleAdminProfile reads or sets the network's profile (roles/profile.go):
+// GET {profile, features}; PUT a profile.
+func (s *Server) handleAdminProfile(w http.ResponseWriter, r *http.Request) {
+	if !s.adminAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+	case http.MethodPut:
+		var p roles.Profile
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&p); err != nil {
+			http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := p.Validate(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		s.net.Policy.Profile = p
+		s.mu.Unlock()
+		if s.statePath != "" {
+			if err := s.saveState(); err != nil {
+				http.Error(w, "saved in memory, but writing the state file failed", http.StatusInternalServerError)
+				return
+			}
+		}
+		s.broadcast(Event{Type: "policy", Data: map[string]string{"profile": p.Features().Preset}})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.mu.RLock()
+	p := s.net.Policy.Profile
+	s.mu.RUnlock()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"profile": p, "features": p.Features()})
 }

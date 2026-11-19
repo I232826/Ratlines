@@ -110,6 +110,9 @@ type Policy struct {
 	// Grants are machines' own grants for the shares they offer
 	// (grant.go), as they announced them.
 	Grants []Grant `json:"grants,omitempty"`
+	// Profile is what kind of network this is: which protections for
+	// strangers are on (profile.go).
+	Profile Profile `json:"profile,omitzero"`
 }
 
 // Lookup returns the named role, or false if it isn't defined.
@@ -126,6 +129,9 @@ func (p Policy) Lookup(name string) (Role, bool) {
 // names must be unique and non-empty, and every role referenced by a
 // rule must exist.
 func (p Policy) Validate() error {
+	if err := p.Profile.Validate(); err != nil {
+		return err
+	}
 	seen := make(map[string]bool, len(p.Roles))
 	for _, r := range p.Roles {
 		if r.Name == "" {

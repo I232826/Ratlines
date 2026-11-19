@@ -83,6 +83,7 @@ const App = {
     if (hash === '#/login') return this.renderLogin();
     if (hash === '#/nodes') return this.renderPage('nodes', renderNodes);
     if (hash === '#/roles') return this.renderPage('roles', renderRoles);
+    if (hash === '#/profile') return this.renderPage('profile', renderProfile);
     if (hash === '#/netshares') return this.renderPage('netshares', renderNetshares);
     if (hash === '#/upkeep') return this.renderPage('upkeep', renderUpkeep);
     if (hash === '#/resources') return this.renderPage('resources', renderResources);
@@ -133,6 +134,7 @@ const App = {
       ['#/', 'Dashboard'],
       ['#/nodes', 'Nodes'],
       ['#/roles', 'Roles'],
+      ['#/profile', 'Profile'],
       ['#/netshares', 'Netshares'],
       ['#/upkeep', 'Upkeep'],
       ['#/resources', 'Resources'],
@@ -1170,6 +1172,68 @@ async function renderUpkeep(container) {
             name(p.owner) + (p.host ? ' (host)' : '') + ': ' + money(p.amount, st.currency))))));
     container.appendChild(card);
   });
+}
+
+// --- Profile: what kind of network this is (friends / community), and
+// each protection for strangers on its own (roles/profile.go).
+const PROFILE_FEATURES = [
+  ['verification', 'Verification', 'Verifiers vouch that owner keys are real, known people. Needed for shared purchases and hosting others\' hardware.'],
+  ['onion', 'Onion routing', 'Services that don\'t need low latency go over three-hop circuits, so client and server don\'t learn each other\'s address.'],
+  ['attestation', 'Address attestation', 'A node\'s real address counts only when servers of three verified people confirm it. Needs verification.'],
+  ['credits', 'Prepaid credits', 'Others\' resources are paid for with credits topped up beforehand, with price ceilings. Empty means access stops.'],
+  ['community_alerts', 'Community alerts', 'The owner of a lost device may alert others in the network. Off: alerts reach only the owner\'s own devices.'],
+];
+
+async function renderProfile(container) {
+  const { el } = this;
+  const cur = await this.api('/v1/admin/profile');
+  container.innerHTML = '';
+  container.appendChild(el('h1', null, 'Profile'));
+  container.appendChild(el('p', { className: 'ap-hint' },
+    'Friends: a private network of a few people, with none of these on. Community: strangers, with all of them on. ' +
+    'Each can be set on its own on top. Identity by certificates only is always on.'));
+  const prof = Object.assign({}, cur.profile || {});
+  const preset = el('select', null, ...['friends', 'community'].map(p => el('option', { value: p }, p)));
+  preset.value = cur.features.preset;
+  const rows = [];
+  const draw = () => {
+    const base = preset.value === 'community';
+    rows.forEach(({ key, box, note }) => {
+      const set = prof[key];
+      box.checked = set === undefined ? base : set;
+      note.textContent = set === undefined ? '(from the preset)' : '(set here)';
+    });
+  };
+  const card = el('div', { className: 'role-card' },
+    el('div', { className: 'meta' }, el('label', null, 'Preset ', preset)));
+  PROFILE_FEATURES.forEach(([key, title, hint]) => {
+    const box = el('input', { type: 'checkbox' });
+    const note = el('span', { style: 'color:var(--text-dim);margin-left:.4rem;font-size:.8rem' });
+    box.addEventListener('change', () => { prof[key] = box.checked; draw(); });
+    const reset = el('button', { className: 'btn btn-sm', onClick: () => { delete prof[key]; draw(); } }, 'Use preset');
+    rows.push({ key, box, note });
+    card.appendChild(el('div', { style: 'margin-top:.8rem' },
+      el('label', { style: 'font-weight:600' }, box, ' ', title), note, ' ', reset,
+      el('div', { style: 'color:var(--text-dim);font-size:.85rem;margin:.2rem 0 0 1.6rem' }, hint)));
+  });
+  const attesters = el('select', null, ...[2, 1].map(n => el('option', { value: n }, String(n))));
+  attesters.value = String(cur.features.attesters_per_person);
+  card.appendChild(el('div', { style: 'margin-top:.8rem' },
+    el('label', null, 'Servers per person that may confirm addresses ', attesters)));
+  const msg = el('span', { style: 'margin-left:.8rem' });
+  card.appendChild(el('div', { style: 'margin-top:1rem' },
+    el('button', { className: 'btn-primary', onClick: async () => {
+      const next = Object.assign({}, prof, { preset: preset.value, attesters_per_person: Number(attesters.value) });
+      try {
+        await this.api('/v1/admin/profile', { method: 'PUT', body: JSON.stringify(next) });
+        msg.textContent = 'Saved';
+      } catch (e) {
+        msg.textContent = e.message || String(e);
+      }
+    }}, 'Save'), msg));
+  preset.addEventListener('change', draw);
+  draw();
+  container.appendChild(card);
 }
 
 // --- Resources: exclusive hardware (a shared gaming PC), who holds it, bookings.

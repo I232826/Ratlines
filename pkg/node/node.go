@@ -361,6 +361,8 @@ type Status struct {
 	LastError  string       `json:"last_error,omitempty"`
 	CutOff     string       `json:"cut_off,omitempty"` // "revoked" or "quarantined"
 	Peers      []PeerStatus `json:"peers"`
+	// Profile is the network's settings in force (roles/profile.go).
+	Profile roles.Features `json:"profile"`
 }
 
 // Status reports this node's current state: identity, sync health, and
@@ -375,6 +377,7 @@ func (n *Node) Status() Status {
 	if n.link != nil && n.link.Userspace() {
 		st.WireGuard = "wireguard-go"
 	}
+	st.Profile = state.Policy.Profile.Features()
 	if me, ok := state.Device(n.cfg.DeviceName); ok {
 		st.MeshIP, st.Roles = me.MeshIP, me.Roles
 		switch {

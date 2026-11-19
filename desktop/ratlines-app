@@ -1861,15 +1861,66 @@ class AdminPage(Page):
             self.body.append(notice("Admin needs a coordinator. In decentralized mode, roles live in each device's p2p.json, "
                                     "and quarantine/revoke are on the Devices page.", "info"))
             return
-        run(lambda: (agent("GET", "/admin/policy"), agent("GET", "/admin/revoked"), agent("GET", "/admin/devices")), self.show, self.fail)
+        run(lambda: (agent("GET", "/admin/policy"), agent("GET", "/admin/revoked"), agent("GET", "/admin/devices"), agent("GET", "/admin/profile")),
+            self.show, self.fail)
 
     def fail(self, msg, status):
         clear(self.body)
         self.body.append(notice("This device isn't an admin." if status in (401, 403) else msg, "warn"))
 
+    PROFILE_FEATURES = [
+        ("verification", "Verification", "Verifiers vouch that owner keys are real, known people."),
+        ("onion", "Onion routing", "Services that don't need low latency go over three-hop circuits."),
+        ("attestation", "Address attestation", "Addresses count when servers of three verified people confirm them."),
+        ("credits", "Prepaid credits", "Others' resources are paid with credits topped up beforehand."),
+        ("community_alerts", "Community alerts", "Owners of lost devices may alert others in the network."),
+    ]
+
+    def show_profile(self, cur):
+        self.body.append(label("Profile", ("section",)))
+        self.body.append(label("Friends: a few people, none of these on. Community: strangers, all on. "
+                               "Each can be set on its own; certificates-only identity is always on.", ("dim",), wrap=True))
+        prof = dict(cur.get("profile") or {})
+        feats = cur.get("features") or {}
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        preset = Adw.ComboRow(title="Preset", model=Gtk.StringList.new(["friends", "community"]))
+        preset.set_selected(1 if feats.get("preset") == "community" else 0)
+        lst.append(preset)
+        switches = {}
+        for key, title, hint in self.PROFILE_FEATURES:
+            row = Adw.SwitchRow(title=title, subtitle=hint)
+            row.set_active(bool(feats.get(key)))
+            switches[key] = row
+            lst.append(row)
+        self.body.append(lst)
+
+        def save(*_):
+            base = preset.get_selected() == 1
+            nxt = {"preset": "community" if base else "friends"}
+            if prof.get("attesters_per_person"):
+                nxt["attesters_per_person"] = prof["attesters_per_person"]
+            for key, row in switches.items():
+                if row.get_active() != base:  # only what differs from the preset
+                    nxt[key] = row.get_active()
+            run(lambda: agent("PUT", "/admin/profile", nxt), lambda _r: (self.win.toast("Profile saved"), self.refresh()),
+                lambda m, _s: self.win.toast(m))
+
+        def preset_changed(*_):
+            base = preset.get_selected() == 1
+            for row in switches.values():
+                row.set_active(base)
+
+        preset.connect("notify::selected", preset_changed)
+        b = pill_button("Save profile", primary=True)
+        b.set_halign(Gtk.Align.START)
+        b.connect("clicked", save)
+        self.body.append(b)
+
     def show(self, result):
-        policy, revoked, devices = result
+        policy, revoked, devices, profile = result
         clear(self.body)
+        self.show_profile(profile or {})
         self.body.append(label("Roles", ("section",)))
         counts = {}
         for d in devices:
