@@ -16,11 +16,15 @@
 package mobile
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -105,6 +109,7 @@ type session struct {
 	fwd      *relay.Forwarder
 	api      http.Handler
 	guard    *agent.Guard
+	jobs     *agent.JobClient
 	routes   []string // what the VPN was set up with
 	done     chan struct{}
 }
@@ -256,6 +261,8 @@ func (e *Engine) do(r Request) (any, error) {
 		return e.api(r.Method, r.Path, r.Body)
 	case "logs":
 		return e.logs.String(), nil
+	case "play":
+		return e.play(r.Body)
 	}
 	return nil, fmt.Errorf("unknown op %q", r.Op)
 }
@@ -555,6 +562,12 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 	api.AfterPanic = func() { e.afterPanic(api.Mode) }
 	api.Netshares = func() any { return agent.Netshares(s.node, s.cfg.Exit) }
 	api.Resources = agent.NewResources(s.ctx, s.node, s.src, e.dir)
+	if hs, ok := s.src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
+		// A phone can't be a job's or session's way out (Android can't
+		// forward), so it runs and plays without one of its own.
+		s.jobs = &agent.JobClient{N: s.node, Src: hs}
+		api.Jobs = s.jobs.API()
+	}
 	// Autopanic: every trigger, fed by the app's events (unlocks, SIM, ...).
 	s.guard = agent.NewGuard(s.node, api, agent.AllTriggers, e.logger)
 	s.guard.Wipe = func() { e.afterPanic("") }
@@ -755,4 +768,71 @@ func sameRoutes(a, b []string) bool {
 	slices.Sort(x)
 	slices.Sort(y)
 	return slices.Equal(x, y)
+}
+
+// --- play sessions
+
+// play opens a play session on a host (agent.JobClient.Play) and offers
+// its stream to the app on a loopback port, for one connection that first
+// sends the token: no other app on the phone can attach to it. Mesh
+// addresses are reachable from this app only without an exit chosen
+// (with one, the app is outside its own VPN).
+func (e *Engine) play(body json.RawMessage) (any, error) {
+	var req struct {
+		Host     string   `json:"host"`
+		Resource string   `json:"resource"`
+		Codecs   []string `json:"codecs"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.Host == "" || req.Resource == "" {
+		return nil, errors.New("play: host and resource")
+	}
+	e.mu.Lock()
+	var jc *agent.JobClient
+	if e.sess != nil {
+		jc = e.sess.jobs
+	}
+	e.mu.Unlock()
+	if jc == nil {
+		return nil, errors.New("play sessions need a connection to a coordinator")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	remote, err := jc.Play(ctx, req.Host, req.Resource, req.Codecs, false)
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		remote.Close()
+		return nil, err
+	}
+	tok := make([]byte, 16)
+	rand.Read(tok)
+	token := hex.EncodeToString(tok)
+	go func() {
+		defer remote.Close()
+		defer ln.Close()
+		ln.(*net.TCPListener).SetDeadline(time.Now().Add(30 * time.Second))
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.SetReadDeadline(time.Now().Add(5 * time.Second))
+			line, err := bufio.NewReader(io.LimitReader(c, 64)).ReadString('\n')
+			if err != nil || strings.TrimSpace(line) != token {
+				c.Close()
+				continue
+			}
+			c.SetReadDeadline(time.Time{})
+			ln.Close()
+			done := make(chan struct{}, 2)
+			go func() { io.Copy(remote, c); done <- struct{}{} }()
+			go func() { io.Copy(c, remote); done <- struct{}{} }()
+			<-done
+			c.Close()
+			return
+		}
+	}()
+	return map[string]any{"port": ln.Addr().(*net.TCPAddr).Port, "token": token}, nil
 }

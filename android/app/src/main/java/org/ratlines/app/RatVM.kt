@@ -296,6 +296,13 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         loadResources()
     }
 
+    private val _playing = MutableStateFlow<Pair<String, String>?>(null)
+    /** The play session on screen: (host, resource). */
+    val playing: StateFlow<Pair<String, String>?> = _playing.asStateFlow()
+
+    fun play(host: String, resource: String) { _playing.value = host to resource }
+    fun stopPlaying() { _playing.value = null }
+
     fun release(id: String) = act {
         val (code, body) = io { Core.api("DELETE", "/bookings/${enc(id)}") }
         if (code >= 300) notify(body?.toString() ?: "release failed")

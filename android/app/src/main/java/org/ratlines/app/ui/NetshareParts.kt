@@ -142,6 +142,9 @@ fun ResourcesCard(vm: RatVM) {
                     Fact("connect to", sh.optString("address"))
                 }
             }
+            if (mine && r.optJSONObject("play") != null) {
+                Primary("Play", { vm.play(r.optString("host"), r.optString("name")) })
+            }
             val myBooking = r.optJSONArray("bookings").objects().firstOrNull { it.optBoolean("mine") }
             if (myBooking != null) {
                 Secondary("Release", { vm.release(myBooking.optString("id")) }, danger = true)

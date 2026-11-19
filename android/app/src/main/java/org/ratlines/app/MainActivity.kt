@@ -93,8 +93,12 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(toast) {
                     toast?.let { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show(); vm.notify(null) }
                 }
+                val playing by vm.playing.collectAsState()
                 Box(Modifier.fillMaxSize().background(p.bg)) {
-                    if (locked) {
+                    if (playing != null && !locked) {
+                        val (host, res) = playing!!
+                        org.ratlines.app.play.PlayScreen(host, res) { vm.stopPlaying() }
+                    } else if (locked) {
                         LockedScreen(vm)
                     } else if (id.wgKey.isNotEmpty() && id.certName == null) {
                         SetupScreen(vm)
