@@ -132,10 +132,18 @@ server pays their part, by what they actually used.
   internet bill.
 - **Split** by use (GPU-hours, CPU-hours, GB stored, GB transferred, each
   metered per owner), or evenly among co-owners, as the host sets.
-- **Settling.** Ratlines measures and shows monthly statements: who used
-  what, and what it cost. Money changes hands *outside* Ratlines (bank
-  transfer etc.); handling payments would bring in payment regulation for
-  no gain.
+- **Paying: prepaid credits, no debts.** You top up credits first; using
+  someone's hardware (energy, compute, play time, storage, traffic) draws
+  them down as it's metered; at zero your grants, jobs and sessions stop
+  until you top up again. Nobody ever owes anybody, so nobody runs after
+  usernames for money. (Replaces the earlier "monthly statements, settled
+  outside Ratlines"; the statements stay, as the record of what credits
+  went where.) Open questions, decided when it's built:
+  - how credits are bought (a payment provider, or a host owner accepting
+    money directly and loading credits), and the regulation that brings;
+  - credits per host (prepaid with that host) or network-wide;
+  - how this ties into fair exchange, where contributing hardware earns
+    credits.
 
 ## Exclusive resources: booking, priority, volunteers
 
@@ -273,7 +281,8 @@ a VM with GPU passthrough. These are **exclusive resources**:
 6. ◐ Compute sharing: rootless containers, no VMs (COMPUTE.md). Jobs with
    bring-your-own egress done; play sessions next.
 7. Federation between networks.
-8. Fair-exchange accounting.
+8. Fair-exchange accounting, and paying with prepaid credits: top up,
+   usage draws down, empty means access stops (no debts).
 9. Host hardening (TPM), continuously alongside.
 10. Desktop app (Linux) with everything: sharing (offers, grants, compute),
     jobs, bookings, upkeep, and the play-session client.

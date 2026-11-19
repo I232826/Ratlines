@@ -637,7 +637,8 @@ owner writes a small file and starts the agent with `-energy FILE`:
   - each user: what they owe at `GET /upkeep/mine`;
   - admins: web admin → Upkeep, or `GET /v1/admin/upkeep`.
 - **The apps** show this machine's statement and what you owe.
-- **Money changes hands outside Ratlines.**
+- **Money changes hands outside Ratlines, for now.** The plan is prepaid
+  credits: top up, usage draws down, empty means access stops (SHARING.md).
 
 ## Exclusive resources: a shared gaming PC
 
