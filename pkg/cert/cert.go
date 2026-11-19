@@ -35,7 +35,10 @@ type Certificate struct {
 	// owner.go), and the username they chose. Optional; signed when set.
 	Owner     string `json:"owner,omitempty"`
 	OwnerName string `json:"owner_name,omitempty"`
-	Signature string `json:"signature"` // Ed25519 signature over the payload (hex)
+	// Delegation is set when the owner's key (not a trust anchor) issued
+	// this certificate: the anchor-signed owner certificate (delegation.go).
+	Delegation *OwnerCert `json:"delegation,omitempty"`
+	Signature  string     `json:"signature"` // Ed25519 signature over the payload (hex)
 }
 
 // certPayload is the canonical form that gets signed — everything in a
@@ -50,8 +53,9 @@ type certPayload struct {
 	Issuer     string   `json:"issuer"`
 	// omitempty keeps certificates without an owner signing (and so
 	// verifying) exactly as before.
-	Owner     string `json:"owner,omitempty"`
-	OwnerName string `json:"owner_name,omitempty"`
+	Owner      string     `json:"owner,omitempty"`
+	OwnerName  string     `json:"owner_name,omitempty"`
+	Delegation *OwnerCert `json:"delegation,omitempty"`
 }
 
 func (c Certificate) payload() certPayload {
@@ -65,6 +69,7 @@ func (c Certificate) payload() certPayload {
 		Issuer:     c.Issuer,
 		Owner:      c.Owner,
 		OwnerName:  c.OwnerName,
+		Delegation: c.Delegation,
 	}
 }
 
@@ -159,6 +164,15 @@ func (c Certificate) Verify(ta TrustAnchors) error {
 		return fmt.Errorf("cert: no roles")
 	}
 
+	if c.Delegation != nil { // issued by an owner key, certified by an anchor
+		if err := c.verifyDelegated(ta); err != nil {
+			return err
+		}
+		if c.ExpiresAt != 0 && time.Unix(c.ExpiresAt, 0).Before(time.Now()) {
+			return fmt.Errorf("cert: expired at %s", time.Unix(c.ExpiresAt, 0).UTC())
+		}
+		return nil
+	}
 	issuerKey, ok := ta.keys[c.Issuer]
 	if !ok {
 		return fmt.Errorf("cert: issuer %s is not a trust anchor", c.Issuer)

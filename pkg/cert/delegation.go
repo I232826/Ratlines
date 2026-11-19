@@ -1,0 +1,141 @@
+package cert
+
+import (
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// Owner certificates (certificates only: SHARING.md 8a). The network's
+// trust anchor certifies an owner's key once, with the roles the owner may
+// give; the owner's key then certifies the owner's own devices. A device
+// proves its place through the chain anchor → owner → device, carried in
+// its certificate. Each device has its own keys, which never leave it;
+// only certificates travel.
+
+// OwnerCert binds an owner (ID and name) to the owner key, signed by a
+// trust anchor.
+type OwnerCert struct {
+	Owner     string   `json:"owner"`
+	OwnerName string   `json:"owner_name,omitempty"`
+	Key       string   `json:"key"`   // the owner's Ed25519 public key (hex)
+	Roles     []string `json:"roles"` // roles the owner may give its devices
+	IssuedAt  int64    `json:"issued_at"`
+	ExpiresAt int64    `json:"expires_at"` // 0: no expiry
+	Issuer    string   `json:"issuer"`     // the trust anchor (hex)
+	Signature string   `json:"signature"`
+}
+
+func (oc OwnerCert) payload() ([]byte, error) {
+	c := oc
+	c.Signature = ""
+	return json.Marshal(c)
+}
+
+// SignOwnerCert certifies an owner key (the network's anchor signs).
+func SignOwnerCert(owner Owner, ownerKey string, roles []string, expiresAt time.Time, anchor *SigningIdentity) (OwnerCert, error) {
+	if owner.ID == "" || ownerKey == "" || len(roles) == 0 {
+		return OwnerCert{}, fmt.Errorf("cert: an owner certificate needs an owner, its key and roles")
+	}
+	if _, err := ParsePublicKey(ownerKey); err != nil {
+		return OwnerCert{}, fmt.Errorf("cert: owner key: %w", err)
+	}
+	oc := OwnerCert{Owner: owner.ID, OwnerName: owner.Name, Key: ownerKey, Roles: roles,
+		IssuedAt: time.Now().UTC().Unix(), Issuer: anchor.PublicKeyHex()}
+	if !expiresAt.IsZero() {
+		oc.ExpiresAt = expiresAt.Unix()
+	}
+	p, err := oc.payload()
+	if err != nil {
+		return OwnerCert{}, err
+	}
+	oc.Signature = hex.EncodeToString(ed25519.Sign(anchor.Private, p))
+	return oc, nil
+}
+
+// Verify checks the owner certificate against the trust anchors.
+func (oc OwnerCert) Verify(ta TrustAnchors) error {
+	key, ok := ta.keys[oc.Issuer]
+	if !ok {
+		return fmt.Errorf("cert: owner certificate's issuer %s is not a trust anchor", oc.Issuer)
+	}
+	sig, err := hex.DecodeString(oc.Signature)
+	if err != nil {
+		return fmt.Errorf("cert: owner certificate signature: %w", err)
+	}
+	p, err := oc.payload()
+	if err != nil {
+		return err
+	}
+	if !ed25519.Verify(key, p, sig) {
+		return fmt.Errorf("cert: owner certificate signature invalid")
+	}
+	if oc.ExpiresAt != 0 && time.Unix(oc.ExpiresAt, 0).Before(time.Now()) {
+		return fmt.Errorf("cert: owner certificate expired")
+	}
+	return nil
+}
+
+// SignDeviceCert certifies one of the owner's devices with the owner key.
+// Roles must be among those the owner certificate allows.
+func SignDeviceCert(name, wgPubKey, deviceSigningKey string, roles []string, expiresAt time.Time, oc OwnerCert, ownerKey *SigningIdentity) (Certificate, error) {
+	if ownerKey.PublicKeyHex() != oc.Key {
+		return Certificate{}, fmt.Errorf("cert: that's not the key the owner certificate names")
+	}
+	for _, r := range roles {
+		if !slices.Contains(oc.Roles, r) {
+			return Certificate{}, fmt.Errorf("cert: the owner may not give role %q", r)
+		}
+	}
+	c, err := SignOwnedCertificate(name, wgPubKey, deviceSigningKey, roles, expiresAt, Owner{ID: oc.Owner, Name: oc.OwnerName}, ownerKey)
+	if err != nil {
+		return Certificate{}, err
+	}
+	// The delegation is part of what the owner signs.
+	d := oc
+	c.Delegation = &d
+	payload, err := json.Marshal(c.payload())
+	if err != nil {
+		return Certificate{}, err
+	}
+	c.Signature = hex.EncodeToString(ed25519.Sign(ownerKey.Private, payload))
+	return c, nil
+}
+
+// verifyDelegated checks a device certificate issued by an owner key.
+func (c Certificate) verifyDelegated(ta TrustAnchors) error {
+	d := c.Delegation
+	if err := d.Verify(ta); err != nil {
+		return err
+	}
+	if c.Issuer != d.Key {
+		return fmt.Errorf("cert: issued by %s, but the owner certificate is for %s", c.Issuer, d.Key)
+	}
+	if c.Owner != d.Owner || c.OwnerName != d.OwnerName {
+		return fmt.Errorf("cert: the device's owner doesn't match its owner certificate")
+	}
+	for _, r := range c.Roles {
+		if !slices.Contains(d.Roles, r) {
+			return fmt.Errorf("cert: role %q is beyond what the owner may give", r)
+		}
+	}
+	key, err := ParsePublicKey(d.Key)
+	if err != nil {
+		return err
+	}
+	sig, err := hex.DecodeString(c.Signature)
+	if err != nil {
+		return fmt.Errorf("cert: bad signature encoding: %w", err)
+	}
+	payload, err := json.Marshal(c.payload())
+	if err != nil {
+		return err
+	}
+	if !ed25519.Verify(key, payload, sig) {
+		return fmt.Errorf("cert: signature verification failed")
+	}
+	return nil
+}

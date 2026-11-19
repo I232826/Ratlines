@@ -394,3 +394,54 @@ func TestOwnerInCertificates(t *testing.T) {
 		t.Fatal("name validation")
 	}
 }
+
+func TestOwnerDelegation(t *testing.T) {
+	anchor, _ := NewSigningIdentity()
+	ownerKey, _ := NewSigningIdentity()
+	device, _ := NewSigningIdentity()
+	ta, _ := NewTrustAnchors([]string{anchor.PublicKeyHex()})
+	owner := Owner{ID: "login:abc", Name: "rafe"}
+	oc, err := SignOwnerCert(owner, ownerKey.PublicKeyHex(), []string{"desktop", "mobile"}, time.Time{}, anchor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := SignDeviceCert("phone", "wgkey=", device.PublicKeyHex(), []string{"mobile"}, time.Time{}, oc, ownerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Verify(ta); err != nil {
+		t.Fatalf("chain should verify: %v", err)
+	}
+	if c.Owner != owner.ID || c.OwnerName != "rafe" {
+		t.Fatalf("owner not carried: %+v", c)
+	}
+	// The owner can't give roles beyond its certificate.
+	if _, err := SignDeviceCert("srv", "wgkey=", device.PublicKeyHex(), []string{"server"}, time.Time{}, oc, ownerKey); err == nil {
+		t.Fatal("signed a role the owner may not give")
+	}
+	// Forgeries fail: a widened role, another owner, a delegation from a
+	// non-anchor, a key that isn't the owner's.
+	bad := c
+	bad.Roles = []string{"mobile", "admin"}
+	if bad.Verify(ta) == nil {
+		t.Fatal("tampered roles verified")
+	}
+	bad = c
+	bad.Owner = "login:someone-else"
+	if bad.Verify(ta) == nil {
+		t.Fatal("tampered owner verified")
+	}
+	stranger, _ := NewSigningIdentity()
+	foreign, _ := SignOwnerCert(owner, ownerKey.PublicKeyHex(), []string{"mobile"}, time.Time{}, stranger)
+	if fc, err := SignDeviceCert("x", "wgkey=", device.PublicKeyHex(), []string{"mobile"}, time.Time{}, foreign, ownerKey); err == nil && fc.Verify(ta) == nil {
+		t.Fatal("a delegation from a non-anchor verified")
+	}
+	if _, err := SignDeviceCert("x", "wgkey=", device.PublicKeyHex(), []string{"mobile"}, time.Time{}, oc, stranger); err == nil {
+		t.Fatal("signed with a key that isn't the owner's")
+	}
+	// Old-style certificates (anchor-issued) still verify.
+	old, _ := SignCertificate("laptop", "wgkey=", device.PublicKeyHex(), []string{"desktop"}, time.Time{}, anchor)
+	if err := old.Verify(ta); err != nil {
+		t.Fatalf("anchor-issued certificate: %v", err)
+	}
+}
