@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
@@ -42,6 +43,7 @@ import org.json.JSONObject
 fun PlayScreen(host: String, resource: String, onClose: () -> Unit) {
     val activity = LocalContext.current as Activity
     var status by remember { mutableStateOf("Connecting to $resource…") }
+    var aspect by remember { mutableStateOf(16f / 9f) }
     var showKeys by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
     val session = remember { PlaySession(host, resource) }
@@ -71,6 +73,7 @@ fun PlayScreen(host: String, resource: String, onClose: () -> Unit) {
                                 var audio: AudioPlayer? = null
                                 try {
                                     val (hdr, input) = session.open()
+                                    post { aspect = hdr.width.toFloat() / hdr.height }
                                     video = VideoDecoder(h.surface, hdr.codec, hdr.width, hdr.height)
                                     if (hdr.audio) audio = runCatching { AudioPlayer() }.getOrNull()
                                     post { status = "" }
@@ -90,7 +93,8 @@ fun PlayScreen(host: String, resource: String, onClose: () -> Unit) {
                     })
                 }
             },
-            modifier = Modifier.fillMaxSize()
+            // The picture keeps its shape (letterboxed), whatever the screen's.
+            modifier = Modifier.align(Alignment.Center).aspectRatio(aspect).fillMaxSize()
                 .pointerInput(Unit) {
                     detectTapGestures(onTap = { click(1) }, onLongPress = { click(3) })
                 }

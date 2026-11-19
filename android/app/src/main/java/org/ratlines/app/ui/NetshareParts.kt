@@ -125,7 +125,7 @@ fun ResourcesCard(vm: RatVM) {
     if (rs.isEmpty()) return
     BfCard {
         Text("Shared machines", style = MaterialTheme.typography.titleLarge)
-        Dim("One person at a time. Book a slot; while it's yours, connect with Moonlight to the address below.")
+        Dim("One person at a time. Book a slot; while it's yours, press Play (or connect to the address below).")
         rs.forEach { r ->
             val hold = r.optJSONObject("hold")
             val mine = hold?.optBoolean("mine") == true

@@ -302,9 +302,18 @@ func (c *JobClient) Play(ctx context.Context, host, resource string, codecs []st
 	if err := c.Src.SignPeer(hr, body); err != nil {
 		return nil, err
 	}
-	conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", hr.URL.Host)
+	// A peer behind NAT is reached through the relay; right after this
+	// device (re)connects that path takes a few seconds to come up.
+	var conn net.Conn
+	for attempt := 0; ; attempt++ {
+		conn, err = (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", hr.URL.Host)
+		if err == nil || attempt == 8 || ctx.Err() != nil {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s isn't reachable over the mesh: %w", host, err)
 	}
 	if err := hr.Write(conn); err != nil {
 		conn.Close()
