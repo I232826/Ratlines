@@ -465,10 +465,22 @@ func input(ctx context.Context, r *bufio.Reader, pad *padDev) {
 		cmd.Env = append(os.Environ(), "DISPLAY="+display)
 		cmd.Run()
 	}
-	// Pointer motion is coalesced: the latest position, at most every 8 ms.
+	// Pointer motion is coalesced (the latest position, at most every 8 ms),
+	// but always applied before a click or key, so those land where the
+	// pointer is now, not where it was.
 	var mu sync.Mutex
 	var moveTo *[2]float64
 	var rel [2]float64
+	flush := func() { // callers hold mu
+		m, d := moveTo, rel
+		moveTo, rel = nil, [2]float64{}
+		if m != nil {
+			run("mousemove", "--sync", strconv.Itoa(int(m[0])), strconv.Itoa(int(m[1])))
+		}
+		if d != [2]float64{} {
+			run("mousemove_relative", "--", strconv.Itoa(int(d[0])), strconv.Itoa(int(d[1])))
+		}
+	}
 	go func() {
 		t := time.NewTicker(8 * time.Millisecond)
 		defer t.Stop()
@@ -479,17 +491,16 @@ func input(ctx context.Context, r *bufio.Reader, pad *padDev) {
 			case <-t.C:
 			}
 			mu.Lock()
-			m, d := moveTo, rel
-			moveTo, rel = nil, [2]float64{}
+			flush()
 			mu.Unlock()
-			if m != nil {
-				run("mousemove", "--sync", strconv.Itoa(int(m[0])), strconv.Itoa(int(m[1])))
-			}
-			if d != [2]float64{} {
-				run("mousemove_relative", "--", strconv.Itoa(int(d[0])), strconv.Itoa(int(d[1])))
-			}
 		}
 	}()
+	act := func(args ...string) { // a click or key: after any pending move
+		mu.Lock()
+		flush()
+		run(args...)
+		mu.Unlock()
+	}
 	for {
 		line, err := r.ReadBytes('\n')
 		if err != nil {
@@ -511,21 +522,21 @@ func input(ctx context.Context, r *bufio.Reader, pad *padDev) {
 			mu.Unlock()
 		case "btn":
 			if e.B >= 1 && e.B <= 9 {
-				run(map[bool]string{true: "mousedown", false: "mouseup"}[e.Down], strconv.Itoa(e.B))
+				act(map[bool]string{true: "mousedown", false: "mouseup"}[e.Down], strconv.Itoa(e.B))
 			}
 		case "wheel":
 			b := "5"
 			if e.DY < 0 {
 				b = "4"
 			}
-			run("click", b)
+			act("click", b)
 		case "key":
 			if keyRE.MatchString(e.K) {
-				run(map[bool]string{true: "keydown", false: "keyup"}[e.Down], e.K)
+				act(map[bool]string{true: "keydown", false: "keyup"}[e.Down], e.K)
 			}
 		case "text":
 			if len(e.S) <= 256 {
-				run("type", "--", e.S)
+				act("type", "--", e.S)
 			}
 		case "pad":
 			if pad != nil {

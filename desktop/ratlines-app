@@ -1414,11 +1414,12 @@ class PlayerWindow(Adw.Window):
         motion = Gtk.EventControllerMotion()
         motion.connect("motion", lambda _c, x, y: (p := self.to_video(x, y)) and self.send({"t": "move", "x": p[0], "y": p[1]}))
         self.picture.add_controller(motion)
-        click = Gtk.GestureClick(button=0)
-        btn = {1: 1, 2: 2, 3: 3}
-        click.connect("pressed", lambda g, *_: (self.picture.grab_focus(), self.send({"t": "btn", "b": btn.get(g.get_current_button(), 1), "down": True})))
-        click.connect("released", lambda g, *_: self.send({"t": "btn", "b": btn.get(g.get_current_button(), 1), "down": False}))
-        self.picture.add_controller(click)
+        # Raw presses and releases: a click gesture would drop the release
+        # when the pointer moves a little in between (the game then sees a
+        # button held down, and the next click goes nowhere).
+        buttons = Gtk.EventControllerLegacy()
+        buttons.connect("event", self.button_event)
+        self.picture.add_controller(buttons)
         scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL | Gtk.EventControllerScrollFlags.DISCRETE)
         scroll.connect("scroll", lambda _c, _dx, dy: (self.send({"t": "wheel", "dy": dy}), True)[1])
         self.picture.add_controller(scroll)
@@ -1457,6 +1458,17 @@ class PlayerWindow(Adw.Window):
                 else:
                     continue
                 self.send(dict(p))
+
+    def button_event(self, _c, event):
+        t = event.get_event_type()
+        if t in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE):
+            b = event.get_button()
+            if 1 <= b <= 3:
+                down = t == Gdk.EventType.BUTTON_PRESS
+                if down:
+                    self.picture.grab_focus()
+                self.send({"t": "btn", "b": b, "down": down})
+        return False
 
     def key(self, keyval, down):
         name = Gdk.keyval_name(keyval)  # X keysym names, as xdotool wants them
