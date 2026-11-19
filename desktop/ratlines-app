@@ -1354,6 +1354,13 @@ class PlayerWindow(Adw.Window):
                 data = f.read(n)
                 if len(data) < n:
                     break
+                if flags & 4:  # a ping's answer
+                    try:
+                        rtt = (time.monotonic() - float(data.decode())) * 1000
+                        GLib.idle_add(self.show_rtt, rtt)
+                    except ValueError:
+                        pass
+                    continue
                 if flags & 2:
                     if asrc:
                         asrc.emit("push-buffer", Gst.Buffer.new_wrapped(data))
@@ -1382,7 +1389,20 @@ class PlayerWindow(Adw.Window):
         ready.set()
         return False
 
+    def ping(self):
+        if self.closed:
+            return False
+        self.send({"t": "ping", "s": repr(time.monotonic())})
+        return True
+
+    def show_rtt(self, ms):
+        self.rtt = ms
+        self.set_title(f"{self.resource} on {self.host} · {self.codec.upper()} {self.vw}×{self.vh} · round trip {ms:.0f} ms")
+        return False
+
     def attach(self, codec):
+        self.codec = codec
+        GLib.timeout_add(1000, self.ping)
         self.status.set_visible(False)
         self.set_title(f"{self.resource} on {self.host} · {codec.upper()} {self.vw}×{self.vh}")
         self.picture.grab_focus()

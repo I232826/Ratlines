@@ -15,7 +15,8 @@
 //	                  {"t":"text","s":"…"}
 //	session → player: one JSON line {"codec","width","height","fps","audio"},
 //	                  then frames: 4-byte big-endian length, 1 flag byte,
-//	                  the payload. Flag 1: a video keyframe; flag 2: audio
+//	                  the payload. Flag 4: the answer to a {"t":"ping","s":…}
+//	                  (its s back). Flag 1: a video keyframe; flag 2: audio
 //	                  (one Opus packet, 48 kHz stereo); otherwise a video
 //	                  frame (an AV1 temporal unit, or an H.264 access unit
 //	                  in Annex B).
@@ -263,7 +264,7 @@ func serve(ctx context.Context, c net.Conn, node int) {
 		go sound(sctx, send)
 	}
 	log.Printf("player connected (%s)", codec)
-	go input(sctx, r, pad)
+	go input(sctx, r, pad, send)
 	err = readGDP(bufio.NewReaderSize(out, 1<<20), func(frame []byte, key bool) error {
 		var flag byte
 		if key {
@@ -343,7 +344,7 @@ func xDisplay() string {
 
 var keyRE = regexp.MustCompile(`^[A-Za-z0-9_+]{1,32}$`)
 
-func input(ctx context.Context, r *bufio.Reader, pad *padDev) {
+func input(ctx context.Context, r *bufio.Reader, pad *padDev, send func(byte, []byte) error) {
 	type ev struct {
 		T    string  `json:"t"`
 		X    float64 `json:"x"`
@@ -453,6 +454,8 @@ func input(ctx context.Context, r *bufio.Reader, pad *padDev) {
 			if len(e.S) <= 256 {
 				act("type", "--", e.S)
 			}
+		case "ping": // answered at once: the player measures the round trip
+			send(4, []byte(e.S))
 		case "pad":
 			if pad != nil {
 				var p padState
