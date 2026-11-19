@@ -471,14 +471,32 @@ func input(ctx context.Context, r *bufio.Reader, pad *padDev) {
 	var mu sync.Mutex
 	var moveTo *[2]float64
 	var rel [2]float64
+	// Pointer input goes over one XTEST connection; xdotool (a process per
+	// event, too slow under load) only for keys, text, or as a fallback.
+	xt, err := dialXTest(display)
+	if err != nil {
+		log.Printf("XTEST: %v; falling back to xdotool for the pointer", err)
+	}
 	flush := func() { // callers hold mu
 		m, d := moveTo, rel
 		moveTo, rel = nil, [2]float64{}
 		if m != nil {
-			run("mousemove", "--sync", strconv.Itoa(int(m[0])), strconv.Itoa(int(m[1])))
+			if xt == nil || xt.moveTo(int(m[0]), int(m[1])) != nil {
+				run("mousemove", "--sync", strconv.Itoa(int(m[0])), strconv.Itoa(int(m[1])))
+			}
 		}
 		if d != [2]float64{} {
-			run("mousemove_relative", "--", strconv.Itoa(int(d[0])), strconv.Itoa(int(d[1])))
+			if xt == nil || xt.moveBy(int(d[0]), int(d[1])) != nil {
+				run("mousemove_relative", "--", strconv.Itoa(int(d[0])), strconv.Itoa(int(d[1])))
+			}
+		}
+	}
+	click := func(b int, down bool) { // after any pending move
+		mu.Lock()
+		defer mu.Unlock()
+		flush()
+		if xt == nil || xt.button(b, down) != nil {
+			run(map[bool]string{true: "mousedown", false: "mouseup"}[down], strconv.Itoa(b))
 		}
 	}
 	go func() {
@@ -522,14 +540,15 @@ func input(ctx context.Context, r *bufio.Reader, pad *padDev) {
 			mu.Unlock()
 		case "btn":
 			if e.B >= 1 && e.B <= 9 {
-				act(map[bool]string{true: "mousedown", false: "mouseup"}[e.Down], strconv.Itoa(e.B))
+				click(e.B, e.Down)
 			}
 		case "wheel":
-			b := "5"
+			b := 5
 			if e.DY < 0 {
-				b = "4"
+				b = 4
 			}
-			act("click", b)
+			click(b, true)
+			click(b, false)
 		case "key":
 			if keyRE.MatchString(e.K) {
 				act(map[bool]string{true: "keydown", false: "keyup"}[e.Down], e.K)
