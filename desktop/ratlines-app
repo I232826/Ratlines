@@ -485,7 +485,7 @@ class OverviewPage(Page):
             except ApiError:
                 self.netshares = None
             for attr, path in (("upkeep", "/upkeep"), ("upkeep_mine", "/upkeep/mine"), ("resources", "/resources"), ("offer", "/offer"),
-                               ("autopanic", "/autopanic")):
+                               ("autopanic", "/autopanic"), ("alerts", "/alerts")):
                 try:
                     setattr(self, attr, agent("GET", path))
                 except ApiError:
@@ -511,6 +511,7 @@ class OverviewPage(Page):
         elif st.get("last_error"):
             self.body.append(notice("Last sync failed: " + st["last_error"], "warn"))
         self.show_autopanic()
+        self.show_alerts(st)
 
         me = card()
         head = Gtk.Box(spacing=12)
@@ -646,6 +647,45 @@ def _autopanic(self):
 
 
 OverviewPage.show_autopanic = _autopanic
+
+
+def _alerts(self, st):
+    for a in getattr(self, "alerts", None) or []:
+        if a.get("mine"):
+            continue  # your own are on the Identity page
+        c = card()
+        who = a.get("owner_name") or "Someone"
+        c.append(label(f"{who} lost “{a['device']}”", ("card-title",)))
+        c.append(label(a.get("message", ""), wrap=True))
+        c.append(label(f"since {ago(a.get('at'))}" + (f" · updated {ago(a['updated'])}" if a.get("updated") and a["updated"] != a.get("at") else ""), ("dim",)))
+        b = pill_button("I know something…")
+        b.set_halign(Gtk.Align.START)
+        b.connect("clicked", lambda _b, a=a: _reply_dialog(self, a))
+        c.append(b)
+        self.body.append(c)
+
+
+def _reply_dialog(self, a):
+    dlg = Adw.AlertDialog(heading=f"About “{a['device']}”", body="Only its owner can read this.")
+    msg = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, height_request=90)
+    msg.add_css_class("bf-entry")
+    dlg.set_extra_child(msg)
+    dlg.add_response("cancel", "Cancel")
+    dlg.add_response("send", "Send")
+    dlg.set_response_appearance("send", Adw.ResponseAppearance.SUGGESTED)
+
+    def send(_d, r):
+        b = msg.get_buffer()
+        text = b.get_text(b.get_start_iter(), b.get_end_iter(), False).strip()
+        if r == "send" and text:
+            run(lambda: agent("POST", f"/alerts/{a['id']}/replies", {"message": text}),
+                lambda _r: self.win.toast("Sent to the owner"), lambda m, _s: self.win.toast(m))
+
+    dlg.connect("response", send)
+    dlg.present(self.win)
+
+
+OverviewPage.show_alerts = _alerts
 
 
 class DevicesPage(Page):
@@ -1655,8 +1695,9 @@ class IdentityPage(Page):
         def load():
             try:
                 lost = agent("GET", "/lost") or []
+                self.alerts = agent("GET", "/alerts") or []
             except ApiError:
-                lost = []
+                lost, self.alerts = [], []
             return agent("GET", "/guardians") or {}, agent("GET", "/pair") or {}, agent("GET", "/devices") or [], lost
         run(load, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
 
@@ -1719,6 +1760,17 @@ class IdentityPage(Page):
             where.set_valign(Gtk.Align.CENTER)
             where.connect("clicked", lambda _b, n=l["name"]: self.where(n))
             row.add_suffix(where)
+            al = next((a for a in getattr(self, "alerts", []) if a["device"] == l["name"]), None)
+            if al:
+                rb = pill_button("Replies")
+                rb.set_valign(Gtk.Align.CENTER)
+                rb.connect("clicked", lambda _b, a=al: self.replies(a))
+                row.add_suffix(rb)
+            else:
+                ask = pill_button("Ask around…")
+                ask.set_valign(Gtk.Align.CENTER)
+                ask.connect("clicked", lambda _b, n=l["name"]: self.raise_alert(n))
+                row.add_suffix(ask)
             if self.is_owner:
                 found = pill_button("Found it")
                 found.set_valign(Gtk.Align.CENTER)
@@ -1736,6 +1788,56 @@ class IdentityPage(Page):
         dlg.connect("response", lambda _d, r: r == "lost" and self.act("POST", "/lost", {"device": name},
                                                                        ok=lambda v: f"{name} is in lost mode" + (" (it had reported this device too: decide on your main device)" if (v or {}).get("mutual") else "")))
         dlg.present(self.win)
+
+    def raise_alert(self, name):
+        community = ((self.win.status or {}).get("profile") or {}).get("community_alerts")
+        dlg = Adw.AlertDialog(heading=f"Ask about {name}",
+                              body="Say what happened and what might help someone recognise it. Replies come only to you.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        msg = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, height_request=90)
+        msg.add_css_class("bf-entry")
+        box.append(msg)
+        everyone = Gtk.CheckButton(label="The whole network (not just my devices)", active=bool(community), sensitive=bool(community))
+        box.append(everyone)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("ask", "Send")
+        dlg.set_response_appearance("ask", Adw.ResponseAppearance.SUGGESTED)
+
+        def send(_d, r):
+            b = msg.get_buffer()
+            text = b.get_text(b.get_start_iter(), b.get_end_iter(), False).strip()
+            if r == "ask" and text:
+                self.act("POST", "/alerts", {"device": name, "message": text, "audience": "network" if everyone.get_active() else "own"}, ok="Sent")
+
+        dlg.connect("response", send)
+        dlg.present(self.win)
+
+    def replies(self, a):
+        def show(rs):
+            win = Adw.Dialog(title=f"Replies about {a['device']}", content_width=520, content_height=460)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=18, margin_bottom=18, margin_start=18, margin_end=18)
+            box.append(label(a["message"], ("dim",), wrap=True))
+            if not rs:
+                box.append(label("No replies yet.", ("dim",)))
+            for r in reversed(rs or []):
+                c = card()
+                c.append(label(f"{r.get('from')} · {ago(r.get('at'))}", ("card-title",)))
+                c.append(label(r.get("message") or "Sealed: it opens on the device that holds your identity.", wrap=True, selectable=True))
+                box.append(c)
+            close = pill_button("Close the alert", danger=True)
+            close.set_halign(Gtk.Align.START)
+            close.connect("clicked", lambda *_: (win.close(), self.act("DELETE", f"/alerts/{a['id']}", ok="Alert closed")))
+            box.append(close)
+            sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+            sc.set_child(box)
+            tv = Adw.ToolbarView()
+            tv.add_top_bar(Adw.HeaderBar())
+            tv.set_content(sc)
+            win.set_child(tv)
+            win.present(self.win)
+
+        run(lambda: agent("GET", f"/alerts/{a['id']}/replies"), show, lambda m, _s: self.win.toast(m))
 
     def found(self, name):
         dlg = Adw.AlertDialog(heading=f"Found {name}?",

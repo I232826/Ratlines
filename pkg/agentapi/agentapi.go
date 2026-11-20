@@ -148,6 +148,12 @@ type LostControl interface {
 	Report(ctx context.Context, device, reason string) (any, error)
 	Resolve(ctx context.Context, keep, lost []string) (any, error)
 	Reports(ctx context.Context, device string) (any, error)
+
+	Alerts(ctx context.Context) (any, error)
+	Raise(ctx context.Context, device, message, audience string) (any, error)
+	Update(ctx context.Context, id, message string) error
+	Reply(ctx context.Context, id, message string) error
+	Replies(ctx context.Context, id string) (any, error)
 }
 
 // CloudLoginControl approves sign-ins to a Ratlines cloud.
@@ -596,6 +602,57 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		v, err := s.Lost.Resolve(r.Context(), req.Keep, req.Lost)
+		reply(w, v, err)
+	})
+	mux.HandleFunc("GET /alerts", func(w http.ResponseWriter, r *http.Request) {
+		if s.Lost == nil {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		v, err := s.Lost.Alerts(r.Context())
+		reply(w, v, err)
+	})
+	mux.HandleFunc("POST /alerts", func(w http.ResponseWriter, r *http.Request) {
+		if !lostOr(w) {
+			return
+		}
+		var req struct{ Device, Message, Audience string }
+		if json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		v, err := s.Lost.Raise(r.Context(), req.Device, req.Message, req.Audience)
+		reply(w, v, err)
+	})
+	mux.HandleFunc("PUT /alerts/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !lostOr(w) {
+			return
+		}
+		var req struct{ Message string }
+		json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req)
+		reply(w, nil, s.Lost.Update(r.Context(), r.PathValue("id"), req.Message))
+	})
+	mux.HandleFunc("DELETE /alerts/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if lostOr(w) {
+			reply(w, nil, s.Lost.Update(r.Context(), r.PathValue("id"), ""))
+		}
+	})
+	mux.HandleFunc("POST /alerts/{id}/replies", func(w http.ResponseWriter, r *http.Request) {
+		if !lostOr(w) {
+			return
+		}
+		var req struct{ Message string }
+		if json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req) != nil || req.Message == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		reply(w, nil, s.Lost.Reply(r.Context(), r.PathValue("id"), req.Message))
+	})
+	mux.HandleFunc("GET /alerts/{id}/replies", func(w http.ResponseWriter, r *http.Request) {
+		if !lostOr(w) {
+			return
+		}
+		v, err := s.Lost.Replies(r.Context(), r.PathValue("id"))
 		reply(w, v, err)
 	})
 	mux.HandleFunc("GET /lost/{name}/reports", func(w http.ResponseWriter, r *http.Request) {

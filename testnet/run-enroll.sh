@@ -77,7 +77,8 @@ agent owner -sign-cert -for-name srv -for-key "$SRVKEY" -for-signing-key "$SRVSI
 cat > "$WORK/network.json" <<JSON
 {"policy": {"roles": [
    {"name": "server",  "rules": [{"to": ["server","desktop"]}]},
-   {"name": "desktop", "rules": [{"to": ["server","desktop"]}]}]},
+   {"name": "desktop", "rules": [{"to": ["server","desktop"]}]}],
+   "profile": {"preset": "community"}},
  "devices": [{"name": "srv", "public_key": "$SRVKEY", "mesh_ip": "10.44.0.1", "roles": ["server"]}]}
 JSON
 cat > "$WORK/enroll.json" <<JSON
@@ -237,6 +238,20 @@ docker run -d --name "$P-phoenix" --network "$NET" --cap-add NET_ADMIN --device 
   "$IMAGE" ratlines-agent -name phoenix -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 \
   -advertise "$P-phoenix:51820" -sync-interval 2s >/dev/null || exit 1
 check "phoenix -> srv over the mesh" yes eventually 20 docker exec "$P-phoenix" ping -c 2 -W 2 10.44.0.1
+
+echo
+echo "=== community alerts: rafe asks the network about the stolen device ==="
+api() { docker exec "$P-$1" curl -sf --unix-socket /state/agent.sock "${@:2}"; }
+check "the new main device publishes the owner certificate" yes eventually 30 bash -c "jq -e '.owner_certs | length > 0' '$WORK/network.json'"
+AL=$(api phoenix -X POST -d '{"device":"second","message":"taken from my bag at the station","audience":"network"}' http://agent/alerts)
+AID=$(echo "$AL" | jq -r .id)
+check "phoenix raises an alert" yes bash -c "[ -n '$AID' ] && [ '$AID' != null ]"
+check "bob sees it, and it's not his" yes eventually 15 bash -c "docker exec $P-bob curl -sf --unix-socket /state/agent.sock http://agent/alerts | jq -e '.[] | select(.id==\"$AID\" and .mine==false and .device==\"second\")'"
+check "bob replies" yes bash -c "docker exec $P-bob curl -sf --unix-socket /state/agent.sock -X POST -d '{\"message\":\"saw it at the flea market\"}' http://agent/alerts/$AID/replies"
+check "the reply is sealed at the coordinator" yes bash -c "! grep -q 'flea market' '$WORK/network.json'"
+check "carol can't read replies" no bash -c "docker exec $P-carol curl -sf --unix-socket /state/agent.sock http://agent/alerts/$AID/replies"
+check "rafe reads it (opened with the owner key)" yes bash -c "docker exec $P-phoenix curl -sf --unix-socket /state/agent.sock http://agent/alerts/$AID/replies | jq -e '.[0].message == \"saw it at the flea market\" and .[0].from == \"bob\"'"
+check "rafe closes it" yes bash -c "docker exec $P-phoenix curl -sf --unix-socket /state/agent.sock -X DELETE http://agent/alerts/$AID"
 
 echo
 echo "======================================="

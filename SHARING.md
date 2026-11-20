@@ -354,9 +354,10 @@ a VM with GPU passthrough. These are **exclusive resources**:
     a login banner) is the deterrent.
     Built (coordinator mode): reporting by sibling devices, mutual reports
     settled by the owner key, the wipe and beacon (reports sealed to the
-    owner key), autopanic into lost mode, the desktop app. Next:
-    community alerts, the owner's own report addresses and DNS fallback,
-    Android.
+    owner key), autopanic into lost mode, community alerts with sealed
+    replies (audience by the network's profile), the desktop app. Next:
+    the owner's own report addresses and DNS fallback, alerts by
+    co-owners (with 9a), Android.
 10. ✓ Desktop app (Linux) with everything: sharing (offers, grants, compute),
     jobs, bookings, upkeep, and the play-session client; identity (adding
     devices by QR code, guardians), cloud sign-in by device, autopanic.

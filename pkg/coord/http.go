@@ -486,6 +486,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/lost", s.handleLost)
 	mux.HandleFunc("/v1/lost/", s.handleLost)
 	mux.HandleFunc("/v1/beacon/", s.handleBeacon)
+	mux.HandleFunc("/v1/alerts", s.handleAlerts)
+	mux.HandleFunc("/v1/alerts/", s.handleAlerts)
 	mux.HandleFunc("/v1/recover", s.handleRecover)
 	mux.HandleFunc("/v1/recover/", s.handleRecover)
 	mux.HandleFunc("/v1/bookings", s.handleBookings)

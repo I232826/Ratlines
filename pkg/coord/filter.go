@@ -36,6 +36,14 @@ func FilterFor(n Network, deviceName string) Network {
 		l.Reports = nil // the owner fetches them; nobody else sees where it is
 		out.Lost = append(out.Lost, l)
 	}
+	if self, ok := n.Device(deviceName); ok {
+		for _, a := range n.Alerts {
+			if a.sees(self.Owner) {
+				a.Replies = nil
+				out.Alerts = append(out.Alerts, a)
+			}
+		}
+	}
 	if self, ok := n.Device(deviceName); ok && self.Owner != "" {
 		for _, oc := range n.OwnerCerts {
 			if oc.Owner == self.Owner {

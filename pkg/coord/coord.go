@@ -93,6 +93,8 @@ type Network struct {
 	// devices; each device sees its own owner's (lost mode seals reports
 	// to that key).
 	OwnerCerts []cert.OwnerCert `json:"owner_certs,omitempty"`
+	// Alerts about lost devices (alerts.go).
+	Alerts []Alert `json:"alerts,omitempty"`
 	// Bookings of exclusive resources (resources.go). Kept by the
 	// coordinator; devices see only the resulting Policy.Holds.
 	Bookings []roles.Booking `json:"bookings,omitempty"`

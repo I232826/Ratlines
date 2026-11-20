@@ -303,3 +303,97 @@ func (l *LostControl) Reports(ctx context.Context, device string) (any, error) {
 
 // API adapts it to the agent API.
 func (l *LostControl) API() agentapi.LostControl { return l }
+
+// --- community alerts
+
+// AlertView is an alert, and whether it's about one of this owner's devices.
+type AlertView struct {
+	coord.Alert
+	Mine bool `json:"mine"`
+}
+
+// Alerts are those this device may see.
+func (l *LostControl) Alerts(ctx context.Context) (any, error) {
+	var in []coord.Alert
+	if err := l.do(ctx, http.MethodGet, "/v1/alerts", nil, &in); err != nil {
+		return nil, err
+	}
+	owner := ""
+	if c := l.Src.DeviceCert(); c != nil {
+		owner = c.Owner
+	}
+	out := []AlertView{}
+	for _, a := range in {
+		out = append(out, AlertView{Alert: a, Mine: owner != "" && a.Owner == owner})
+	}
+	return out, nil
+}
+
+// Raise asks about a lost device: audience "own" or "network".
+func (l *LostControl) Raise(ctx context.Context, device, message, audience string) (any, error) {
+	var out coord.Alert
+	err := l.do(ctx, http.MethodPost, "/v1/alerts", map[string]string{"device": device, "message": message, "audience": audience}, &out)
+	return out, err
+}
+
+// Update changes an alert's message; an empty message closes it.
+func (l *LostControl) Update(ctx context.Context, id, message string) error {
+	if message == "" {
+		return l.do(ctx, http.MethodDelete, "/v1/alerts/"+id, nil, nil)
+	}
+	return l.do(ctx, http.MethodPut, "/v1/alerts/"+id, map[string]string{"message": message}, nil)
+}
+
+// AlertReply is what a reply says, sealed to the alert's owner key.
+type AlertReply struct {
+	Message string    `json:"message"`
+	At      time.Time `json:"at"`
+	From    string    `json:"from,omitempty"` // the replying device (filled in by the coordinator's record)
+}
+
+// Reply answers an alert; only its owner can read the answer.
+func (l *LostControl) Reply(ctx context.Context, id, message string) error {
+	var alerts []coord.Alert
+	if err := l.do(ctx, http.MethodGet, "/v1/alerts", nil, &alerts); err != nil {
+		return err
+	}
+	for _, a := range alerts {
+		if a.ID != id {
+			continue
+		}
+		key, err := cert.ParsePublicKey(a.OwnerKey)
+		if err != nil {
+			return err
+		}
+		plain, _ := json.Marshal(AlertReply{Message: message, At: time.Now().UTC()})
+		sealed, err := beacon.SealBytes(plain, key)
+		if err != nil {
+			return err
+		}
+		return l.do(ctx, http.MethodPost, "/v1/alerts/"+id+"/replies", map[string][]byte{"sealed": sealed}, nil)
+	}
+	return errors.New("no such alert")
+}
+
+// Replies are an alert's answers, opened on the device holding the owner key.
+func (l *LostControl) Replies(ctx context.Context, id string) (any, error) {
+	var raw []coord.Reply
+	if err := l.do(ctx, http.MethodGet, "/v1/alerts/"+id+"/replies", nil, &raw); err != nil {
+		return nil, err
+	}
+	o, _ := cert.LoadOwnerIdentity(l.StateDir)
+	out := []AlertReply{}
+	for _, r := range raw {
+		ar := AlertReply{At: r.At, From: r.From}
+		if o != nil {
+			if plain, err := beacon.OpenBytes(r.Sealed, o.Key.Private); err == nil {
+				var x AlertReply
+				if json.Unmarshal(plain, &x) == nil {
+					ar.Message = x.Message
+				}
+			}
+		}
+		out = append(out, ar)
+	}
+	return out, nil
+}

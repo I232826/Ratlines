@@ -921,7 +921,14 @@ ratlines-agent -found phone           # on the device holding your identity: it'
 - If a thief reports your device first, your device may report theirs
   back: both are cut off, and your identity decides (`-found`).
 - An autopanic wipe goes into lost mode too.
-- The desktop app does all of this on its Identity page.
+- **Asking around:** for a lost device, its owner can raise an alert:
+  what happened, and what might help someone recognise it. It goes to
+  the owner's own devices, or, where the network's profile has community
+  alerts on, to everyone. Anyone who sees it can reply; replies are
+  sealed to the owner key, so only the owner reads them. The owner
+  updates or closes it.
+- The desktop app does all of this on its Identity page; others' alerts
+  show on its Overview, with a reply button.
 
 ## Known gaps
 

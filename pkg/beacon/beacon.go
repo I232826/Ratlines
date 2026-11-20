@@ -87,6 +87,12 @@ func key(shared, eph, to []byte) []byte {
 
 // Seal encrypts a report to the owner's Ed25519 public key.
 func Seal(r Report, owner ed25519.PublicKey) ([]byte, error) {
+	plain, _ := json.Marshal(r)
+	return SealBytes(plain, owner)
+}
+
+// SealBytes encrypts anything to an Ed25519 public key (its X25519 form).
+func SealBytes(plain []byte, owner ed25519.PublicKey) ([]byte, error) {
 	to, err := X25519Public(owner)
 	if err != nil {
 		return nil, err
@@ -102,35 +108,43 @@ func Seal(r Report, owner ed25519.PublicKey) ([]byte, error) {
 	aead, _ := chacha20poly1305.NewX(key(shared, eph.PublicKey().Bytes(), to.Bytes()))
 	nonce := make([]byte, aead.NonceSize())
 	rand.Read(nonce)
-	plain, _ := json.Marshal(r)
 	return aead.Seal(append(eph.PublicKey().Bytes(), nonce...), nonce, plain, nil), nil
 }
 
 // Open decrypts a report with the owner key.
 func Open(sealed []byte, owner ed25519.PrivateKey) (Report, error) {
+	plain, err := OpenBytes(sealed, owner)
+	if err != nil {
+		return Report{}, err
+	}
+	var r Report
+	return r, json.Unmarshal(plain, &r)
+}
+
+// OpenBytes decrypts what SealBytes sealed, with the Ed25519 private key.
+func OpenBytes(sealed []byte, owner ed25519.PrivateKey) ([]byte, error) {
 	ns := chacha20poly1305.NonceSizeX
 	if len(sealed) < 32+ns+16 {
-		return Report{}, errors.New("beacon: report too short")
+		return nil, errors.New("beacon: too short")
 	}
 	priv, err := X25519Private(owner)
 	if err != nil {
-		return Report{}, err
+		return nil, err
 	}
 	eph, err := ecdh.X25519().NewPublicKey(sealed[:32])
 	if err != nil {
-		return Report{}, err
+		return nil, err
 	}
 	shared, err := priv.ECDH(eph)
 	if err != nil {
-		return Report{}, err
+		return nil, err
 	}
 	aead, _ := chacha20poly1305.NewX(key(shared, sealed[:32], priv.PublicKey().Bytes()))
 	plain, err := aead.Open(nil, sealed[32:32+ns], sealed[32+ns:], nil)
 	if err != nil {
-		return Report{}, errors.New("beacon: the report isn't for this owner key")
+		return nil, errors.New("beacon: not sealed to this owner key")
 	}
-	var r Report
-	return r, json.Unmarshal(plain, &r)
+	return plain, nil
 }
 
 // SignedMessage is what the beacon key signs: the time and the sealed report.
