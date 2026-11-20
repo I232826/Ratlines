@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"ratlines/pkg/cert"
 	"ratlines/pkg/chat"
 	"ratlines/pkg/coord"
+	"ratlines/pkg/energy"
 	"ratlines/pkg/revocation"
 	"ratlines/pkg/roles"
 )
@@ -72,6 +74,12 @@ type Record struct {
 	// BTAddr is the device's Bluetooth address, learned over the mesh so
 	// that nearby devices can reach it over Bluetooth when IP fails.
 	BTAddr string `json:"bt_addr,omitempty"`
+	// Offers are this device's own offers and grants (roles/grant.go),
+	// Upkeep its current statement, OnionKey its onion relay key: what a
+	// coordinator would otherwise collect from announcements.
+	Offers   *coord.Offers     `json:"offers,omitempty"`
+	Upkeep   *energy.Statement `json:"upkeep,omitempty"`
+	OnionKey string            `json:"onion_key,omitempty"`
 }
 
 // Device converts a record into coordination state.
@@ -532,6 +540,20 @@ func (g *Gossip) Publish(ctx context.Context) error {
 	return g.topic.Publish(ctx, body)
 }
 
+// Upkeep is every device's current upkeep statement, by device name.
+func (g *Gossip) Upkeep() map[string]energy.Statement {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	out := map[string]energy.Statement{}
+	cutoff := time.Now().Add(-g.ttl)
+	for _, rec := range g.records {
+		if rec.Upkeep != nil && (rec.Name == g.self.Name || !rec.AnnouncedAt.Before(cutoff)) {
+			out[rec.Name] = *rec.Upkeep
+		}
+	}
+	return out
+}
+
 // SetEndpoint updates the endpoint this device advertises.
 func (g *Gossip) SetEndpoint(endpoint string) {
 	g.mu.Lock()
@@ -552,6 +574,12 @@ func (g *Gossip) Announce(ctx context.Context, a coord.Announcement) error {
 		a.LocalEndpoints = a.LocalEndpoints[:8]
 	}
 	g.self.LocalEndpoints = a.LocalEndpoints
+	// What a coordinator would collect: this device's own offers and
+	// grants, its upkeep statement, its onion key.
+	if a.Offers != nil {
+		g.self.Offers = a.Offers
+	}
+	g.self.Upkeep, g.self.OnionKey = a.Upkeep, a.OnionKey
 	g.mu.Unlock()
 	return g.Publish(ctx)
 }
@@ -723,7 +751,26 @@ func (g *Gossip) Fetch(_ context.Context) (coord.Network, error) {
 		if d.Endpoint == "" && rec.Name != g.self.Name {
 			d.Endpoint = g.observedEndpoint(rec)
 		}
+		d.OnionKey = rec.OnionKey
 		n.Devices = append(n.Devices, d)
+		// A device's own offers and grants, as it signed them; it may
+		// offer only what it forwards itself.
+		if o := rec.Offers; o != nil && !g.revoked.IsRevoked(rec.PublicKey) {
+			var shares []roles.Netshare
+			var grants []roles.Grant
+			for _, sh := range o.Netshares {
+				sh.Via, sh.OfferedBy = rec.Name, rec.Name
+				shares = append(shares, sh)
+			}
+			for _, gr := range o.Grants {
+				gr.IssuedBy = rec.Name
+				grants = append(grants, gr)
+			}
+			if roles.ValidateOffers(rec.Name, shares, grants) == nil {
+				n.Policy.Netshares = append(slices.Clone(n.Policy.Netshares), shares...)
+				n.Policy.Grants = append(slices.Clone(n.Policy.Grants), grants...)
+			}
+		}
 	}
 	return n, nil
 }

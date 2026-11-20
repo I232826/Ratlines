@@ -13,6 +13,7 @@ import (
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/revocation"
+	"ratlines/pkg/energy"
 	"ratlines/pkg/roles"
 )
 
@@ -425,6 +426,61 @@ func TestNodeAddrsIncludePeerID(t *testing.T) {
 	for _, a := range addrs {
 		if _, err := peer.AddrInfoFromString(a); err != nil {
 			t.Errorf("address %q is not a usable bootstrap address: %v", a, err)
+		}
+	}
+}
+
+// TestGossipCarriesOffers checks a device's own offers, grants and upkeep
+// reach others without a coordinator, and that a device can't offer what
+// another forwards.
+func TestGossipCarriesOffers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spins up real libp2p hosts")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	psk, _ := GeneratePSK()
+	a := startNode(t, ctx, psk, nil)
+	b := startNode(t, ctx, psk, a.Addrs())
+	waitFor(t, "hosts to connect", func() bool { return len(a.Peers()) > 0 && len(b.Peers()) > 0 })
+	owner := newTestOwner(t)
+	devA := owner.issueDevice(t, "srv", "keySRV", "server")
+	devB := owner.issueDevice(t, "pc", "keyPC", "desktop")
+	policy := roles.DefaultPolicy()
+	ga, err := NewGossip(ctx, a, rec("srv", "keySRV", "10.44.0.1", "server"), policy, owner.gossipConfig(devA), quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ga.Close()
+	gb, err := NewGossip(ctx, b, rec("pc", "keyPC", "10.44.0.2", "desktop"), policy, owner.gossipConfig(devB), quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gb.Close()
+
+	offers := &coord.Offers{
+		Netshares: []roles.Netshare{{Name: "nas", Kind: roles.SharePort, Target: "192.168.1.20", Ports: []string{"80/tcp"}}},
+		Grants:    []roles.Grant{{ID: "g1", Share: "nas", To: []string{"device:pc"}}},
+	}
+	st := &energy.Statement{Month: "2026-11", Total: 10, Currency: "EUR", Parts: []energy.Part{{Owner: "login:x", Amount: 10}}}
+	if err := ga.Announce(ctx, coord.Announcement{Offers: offers, Upkeep: st}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "pc to see srv's offer and grant", func() bool {
+		n, _ := gb.Fetch(ctx)
+		return len(n.Policy.Netshares) == 1 && n.Policy.Netshares[0].Via == "srv" && len(n.Policy.Grants) == 1 && n.Policy.Grants[0].IssuedBy == "srv"
+	})
+	if up := gb.Upkeep()["srv"]; up.Total != 10 {
+		t.Fatalf("srv's statement: %+v", up)
+	}
+	// A share claiming to go through another device isn't taken.
+	forged := &coord.Offers{Netshares: []roles.Netshare{{Name: "other", Via: "pc", Kind: roles.SharePort, Target: "10.0.0.1", Ports: []string{"22/tcp"}}}}
+	ga.Announce(ctx, coord.Announcement{Offers: forged})
+	time.Sleep(2 * time.Second)
+	n, _ := gb.Fetch(ctx)
+	for _, s := range n.Policy.Netshares {
+		if s.Via != "srv" {
+			t.Fatalf("a share via another device: %+v", s)
 		}
 	}
 }

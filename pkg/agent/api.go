@@ -29,6 +29,26 @@ func NewAPI(n *node.Node, src coord.Source, rt *P2PRuntime) *agentapi.Server {
 	default:
 		if rt != nil {
 			api.Mode, api.Chat, api.Safety = "p2p", rt.chat, p2pSafety{rt.gossip}
+			g := rt.gossip
+			// What this owner owes, from the statements hosts gossip.
+			api.UpkeepMine = func(ctx context.Context) (any, error) {
+				nw := n.Network()
+				me, _ := nw.Device(n.Status().Name)
+				out := coord.MyUpkeep{Owner: me.Owner, Owes: []coord.OwedPart{}, Hosts: []coord.HostUpkeep{}}
+				for host, st := range g.Upkeep() {
+					hd, _ := nw.Device(host)
+					if me.Owner != "" && hd.Owner == me.Owner {
+						out.Hosts = append(out.Hosts, coord.HostUpkeep{Host: host, HostOwner: hd.Owner, Statement: st})
+						continue
+					}
+					for _, p := range st.Parts {
+						if me.Owner != "" && p.Owner == me.Owner && !p.Host {
+							out.Owes = append(out.Owes, coord.OwedPart{Host: host, HostOwner: hd.OwnerName, Amount: p.Amount, Currency: st.Currency, Month: st.Month})
+						}
+					}
+				}
+				return out, nil
+			}
 			if bt := rt.bt; bt != nil {
 				api.Bluetooth = func() *agentapi.Bluetooth {
 					out := &agentapi.Bluetooth{Addr: bt.Addr(), Peers: []agentapi.BluetoothPeer{}}
