@@ -259,6 +259,54 @@ class Cloud:
 CLOUD = None
 
 
+def zk_upload(path, progress):
+    """Streams a file into the zero-knowledge cloud through the agent."""
+    name = os.path.basename(path)
+    size = os.path.getsize(path)
+    conn = UnixHTTPConnection(SETTINGS.socket_path(), timeout=1800)
+    try:
+        conn.putrequest("POST", "/zk/files?name=" + urllib.parse.quote(name))
+        conn.putheader("Content-Length", str(size))
+        conn.endheaders()
+        sent = 0
+        with open(path, "rb") as f:
+            while chunk := f.read(1 << 20):
+                conn.send(chunk)
+                sent += len(chunk)
+                progress(sent / max(size, 1))
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status >= 300:
+            raise ApiError(raw.decode(errors="replace").strip() or resp.reason, resp.status)
+    except OSError as e:
+        raise ApiError(f"Upload failed: {e}") from None
+    finally:
+        conn.close()
+
+
+def zk_download(name, size, dest, progress):
+    conn = UnixHTTPConnection(SETTINGS.socket_path(), timeout=1800)
+    tmp = dest + ".part"
+    try:
+        conn.request("GET", "/zk/files/" + urllib.parse.quote(name, safe=""))
+        resp = conn.getresponse()
+        if resp.status >= 300:
+            raise ApiError(resp.read().decode(errors="replace").strip() or resp.reason, resp.status)
+        got = 0
+        with open(tmp, "wb") as f:
+            while chunk := resp.read(1 << 20):
+                f.write(chunk)
+                got += len(chunk)
+                progress(got / max(size, 1))
+        os.replace(tmp, dest)
+    except OSError as e:
+        raise ApiError(f"Download failed: {e}") from None
+    finally:
+        conn.close()
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def run(fn, done=None, failed=None):
     """Runs fn in a thread; done(result) / failed(message) on the UI thread."""
 
@@ -962,10 +1010,91 @@ class FilesPage(Page):
     def refresh(self):
         if self.busy:
             return
-        if not SETTINGS["cloud_url"] or not CLOUD.cookie:
-            self.show_login()
+
+        def zk_files():
+            try:
+                return agent("GET", "/zk/files") or []
+            except ApiError:
+                return None
+
+        def then(zk):
+            self.zk = zk
+            if not SETTINGS["cloud_url"] or not CLOUD.cookie:
+                self.show_login()
+                return
+            run(lambda: (CLOUD.request("GET", "/api/files"), CLOUD.request("GET", "/api/nodes")), self.show_files, self.fail)
+
+        run(zk_files, then)
+
+    def show_zk(self):
+        zk = getattr(self, "zk", None)
+        if zk is None:
             return
-        run(lambda: (CLOUD.request("GET", "/api/files"), CLOUD.request("GET", "/api/nodes")), self.show_files, self.fail)
+        self.body.append(label("Private cloud", ("section",)))
+        self.body.append(label("Encrypted on this device, spread over the storage nodes: nobody else can read these, "
+                               "not even the nodes. Your guardians can bring the key back.", ("dim",), wrap=True))
+        bar = Gtk.Box(spacing=8)
+        up = pill_button("Upload…", primary=True)
+        up.connect("clicked", lambda *_: self.pick_zk_upload())
+        bar.append(up)
+        self.zk_progress = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER, visible=False)
+        bar.append(self.zk_progress)
+        self.body.append(bar)
+        if not zk:
+            self.body.append(label("Nothing stored yet.", ("dim",)))
+            return
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for f in zk:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(f["name"]),
+                                subtitle=GLib.markup_escape_text(f"{size_text(f['size'])} · added {ago(f.get('added'))}"))
+            dl = Gtk.Button(icon_name="folder-download-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Download")
+            dl.add_css_class("flat")
+            dl.connect("clicked", lambda _b, f=f: self.pick_zk_download(f))
+            rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Delete")
+            rm.add_css_class("flat")
+            rm.connect("clicked", lambda _b, f=f: run(lambda: agent("DELETE", "/zk/files/" + urllib.parse.quote(f["name"], safe="")),
+                                                      lambda _r: self.done(f"Deleted {f['name']}"), lambda m, _s: self.win.toast(m)))
+            row.add_suffix(dl)
+            row.add_suffix(rm)
+            lst.append(row)
+        self.body.append(lst)
+
+    def zk_set(self, frac, text):
+        self.zk_progress.set_visible(True)
+        self.zk_progress.set_fraction(min(1.0, frac))
+        self.zk_progress.set_text(text)
+        self.zk_progress.set_show_text(True)
+        return False
+
+    def pick_zk_upload(self):
+        dlg = Gtk.FileDialog(title="Store in your private cloud")
+
+        def picked(d, res):
+            try:
+                path = d.open_finish(res).get_path()
+            except GLib.Error:
+                return
+            self.busy = True
+            name = os.path.basename(path)
+            run(lambda: zk_upload(path, lambda p: GLib.idle_add(self.zk_set, p, f"Encrypting and storing {name}")),
+                lambda _r: self.done(f"Stored {name}"), lambda m, _s: self.done(m))
+
+        dlg.open(self.win, None, picked)
+
+    def pick_zk_download(self, f):
+        dlg = Gtk.FileDialog(title="Save", initial_name=f["name"])
+
+        def picked(d, res):
+            try:
+                dest = d.save_finish(res).get_path()
+            except GLib.Error:
+                return
+            self.busy = True
+            run(lambda: zk_download(f["name"], f["size"], dest, lambda p: GLib.idle_add(self.zk_set, p, f"Fetching {f['name']}")),
+                lambda _r: self.done(f"Saved {os.path.basename(dest)}"), lambda m, _s: self.done(m))
+
+        dlg.save(self.win, None, picked)
 
     def fail(self, msg, status):
         if status == 401:
@@ -977,6 +1106,7 @@ class FilesPage(Page):
 
     def show_login(self, why=None):
         clear(self.body)
+        self.show_zk()
         c = card()
         c.append(label("Sign in to your cloud", ("card-title",)))
         if why:
@@ -1036,6 +1166,8 @@ class FilesPage(Page):
     def show_files(self, result):
         files, nodes = result
         clear(self.body)
+        self.show_zk()
+        self.body.append(label("Cloud server", ("section",)))
         actions = Gtk.Box(spacing=8)
         up = pill_button("Upload…", primary=True)
         up.connect("clicked", lambda *_: self.pick_upload())

@@ -85,3 +85,32 @@ func runZK(stateDir string, c zkCLI) error {
 	}
 	return nil
 }
+
+// zkAPI is the zero-knowledge cloud for the agent's socket (the desktop
+// app's Files page).
+type zkAPI struct{ s *zk.Store }
+
+func (z zkAPI) List() (any, error) { return z.s.List() }
+func (z zkAPI) Put(ctx context.Context, name string, r io.Reader) error {
+	return z.s.Put(ctx, name, r)
+}
+func (z zkAPI) Get(ctx context.Context, name string, w io.Writer) error { return z.s.Get(ctx, name, w) }
+func (z zkAPI) Delete(ctx context.Context, name string) error           { return z.s.Delete(ctx, name) }
+
+// newZKAPI is the agent's store, when it was started with -zk-nodes.
+func newZKAPI(stateDir, nodes string, k, m int) *zkAPI {
+	var ns []string
+	for _, n := range strings.Split(nodes, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			ns = append(ns, n)
+		}
+	}
+	if len(ns) == 0 {
+		return nil
+	}
+	s := &zk.Store{Nodes: ns, Token: os.Getenv("RATLINES_STORAGE_TOKEN"), K: k, M: m, Dir: stateDir}
+	if m == 0 {
+		s.M = -1
+	}
+	return &zkAPI{s}
+}

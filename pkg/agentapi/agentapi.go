@@ -28,6 +28,7 @@ import (
 	"os/user"
 	"ratlines/pkg/verify"
 	"strconv"
+	"strings"
 	"time"
 
 	"ratlines/pkg/cert"
@@ -137,6 +138,8 @@ type Server struct {
 	Credits CreditsControl
 	// Onion is onion routing on this device (nil: needs a coordinator).
 	Onion func() any
+	// ZK is the zero-knowledge cloud (nil: started without -zk-nodes).
+	ZK ZKControl
 }
 
 // GuardiansControl is recovery by guardians: whom this owner chose, whose
@@ -173,6 +176,14 @@ type VerifyControl interface {
 	RequestOpening(ctx context.Context, id, member, reason string) (any, error)
 	Approve(ctx context.Context, id string) error
 	Result(ctx context.Context, id string) (any, error)
+}
+
+// ZKControl is the zero-knowledge cloud (pkg/zk) on this device.
+type ZKControl interface {
+	List() (any, error)
+	Put(ctx context.Context, name string, r io.Reader) error
+	Get(ctx context.Context, name string, w io.Writer) error
+	Delete(ctx context.Context, name string) error
 }
 
 // CreditsControl is prepaid credits.
@@ -639,6 +650,40 @@ func (s *Server) Handler() http.Handler {
 		}
 		return true
 	}
+	zkOr := func(w http.ResponseWriter) bool {
+		if s.ZK == nil {
+			http.Error(w, "no zero-knowledge cloud: start the agent with -zk-nodes", http.StatusNotFound)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /zk/files", func(w http.ResponseWriter, r *http.Request) {
+		if zkOr(w) {
+			v, err := s.ZK.List()
+			reply(w, v, err)
+		}
+	})
+	mux.HandleFunc("POST /zk/files", func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Query().Get("name")
+		if !zkOr(w) || name == "" || strings.ContainsAny(name, "/\x00") {
+			http.Error(w, "bad name", http.StatusBadRequest)
+			return
+		}
+		reply(w, nil, s.ZK.Put(r.Context(), name, r.Body))
+	})
+	mux.HandleFunc("GET /zk/files/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if zkOr(w) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			if err := s.ZK.Get(r.Context(), r.PathValue("name"), w); err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+			}
+		}
+	})
+	mux.HandleFunc("DELETE /zk/files/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if zkOr(w) {
+			reply(w, nil, s.ZK.Delete(r.Context(), r.PathValue("name")))
+		}
+	})
 	mux.HandleFunc("GET /onion", func(w http.ResponseWriter, r *http.Request) {
 		if s.Onion == nil {
 			writeJSON(w, http.StatusOK, map[string]any{"on": false})

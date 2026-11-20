@@ -539,6 +539,9 @@ func main() {
 		os.Exit(0)
 	}
 	api.Netshares = func() any { return agent.Netshares(n, *useExit) }
+	if z := newZKAPI(dir, *zkNodes, *zkK, *zkM); z != nil {
+		api.ZK = z
+	}
 	resources = agent.NewResources(ctx, n, src, dir)
 	api.Resources = resources
 	if gw, ok := gateway.(*mesh.Gateway); ok {

@@ -423,6 +423,10 @@ ratlines-agent -zk-get photos.tar -o photos.tar
 ratlines-agent -zk-check                    # proofs and repair; run it from a timer
 ```
 
+An agent started with `-zk-nodes` (and the storage token) also offers it
+on its socket (`/zk/files`): the desktop app's Files page shows it as
+your private cloud, with upload, download and delete.
+
 - **Encrypted on the device:**
   - every file has its own key and is sealed with XChaCha20-Poly1305;
   - the file list is encrypted too, under `zk.key`.
