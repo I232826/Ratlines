@@ -41,6 +41,8 @@ type lostState struct {
 	Coordinator string    `json:"coordinator"`
 	OwnerKey    string    `json:"owner_key"` // Ed25519, hex: reports are sealed to it
 	BeaconSeed  string    `json:"beacon_seed"`
+	ReportTo    []string  `json:"report_to,omitempty"`
+	ReportDNS   []string  `json:"report_dns,omitempty"`
 	Since       time.Time `json:"since"`
 }
 
@@ -73,6 +75,9 @@ type LostMode struct {
 	Logger *slog.Logger
 	// Teardown removes the WireGuard interface before the wipe.
 	Teardown func()
+	// Restart, if set, runs the beacon in place of restarting the process
+	// (Android's engine).
+	Restart func()
 }
 
 // PublishOwnerCert lets the owner's other devices know the owner key (the
@@ -126,6 +131,11 @@ func (l *LostMode) Enter(ctx context.Context, why string) {
 	l.Logger.Warn("LOST MODE: " + why + "; wiping keys, then reporting where this device is to its owner")
 	st := lostState{Device: l.N.Status().Name, Coordinator: l.Src.BaseURL(), Since: time.Now().UTC(),
 		OwnerKey: ownerPublicKey(l.Dir, l.Src.DeviceCert())}
+	for _, x := range l.N.Network().Lost {
+		if x.Name == st.Device {
+			st.ReportTo, st.ReportDNS = x.ReportTo, x.ReportDNS
+		}
+	}
 	if st.OwnerKey == "" {
 		// The owner's certificate as the main device published it.
 		if c := l.Src.DeviceCert(); c != nil {
@@ -164,6 +174,10 @@ func (l *LostMode) Enter(ctx context.Context, why string) {
 		l.Teardown()
 	}
 	Wipe(l.Dir, l.Logger)
+	if l.Restart != nil {
+		l.Restart()
+		return
+	}
 	// Start over as nothing but a beacon.
 	exe, err := os.Executable()
 	if err == nil {
@@ -195,7 +209,12 @@ func RunBeacon(ctx context.Context, dir string, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	url := strings.TrimRight(st.Coordinator, "/") + "/v1/beacon/" + hex.EncodeToString(priv.Public().(ed25519.PublicKey))
+	pub := priv.Public().(ed25519.PublicKey)
+	path := "/v1/beacon/" + hex.EncodeToString(pub)
+	targets := []string{strings.TrimRight(st.Coordinator, "/") + path}
+	for _, u := range st.ReportTo {
+		targets = append(targets, strings.TrimRight(u, "/")+path)
+	}
 	logger.Warn("LOST MODE: this device was reported lost; it reports where it is to its owner", "since", st.Since)
 	client := &http.Client{Timeout: 30 * time.Second}
 	for {
@@ -203,8 +222,26 @@ func RunBeacon(ctx context.Context, dir string, logger *slog.Logger) error {
 		if sealed, err := beacon.Seal(rep, owner); err == nil {
 			at := time.Now().Unix()
 			body, _ := json.Marshal(map[string]any{"at": at, "sealed": sealed, "sig": ed25519.Sign(priv, beacon.SignedMessage(at, sealed))})
-			if resp, err := client.Post(url, "application/json", bytes.NewReader(body)); err == nil {
-				resp.Body.Close()
+			for _, u := range targets {
+				if resp, err := client.Post(u, "application/json", bytes.NewReader(body)); err == nil {
+					resp.Body.Close()
+				}
+			}
+		}
+		// The short version over DNS, for networks that only let DNS out.
+		if len(st.ReportDNS) > 0 {
+			short := beacon.Report{Device: rep.Device, At: rep.At, Hostname: rep.Hostname, Gateway: rep.Gateway, RouterMAC: rep.RouterMAC}
+			short.Addrs = rep.Addrs[:min(3, len(rep.Addrs))]
+			for _, w := range rep.WiFi[:min(3, len(rep.WiFi))] {
+				short.WiFi = append(short.WiFi, beacon.WiFi{SSID: w.SSID})
+			}
+			if sealed, err := beacon.Seal(short, owner); err == nil {
+				at := time.Now().Unix()
+				payload := beacon.DNSPayload(pub, at, ed25519.Sign(priv, beacon.SignedMessage(at, sealed)), sealed)
+				for _, d := range st.ReportDNS {
+					dom, server, _ := strings.Cut(d, "@")
+					beacon.SendDNS(ctx, beacon.DNSNames(payload, dom), server)
+				}
 			}
 		}
 		select {
@@ -251,10 +288,11 @@ func (l *LostControl) List(ctx context.Context) (any, error) {
 	return out, err
 }
 
-// Report reports one of the owner's other devices lost.
-func (l *LostControl) Report(ctx context.Context, device, reason string) (any, error) {
+// Report reports one of the owner's other devices lost; it also reports
+// to the owner's own sinks (reportTo: HTTP; reportDNS: domains).
+func (l *LostControl) Report(ctx context.Context, device, reason string, reportTo, reportDNS []string) (any, error) {
 	var out map[string]any
-	err := l.do(ctx, http.MethodPost, "/v1/lost", map[string]string{"device": device, "reason": reason}, &out)
+	err := l.do(ctx, http.MethodPost, "/v1/lost", map[string]any{"device": device, "reason": reason, "report_to": reportTo, "report_dns": reportDNS}, &out)
 	return out, err
 }
 

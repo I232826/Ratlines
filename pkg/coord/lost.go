@@ -1,6 +1,7 @@
 package coord
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/binary"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -40,6 +42,12 @@ type Lost struct {
 	// BeaconKey is the key the device's reports are signed with, given
 	// before it wiped its keys.
 	BeaconKey string `json:"beacon_key,omitempty"`
+	// ReportTo are further addresses the owner chose (their own beacon
+	// sinks, HTTP); ReportDNS are domains whose DNS server is a sink of
+	// theirs ("lost.example.org", or "lost.example.org@host:53" to ask
+	// that server directly): the fallback where only DNS gets out.
+	ReportTo  []string `json:"report_to,omitempty"`
+	ReportDNS []string `json:"report_dns,omitempty"`
 	// Reports are what the beacon sent (sealed to the owner key), newest
 	// last; kept out of devices' views.
 	Reports []BeaconReport `json:"reports,omitempty"`
@@ -130,12 +138,30 @@ func (s *Server) lostReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Device string `json:"device"`
-		Reason string `json:"reason"`
+		Device    string   `json:"device"`
+		Reason    string   `json:"reason"`
+		ReportTo  []string `json:"report_to"`
+		ReportDNS []string `json:"report_dns"`
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil || req.Device == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
+	}
+	if len(req.ReportTo) > 5 || len(req.ReportDNS) > 3 {
+		http.Error(w, "at most 5 addresses and 3 DNS domains", http.StatusBadRequest)
+		return
+	}
+	for _, u := range req.ReportTo {
+		if pu, err := url.Parse(u); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
+			http.Error(w, "report_to wants http(s) addresses: "+u, http.StatusBadRequest)
+			return
+		}
+	}
+	for _, d := range req.ReportDNS {
+		if dom, _, _ := strings.Cut(d, "@"); !strings.Contains(dom, ".") || len(dom) > 100 {
+			http.Error(w, "report_dns wants a domain: "+d, http.StatusBadRequest)
+			return
+		}
 	}
 	s.mu.RLock()
 	target, ok := s.net.Device(req.Device)
@@ -169,6 +195,17 @@ func (s *Server) lostReport(w http.ResponseWriter, r *http.Request) {
 		by = reporter.Name
 	}
 	l := s.markLost(target, by, req.Reason)
+	if len(req.ReportTo)+len(req.ReportDNS) > 0 {
+		s.mu.Lock()
+		for i := range s.net.Lost {
+			if s.net.Lost[i].Name == target.Name {
+				s.net.Lost[i].ReportTo, s.net.Lost[i].ReportDNS = req.ReportTo, req.ReportDNS
+				l = s.net.Lost[i]
+			}
+		}
+		s.mu.Unlock()
+		s.persist()
+	}
 	writeJSONResp(w, map[string]any{"lost": l, "mutual": reportedMe})
 }
 
@@ -278,21 +315,36 @@ func (s *Server) handleBeacon(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	// A sink of the owner's relays reports it got (signed as that device):
+	// they may be late, and come from where the sink saw them. (Checked
+	// before reading the body: the signature covers it.)
+	relay := ""
+	if r.Header.Get(HeaderDeviceSignature) != "" {
+		if p, err := s.principal(r); err == nil && p.device != "" {
+			relay = p.device
+		}
+	}
 	var req struct {
 		At     int64  `json:"at"`
 		Sealed []byte `json:"sealed"`
 		Sig    []byte `json:"sig"`
+		From   string `json:"from,omitempty"` // relayed by a sink: where it came from there
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req) != nil || len(req.Sealed) == 0 {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	from, _, _ := net.SplitHostPort(r.RemoteAddr)
+	window := maxClockSkew
+	if relay != "" {
+		window = 7 * 24 * time.Hour
+		from = req.From + " (via " + relay + ")"
+	}
 	at := time.Unix(req.At, 0)
-	if d := time.Since(at); d > maxClockSkew || d < -maxClockSkew || !ed25519.Verify(pub, beaconMessage(req.At, req.Sealed), req.Sig) {
+	if d := time.Since(at); d > window || d < -maxClockSkew || !ed25519.Verify(pub, beaconMessage(req.At, req.Sealed), req.Sig) {
 		http.Error(w, "unsigned or stale report", http.StatusForbidden)
 		return
 	}
-	from, _, _ := net.SplitHostPort(r.RemoteAddr)
 	s.mu.Lock()
 	found := false
 	for i := range s.net.Lost {
@@ -301,7 +353,13 @@ func (s *Server) handleBeacon(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		found = true
-		if n := len(l.Reports); n > 0 && at.Sub(l.Reports[n-1].At) < 30*time.Second {
+		if i := slices.IndexFunc(l.Reports, func(b BeaconReport) bool { return bytes.Equal(b.Sealed, req.Sealed) }); i >= 0 {
+			if !strings.Contains(l.Reports[i].From, from) {
+				l.Reports[i].From += "; also " + from // the same report by another way
+			}
+			break
+		}
+		if n := len(l.Reports); n > 0 && at.Sub(l.Reports[n-1].At) < 30*time.Second && at.After(l.Reports[n-1].At) {
 			break // too often
 		}
 		l.Reports = append(l.Reports, BeaconReport{At: at.UTC(), From: from, Sealed: req.Sealed})

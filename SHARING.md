@@ -340,7 +340,7 @@ a VM with GPU passthrough. These are **exclusive resources**:
     signed agreement. Required where the stakes are high (group
     purchases, hosting others' hardware); everything else stays
     pseudonymous. Comes before group purchases and prepaid credits.
-9b. ◐ Lost mode: the owner marks a device stolen (or an autopanic wipe
+9b. ✓ Lost mode: the owner marks a device stolen (or an autopanic wipe
     happens); it wipes every network key but keeps a beacon key and the
     owner's public key, and reports whenever it's online, encrypted to the
     owner, to addresses the owner chose (plus a DNS fallback): public IP,
@@ -356,9 +356,9 @@ a VM with GPU passthrough. These are **exclusive resources**:
     Built (coordinator mode): reporting by sibling devices, mutual reports
     settled by the owner key, the wipe and beacon (reports sealed to the
     owner key), autopanic into lost mode, community alerts with sealed
-    replies (audience by the network's profile), the desktop app. Next:
-    the owner's own report addresses and DNS fallback, alerts by
-    co-owners (with 9a), Android.
+    replies (audience by the network's profile), the owner's own report
+    addresses and the DNS fallback (sinks relay to the coordinator), the
+    desktop and Android apps. Alerts by co-owners come with 9a.
 10. ✓ Desktop app (Linux) with everything: sharing (offers, grants, compute),
     jobs, bookings, upkeep, and the play-session client; identity (adding
     devices by QR code, guardians), cloud sign-in by device, autopanic.

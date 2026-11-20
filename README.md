@@ -918,6 +918,8 @@ automatically: see the dead-man's switch in ROLES.md.
 ratlines-agent -lost phone            # from another of your devices: phone is lost or stolen
 ratlines-agent -lost-reports phone    # where it reported from (opened on the device holding your identity)
 ratlines-agent -found phone           # on the device holding your identity: it's back
+ratlines-agent -lost phone -report-to https://home.example:9099 -report-dns lost.example.org
+ratlines-agent ... -beacon-sink :9099 -beacon-dns :53 -beacon-domain lost.example.org   # your own sink
 ```
 
 - Any other device of yours can report one lost. It's cut off at once.
@@ -933,6 +935,15 @@ ratlines-agent -found phone           # on the device holding your identity: it'
 - If a thief reports your device first, your device may report theirs
   back: both are cut off, and your identity decides (`-found`).
 - An autopanic wipe goes into lost mode too.
+- **Your own addresses:** besides the coordinator, a lost device reports
+  to sinks you run (`-beacon-sink`), and, where only DNS gets out, over
+  DNS: a short sealed report spread over query names under a domain you
+  delegate to your sink (`-beacon-dns`, `-beacon-domain`). Sinks check
+  the beacon's signature and relay to the coordinator, so every report
+  shows up in one place, marked with how it came.
+- **Android:** the phone is a beacon like any device (while the app
+  runs), and its Devices tab reports your devices lost, shows where they
+  reported from, raises alerts and answers others'.
 - **Asking around:** for a lost device, its owner can raise an alert:
   what happened, and what might help someone recognise it. It goes to
   the owner's own devices, or, where the network's profile has community

@@ -28,7 +28,9 @@ data class Identity(
 )
 
 data class Peer(val name: String, val meshIp: String, val endpoint: String, val online: Boolean, val relayed: Boolean, val rx: Long, val tx: Long, val lastHandshake: String?)
-data class Status(val name: String, val meshIp: String, val roles: List<String>, val mode: String, val lastSync: String?, val lastError: String?, val cutOff: String?, val peers: List<Peer>, val hasChat: Boolean, val hasAdmin: Boolean)
+data class Status(val name: String, val meshIp: String, val roles: List<String>, val mode: String, val lastSync: String?, val lastError: String?, val cutOff: String?, val peers: List<Peer>, val hasChat: Boolean, val hasAdmin: Boolean, val communityAlerts: Boolean = false)
+data class LostDevice(val name: String, val reportedBy: String, val at: String, val reporting: Boolean)
+data class AlertItem(val id: String, val device: String, val ownerName: String, val message: String, val at: String, val mine: Boolean)
 data class Device(val name: String, val meshIp: String, val roles: List<String>, val self: Boolean, val revoked: Boolean, val quarantined: Boolean, val owner: String = "")
 data class Room(val name: String, val description: String, val count: Int, val encrypted: Boolean)
 data class Message(val id: String, val author: String, val body: String, val sentAt: String, val unreadable: Boolean)
@@ -46,6 +48,10 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     private val _isAdmin = MutableStateFlow(false)
     /** Whether this device may administer the network (the admin API answers). */
     val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
+    private val _lost = MutableStateFlow<List<LostDevice>>(emptyList())
+    val lost: StateFlow<List<LostDevice>> = _lost.asStateFlow()
+    private val _alerts = MutableStateFlow<List<AlertItem>>(emptyList())
+    val alerts: StateFlow<List<AlertItem>> = _alerts.asStateFlow()
     private val _rooms = MutableStateFlow<List<Room>>(emptyList())
     val rooms: StateFlow<List<Room>> = _rooms.asStateFlow()
     private val _messages = MutableStateFlow<List<Message>>(emptyList())
@@ -224,6 +230,81 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         _devices.value = (body as JSONArray).objects().map {
             Device(it.getString("name"), it.optString("mesh_ip"), it.optJSONArray("roles").strings(), it.optBoolean("self"), it.optBoolean("revoked"), it.optBoolean("quarantined"), it.optString("owner"))
         }.sortedWith(compareBy({ !it.self }, { it.name }))
+        runCatching {
+            val (lc, lb) = io { Core.api("GET", "/lost") }
+            if (lc == 200 && lb is JSONArray) _lost.value = lb.objects().map {
+                LostDevice(it.getString("name"), it.optString("reported_by"), it.optString("at"), it.optString("beacon_key").isNotEmpty())
+            }
+            val (ac, ab) = io { Core.api("GET", "/alerts") }
+            if (ac == 200 && ab is JSONArray) _alerts.value = ab.objects().map {
+                AlertItem(it.getString("id"), it.getString("device"), it.optString("owner_name"), it.optString("message"), it.optString("at"), it.optBoolean("mine"))
+            }
+        }
+    }
+
+    // --- lost mode
+
+    fun reportLost(name: String) = act {
+        val (code, body) = io { Core.api("POST", "/lost", JSONObject().put("device", name)) }
+        if (code >= 300) throw Core.Error(body.toString())
+        notify("$name is in lost mode")
+        loadDevices()
+    }
+
+    fun found(name: String) = act {
+        val (code, body) = io { Core.api("POST", "/lost/resolve", JSONObject().put("keep", JSONArray().put(name))) }
+        if (code >= 300) throw Core.Error(body.toString())
+        notify("$name is back")
+        loadDevices()
+    }
+
+    /** Where a lost device reported from, as lines of text (newest first). */
+    suspend fun lostReports(name: String): List<String> {
+        val (code, body) = io { Core.api("GET", "/lost/${enc(name)}/reports") }
+        if (code != 200) throw Core.Error(body.toString())
+        return (body as JSONArray).objects().map { r ->
+            val rep = r.optJSONObject("report")
+            buildString {
+                append(r.optString("at").take(16).replace('T', ' ')).append(" · from ").append(r.optString("from"))
+                if (rep == null) append("\nSealed: it opens on the device that holds your identity.")
+                else {
+                    rep.optString("hostname").takeIf { it.isNotEmpty() }?.let { append("\nHost: ").append(it) }
+                    val router = listOf(rep.optString("gateway"), rep.optString("router_mac")).filter { it.isNotEmpty() }.joinToString(" ")
+                    if (router.isNotEmpty()) append("\nRouter: ").append(router)
+                    rep.optJSONArray("addrs").strings().takeIf { it.isNotEmpty() }?.let { append("\nAddresses: ").append(it.joinToString(", ")) }
+                    rep.optJSONArray("wifi")?.objects()?.map { it.optString("ssid") }?.filter { it.isNotEmpty() }?.takeIf { it.isNotEmpty() }
+                        ?.let { append("\nWi-Fi in reach: ").append(it.take(8).joinToString(", ")) }
+                    rep.optJSONArray("users").strings().takeIf { it.isNotEmpty() }?.let { append("\nLogged in: ").append(it.joinToString(", ")) }
+                }
+            }
+        }
+    }
+
+    fun raiseAlert(device: String, message: String, everyone: Boolean) = act {
+        val (code, body) = io { Core.api("POST", "/alerts", JSONObject().put("device", device).put("message", message).put("audience", if (everyone) "network" else "own")) }
+        if (code >= 300) throw Core.Error(body.toString())
+        notify("Sent")
+        loadDevices()
+    }
+
+    fun replyAlert(id: String, message: String) = act {
+        val (code, body) = io { Core.api("POST", "/alerts/${enc(id)}/replies", JSONObject().put("message", message)) }
+        if (code >= 300) throw Core.Error(body.toString())
+        notify("Sent to the owner")
+    }
+
+    suspend fun alertReplies(id: String): List<String> {
+        val (code, body) = io { Core.api("GET", "/alerts/${enc(id)}/replies") }
+        if (code != 200) throw Core.Error(body.toString())
+        return (body as JSONArray).objects().map {
+            "${it.optString("from")} · ${it.optString("at").take(16).replace('T', ' ')}\n" +
+                it.optString("message").ifEmpty { "Sealed: it opens on the device that holds your identity." }
+        }.reversed()
+    }
+
+    fun closeAlert(id: String) = act {
+        io { Core.api("DELETE", "/alerts/${enc(id)}") }
+        loadDevices()
     }
 
     fun deviceAction(name: String, action: String) = act {
@@ -393,6 +474,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
                 it.optLong("rx_bytes"), it.optLong("tx_bytes"), it.optString("last_handshake").ifEmpty { null })
         },
         hasChat = o.optBoolean("has_chat"),
+        communityAlerts = o.optJSONObject("profile")?.optBoolean("community_alerts") == true,
         hasAdmin = o.optBoolean("has_admin"),
     )
 }

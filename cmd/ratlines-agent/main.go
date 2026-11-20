@@ -87,6 +87,11 @@ func main() {
 		cloudLogin      = flag.String("cloud-login", "", "sign in to a Ratlines cloud: -cloud-login https://cloud.example CODE (the code its sign-in page shows)")
 		tpmMode         = flag.String("tpm", "auto", "seal this device's key files with a key held by the TPM: auto (if /dev/tpmrm0 is usable), on, off")
 		lostDev         = flag.String("lost", "", "report one of your other devices lost or stolen: it's cut off at once, wipes its keys, and reports where it is")
+		reportTo        = flag.String("report-to", "", "with -lost: also report to these addresses of yours (a device running -beacon-sink), comma-separated")
+		reportDNS       = flag.String("report-dns", "", "with -lost: the DNS fallback, domains whose DNS server is your -beacon-dns (domain, or domain@host:53)")
+		beaconSink      = flag.String("beacon-sink", "", "take lost devices' reports on this address (HTTP) and relay them to the coordinator")
+		beaconDNS       = flag.String("beacon-dns", "", "take lost devices' reports over DNS on this UDP address (e.g. :53), for -beacon-domain")
+		beaconDomain    = flag.String("beacon-domain", "", "the domain -beacon-dns answers for (delegate it to this machine)")
 		foundDev        = flag.String("found", "", "on the device holding your identity: take a device out of lost mode (comma-separated), e.g. after two reported each other")
 		lostReports     = flag.String("lost-reports", "", "show where a lost device reported from (opened with your identity on the main device)")
 		pairRoles       = flag.String("pair-roles", "", "with -pair or -join: roles for the device, comma-separated (default: what it asks for)")
@@ -176,7 +181,7 @@ func main() {
 	}
 
 	if *lostDev != "" || *foundDev != "" || *lostReports != "" {
-		if err := runLostCLI(controlSocket(dir, *ctlSocket), *lostDev, *foundDev, *lostReports); err != nil {
+		if err := runLostCLI(controlSocket(dir, *ctlSocket), *lostDev, *foundDev, *lostReports, splitList(*reportTo), splitList(*reportDNS)); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -544,6 +549,29 @@ func main() {
 		lostMode = &agent.LostMode{N: n, Src: hs, Dir: dir, Logger: logger, Teardown: func() { link.Delete() }}
 		go lostMode.Watch(ctx)
 		go lostMode.PublishOwnerCert(ctx)
+		if *beaconSink != "" || *beaconDNS != "" {
+			sink := &agent.BeaconSink{Src: hs, Logger: logger}
+			if *beaconSink != "" {
+				go func() {
+					srv := &http.Server{Addr: *beaconSink, Handler: sink, ReadHeaderTimeout: 10 * time.Second}
+					logger.Info("taking lost devices' reports", "listen", *beaconSink)
+					if err := srv.ListenAndServe(); err != nil {
+						logger.Error("beacon sink", "err", err)
+					}
+				}()
+			}
+			if *beaconDNS != "" {
+				if *beaconDomain == "" {
+					fatal(logger, fmt.Errorf("-beacon-dns needs -beacon-domain"))
+				}
+				go func() {
+					logger.Info("taking lost devices' reports over DNS", "listen", *beaconDNS, "domain", *beaconDomain)
+					if err := sink.ServeDNS(ctx, *beaconDNS, *beaconDomain); err != nil && ctx.Err() == nil {
+						logger.Error("beacon DNS", "err", err)
+					}
+				}()
+			}
+		}
 		gstore := guardian.Store{Dir: dir}
 		api.Guardians = (&agent.Guardians{N: n, Src: hs, StateDir: dir, Store: gstore}).API()
 		if ga, err := cert.NewTrustAnchors([]string{hs.DeviceCert().Anchor()}); err == nil {
@@ -793,4 +821,14 @@ func setupTPM(mode, dir string, logger *slog.Logger) error {
 		return err
 	}
 	return secretfile.SetKey(k)
+}
+
+func splitList(v string) []string {
+	var out []string
+	for _, x := range strings.Split(v, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
 }

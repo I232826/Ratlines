@@ -85,6 +85,19 @@ type Engine struct {
 	panicked bool
 	bridge   *bluetooth.Bridge
 	notice   *Notice // the latest autopanic notice, for the app to show
+	beacon   context.CancelFunc
+}
+
+// startBeacon runs lost mode's beacon if this phone was reported lost.
+func (e *Engine) startBeacon() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.beacon != nil || !agent.IsLost(e.dir) {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e.beacon = cancel
+	go agent.RunBeacon(ctx, e.dir, e.logger)
 }
 
 // Notice is something the app should tell the user (autopanic).
@@ -95,6 +108,7 @@ type Notice struct {
 }
 
 type session struct {
+	lost     *agent.LostMode
 	ctx      context.Context
 	cancel   context.CancelFunc
 	cfg      Config
@@ -124,6 +138,7 @@ func New(dir string) (*Engine, error) {
 	logs := newRing(500)
 	e := &Engine{dir: dir, logs: logs, pending: map[string]enroll.StartResponse{}}
 	e.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	e.startBeacon()
 	return e, nil
 }
 
@@ -489,6 +504,9 @@ const meshPrefix = 24
 
 func (e *Engine) prepare() (Prepared, error) {
 	e.Stop()
+	if agent.IsLost(e.dir) {
+		return Prepared{}, errors.New("this phone was reported lost: it only reports where it is to its owner")
+	}
 	cfg, err := e.config()
 	if err != nil {
 		return Prepared{}, err
@@ -623,10 +641,22 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 		// forward), so it runs and plays without one of its own.
 		s.jobs = &agent.JobClient{N: s.node, Src: hs}
 		api.Jobs = s.jobs.API()
+		api.Lost = (&agent.LostControl{Src: hs, StateDir: e.dir}).API()
+		lm := &agent.LostMode{N: s.node, Src: hs, Dir: e.dir, Logger: e.logger,
+			Restart: func() { go e.Stop(); e.startBeacon() }}
+		s.lost = lm
+		go lm.Watch(s.ctx)
+		go lm.PublishOwnerCert(s.ctx)
 	}
 	// Autopanic: every trigger, fed by the app's events (unlocks, SIM, ...).
 	s.guard = agent.NewGuard(s.node, api, agent.AllTriggers, e.logger)
-	s.guard.Wipe = func() { e.afterPanic("") }
+	s.guard.Wipe = func() {
+		if s.lost != nil {
+			s.lost.Enter(s.ctx, "autopanic") // wipes, then only reports where it is
+			return
+		}
+		e.afterPanic("")
+	}
 	s.guard.Notify = func(title, text string) {
 		e.mu.Lock()
 		e.notice = &Notice{Title: title, Text: text, At: time.Now()}
@@ -702,12 +732,14 @@ type State struct {
 	// Autopanic: countdowns, and the latest notice to show.
 	Autopanic any     `json:"autopanic,omitempty"`
 	Notice    *Notice `json:"notice,omitempty"`
+	// Lost: this phone was reported lost; it only reports where it is.
+	Lost bool `json:"lost,omitempty"`
 }
 
 func (e *Engine) state() State {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	st := State{LastError: e.lastErr, Panicked: e.panicked, Notice: e.notice}
+	st := State{LastError: e.lastErr, Panicked: e.panicked, Notice: e.notice, Lost: e.beacon != nil}
 	e.notice = nil
 	if e.sess != nil {
 		st.Prepared, st.Running = true, e.sess.started

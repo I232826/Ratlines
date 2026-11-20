@@ -218,10 +218,10 @@ func loadCloudLogin(stateDir, certFile string) *agent.CloudLogin {
 
 // runLostCLI reports a device lost, takes devices out of lost mode, or
 // shows a lost device's reports.
-func runLostCLI(sock, lost, found, reports string) error {
+func runLostCLI(sock, lost, found, reports string, reportTo, reportDNS []string) error {
 	switch {
 	case lost != "":
-		v, err := agentCall(sock, http.MethodPost, "/lost", map[string]string{"device": lost})
+		v, err := agentCall(sock, http.MethodPost, "/lost", map[string]any{"device": lost, "report_to": reportTo, "report_dns": reportDNS})
 		if err != nil {
 			return err
 		}

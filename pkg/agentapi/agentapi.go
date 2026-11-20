@@ -145,7 +145,7 @@ type GuardiansControl interface {
 // settle who's lost with the owner key, read a lost device's reports.
 type LostControl interface {
 	List(ctx context.Context) (any, error)
-	Report(ctx context.Context, device, reason string) (any, error)
+	Report(ctx context.Context, device, reason string, reportTo, reportDNS []string) (any, error)
 	Resolve(ctx context.Context, keep, lost []string) (any, error)
 	Reports(ctx context.Context, device string) (any, error)
 
@@ -579,14 +579,16 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		var req struct {
-			Device string `json:"device"`
-			Reason string `json:"reason"`
+			Device    string   `json:"device"`
+			Reason    string   `json:"reason"`
+			ReportTo  []string `json:"report_to"`
+			ReportDNS []string `json:"report_dns"`
 		}
 		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil || req.Device == "" {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		v, err := s.Lost.Report(r.Context(), req.Device, req.Reason)
+		v, err := s.Lost.Report(r.Context(), req.Device, req.Reason, req.ReportTo, req.ReportDNS)
 		reply(w, v, err)
 	})
 	mux.HandleFunc("POST /lost/resolve", func(w http.ResponseWriter, r *http.Request) {

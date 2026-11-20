@@ -125,7 +125,7 @@ echo "=== the enrolled laptop joins with no token ==="
 docker rm -f "$P-laptop" >/dev/null
 docker run -d --name "$P-laptop" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/laptop:/state" \
   "$IMAGE" ratlines-agent -name laptop -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 \
-  -advertise "$P-laptop:51820" -sync-interval 2s >/dev/null || exit 1
+  -advertise "$P-laptop:51820" -sync-interval 2s -beacon-sink :9099 -beacon-dns :5353 -beacon-domain lost.test >/dev/null || exit 1
 check "laptop -> srv over the mesh" yes eventually 20 docker exec "$P-laptop" ping -c 2 -W 2 10.44.0.1
 
 echo
@@ -179,11 +179,14 @@ check "not registered" yes bash -c "! jq -e '.devices[] | select(.name==\"sneaky
 echo
 echo "=== lost mode: the laptop reports the second device stolen ==="
 check "the second device can't report itself" no docker exec "$P-second" ratlines-agent -state-dir /state -lost second
-check "the laptop reports it lost" yes docker exec "$P-laptop" ratlines-agent -state-dir /state -lost second
+check "the laptop reports it lost (also to its own sink, and over DNS)" yes docker exec "$P-laptop" ratlines-agent -state-dir /state -lost second \
+  -report-to "http://$P-laptop:9099" -report-dns "lost.test@$P-laptop:5353"
 check "it's cut off" yes eventually 10 bash -c "jq -e '.quarantined[] | select(.name==\"second\")' '$WORK/network.json'"
 check "it wipes its keys" yes eventually 30 bash -c "docker run --rm -v '$WORK/second:/state' $IMAGE sh -c '! test -e /state/private.key && ! test -e /state/signing.key && ! test -e /state/device.cert && test -e /state/lost.json'"
 check "and keeps reporting where it is" yes eventually 30 bash -c "docker logs $P-second 2>&1 | grep -q 'reports where it is to its owner'"
 check "the report reaches the coordinator, sealed" yes eventually 20 bash -c "jq -e '.lost[] | select(.name==\"second\") | .reports | length > 0' '$WORK/network.json'"
+check "the laptop's sink relays the copy it got" yes eventually 30 bash -c "jq -e '[.lost[] | select(.name==\"second\") | .reports[].from | select(test(\"via laptop\") and (startswith(\"dns\") | not))] | length > 0' '$WORK/network.json'"
+check "the DNS fallback arrives too" yes eventually 30 bash -c "jq -e '[.lost[] | select(.name==\"second\") | .reports[].from | select(startswith(\"dns (via laptop)\"))] | length > 0' '$WORK/network.json'"
 check "only the owner key opens it (on the laptop)" yes eventually 10 bash -c "docker exec $P-laptop ratlines-agent -state-dir /state -lost-reports second | jq -e '.[0].report.device == \"second\" and (.[0].report.hostname | length > 0)'"
 check "the coordinator's copy holds no plaintext" yes bash -c "! jq -r '.lost[] | select(.name==\"second\") | .reports[].sealed' '$WORK/network.json' | base64 -d 2>/dev/null | grep -qa second"
 check "its keys don't come back on a restart" yes bash -c "docker restart $P-second >/dev/null; sleep 4; docker run --rm -v '$WORK/second:/state' $IMAGE sh -c '! test -e /state/private.key'"
