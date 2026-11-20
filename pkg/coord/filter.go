@@ -92,6 +92,12 @@ func CanShareTunnel(p roles.Policy, a, b Device) bool {
 	if p.Resolve(b.Roles).CanReachDevice(a.Roles) {
 		return true
 	}
+	// Onion routing: every device reaches the network's relays, and the
+	// relays each other. Their packet filters still admit nothing but
+	// the onion port (agent.OnionPort, an open service port).
+	if p.Profile.Features().Onion && (a.OnionKey != "" || b.OnionKey != "") {
+		return true
+	}
 	// Using a share needs a tunnel to its gateway. That doesn't open the
 	// gateway itself: its packet filter still decides who may connect to
 	// its own services, and its share rules what gets forwarded.

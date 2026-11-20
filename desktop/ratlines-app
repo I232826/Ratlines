@@ -1171,6 +1171,10 @@ class SharingPage(Page):
                 self.credits = agent("GET", "/credits")
             except ApiError:
                 self.credits = None
+            try:
+                self.onion = agent("GET", "/onion")
+            except ApiError:
+                self.onion = None
             return agent("GET", "/offers")
         run(both, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
 
@@ -1298,6 +1302,29 @@ class SharingPage(Page):
         self.body.append(self.grant_form([s["name"] for s in shares] + (["@compute"] if c else []), names))
         self.show_ai()
         self.show_credits(names)
+        self.show_onion()
+
+    def show_onion(self):
+        o = getattr(self, "onion", None) or {}
+        if not o.get("on"):
+            return
+        self.body.append(label("Onion routing", ("section",)))
+        self.body.append(label(("This device relays circuits for the network. " if o.get("relaying") else "") +
+                               f"{o.get('relays', 0)} relays in reach. Hidden services are reached without "
+                               "the client and the service learning each other's address.", ("dim",), wrap=True))
+        svcs = o.get("services") or []
+        if not svcs:
+            self.body.append(label("Offer one with ratlines-agent -onion-serve name=127.0.0.1:PORT; reach one with "
+                                   "-onion-connect ADDRESS=127.0.0.1:PORT.", ("dim",), wrap=True, selectable=True))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for sv in svcs:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(sv["name"] + " → " + sv["target"]),
+                                subtitle=GLib.markup_escape_text(sv["address"] + ("  (near relay)" if sv.get("hops") == 1 else "")))
+            row.set_subtitle_selectable(True)
+            lst.append(row)
+        if svcs:
+            self.body.append(lst)
 
     def show_credits(self, names):
         st = self.win.status or {}

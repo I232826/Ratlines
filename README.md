@@ -904,6 +904,35 @@ ratlines-agent -release-share ABC-DEF        # -release-share-for NAME when you 
   storage nodes keep where the (encrypted) file list is in a slot signed
   with a key derived from it.
 
+## Onion routing
+
+Where the network's profile turns it on, every Linux agent relays
+circuits on its mesh address (port 7173), and services can be offered
+so that client and server never learn each other's address.
+
+```
+ratlines-agent ... -onion-serve web=127.0.0.1:8080          # prints the service's address
+ratlines-agent ... -onion-connect ADDRESS=127.0.0.1:9000    # then: curl http://127.0.0.1:9000/
+ratlines-agent ... -onion-connect ADDRESS=127.0.0.1:9001@1  # the near relay, for latency
+```
+
+- **Circuits** go through three relays, picked at random among the
+  network's relays. Each hop's key comes from the client's fresh key and
+  the relay's static and fresh keys; the layers nest, so each relay
+  knows only the hop before and after it.
+- **Hidden services** keep circuits waiting at a meeting relay and
+  publish a descriptor signed with their key (the address). A client's
+  circuit ends at the same relay, which joins the two; client and
+  service then run their own handshake, which proves the service's key.
+  The meeting relay sees neither side's address, nor the traffic.
+- **The near relay** (`@1`): one hop on each side, for gaming and other
+  live services: a few milliseconds more, and the two sides still don't
+  learn each other's address.
+- Relays get tunnels to every device for this; their packet filters let
+  in nothing but the onion port.
+- Without a coordinator it isn't available yet (descriptors are kept by
+  the coordinator).
+
 ## Verification and co-ownership
 
 Where real money and hardware are shared, people need to know who

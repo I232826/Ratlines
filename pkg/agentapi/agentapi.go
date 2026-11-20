@@ -135,6 +135,8 @@ type Server struct {
 	Verify VerifyControl
 	// Credits is prepaid credits (nil: needs a coordinator).
 	Credits CreditsControl
+	// Onion is onion routing on this device (nil: needs a coordinator).
+	Onion func() any
 }
 
 // GuardiansControl is recovery by guardians: whom this owner chose, whose
@@ -637,6 +639,13 @@ func (s *Server) Handler() http.Handler {
 		}
 		return true
 	}
+	mux.HandleFunc("GET /onion", func(w http.ResponseWriter, r *http.Request) {
+		if s.Onion == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"on": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Onion())
+	})
 	credOr := func(w http.ResponseWriter) bool {
 		if s.Credits == nil {
 			http.Error(w, "credits need a coordinator", http.StatusNotFound)

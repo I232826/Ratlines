@@ -317,7 +317,7 @@ a VM with GPU passthrough. These are **exclusive resources**:
     guardians replace the passphrase backup (`-guardians`, `-release-share`,
     `-recover-identity`); the web cloud signs in by approval on a device
     (`-cloud-login`), with no passwords.
-8b. Onion routing in the mesh: three-hop circuits with layered
+8b. ◐ Onion routing in the mesh: three-hop circuits with layered
     encryption, chosen by latency among nearby peers; hidden services so
     client and server never learn each other's address; no exits to the
     internet (every relay is pure transit). Grants, quotas, credits and
@@ -332,6 +332,11 @@ a VM with GPU passthrough. These are **exclusive resources**:
     may confirm a node's real address, at most two attesting servers per
     person (a network may set one), and an address counts when three
     different verified people confirm it (needs 9a).
+    Built (coordinator mode): relays on every Linux agent, three-hop
+    circuits with layered keys, hidden services with meeting relays and
+    an end-to-end handshake, the one-hop near relay, local ports in and
+    out (testnet/run-onion.sh). Next: address attestation, anonymous
+    credentials for grants and credits, services moved onto it.
 9a. ✓ Verification and co-ownership: verifiers (people or groups the network
     trusts) check identities in person and sign "this owner key is a real,
     known person"; the network sees only who verified whom. Real names and

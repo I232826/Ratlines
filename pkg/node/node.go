@@ -54,6 +54,8 @@ type Config struct {
 	// Offers, if set, is what this machine's owner offers from it and to
 	// whom (announced; the gateway enforces this local copy only).
 	Offers func() *coord.Offers
+	// OnionKey, if set, is this device's onion relay key (announced).
+	OnionKey func() string
 }
 
 // activityReporter is a gateway that knows when each user last moved
@@ -210,6 +212,7 @@ func (n *Node) Sync(ctx context.Context) error {
 			Presence:       n.presence(),
 			Activity:       n.activity(),
 			Offers:         n.offers(),
+			OnionKey:       n.onionKey(),
 		})
 		if err != nil {
 			n.logger.Warn("announce failed", "err", err)
@@ -521,4 +524,11 @@ func (n *Node) upkeep() *energy.Statement {
 		return nil
 	}
 	return n.cfg.Upkeep()
+}
+
+func (n *Node) onionKey() string {
+	if n.cfg.OnionKey == nil {
+		return ""
+	}
+	return n.cfg.OnionKey()
 }

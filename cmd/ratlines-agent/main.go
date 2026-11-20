@@ -89,6 +89,8 @@ func main() {
 		lostDev         = flag.String("lost", "", "report one of your other devices lost or stolen: it's cut off at once, wipes its keys, and reports where it is")
 		reportTo        = flag.String("report-to", "", "with -lost: also report to these addresses of yours (a device running -beacon-sink), comma-separated")
 		reportDNS       = flag.String("report-dns", "", "with -lost: the DNS fallback, domains whose DNS server is your -beacon-dns (domain, or domain@host:53)")
+		onionServe      = flag.String("onion-serve", "", "offer local services as hidden services: name=127.0.0.1:8080[@hops], several separated by ';' (hops: 3, or 1 for low latency)")
+		onionConnect    = flag.String("onion-connect", "", "reach hidden services through local ports: ADDRESS=127.0.0.1:9000[@hops], several separated by ';'")
 		beaconSink      = flag.String("beacon-sink", "", "take lost devices' reports on this address (HTTP) and relay them to the coordinator")
 		beaconDNS       = flag.String("beacon-dns", "", "take lost devices' reports over DNS on this UDP address (e.g. :53), for -beacon-domain")
 		beaconDomain    = flag.String("beacon-domain", "", "the domain -beacon-dns answers for (delegate it to this machine)")
@@ -463,7 +465,7 @@ func main() {
 		gw := mesh.NewGateway(*iface)
 		gw.AllowExit = *allowExit
 		gw.ListenPort = listenPort
-		gw.OpenPorts = []int{agent.GuardianPort}
+		gw.OpenPorts = []int{agent.GuardianPort, agent.OnionPort}
 		if *sbUser != "" {
 			gw.OpenPorts = append(gw.OpenPorts, agent.JobPort)
 		}
@@ -472,7 +474,12 @@ func main() {
 	var upkeep *agent.Upkeep
 	var resources *agent.Resources
 	var offers *agent.Offers
+	onionCtl := &agent.Onion{Dir: dir, Logger: logger, Relaying: true}
+	if err := onionCtl.LoadKey(); err != nil {
+		fatal(logger, err)
+	}
 	n := node.New(node.Config{
+		OnionKey: onionCtl.AnnouncedKey,
 		Offers: func() *coord.Offers {
 			if offers == nil {
 				return nil
@@ -555,6 +562,19 @@ func main() {
 			offers.NoCredit = credits.NoCredit
 		}
 		go credits.Run(ctx)
+		onionCtl.N, onionCtl.Src = n, hs
+		api.Onion = onionCtl.View
+		go onionCtl.RunRelay(ctx)
+		for _, spec := range splitSemi(*onionServe) {
+			if err := onionCtl.Serve(ctx, spec); err != nil {
+				fatal(logger, fmt.Errorf("-onion-serve: %w", err))
+			}
+		}
+		for _, spec := range splitSemi(*onionConnect) {
+			if err := onionCtl.Connect(ctx, spec); err != nil {
+				fatal(logger, fmt.Errorf("-onion-connect: %w", err))
+			}
+		}
 		lostMode = &agent.LostMode{N: n, Src: hs, Dir: dir, Logger: logger, Teardown: func() { link.Delete() }}
 		go lostMode.Watch(ctx)
 		go lostMode.PublishOwnerCert(ctx)
@@ -835,6 +855,16 @@ func setupTPM(mode, dir string, logger *slog.Logger) error {
 func splitList(v string) []string {
 	var out []string
 	for _, x := range strings.Split(v, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func splitSemi(v string) []string {
+	var out []string
+	for _, x := range strings.Split(v, ";") {
 		if x = strings.TrimSpace(x); x != "" {
 			out = append(out, x)
 		}

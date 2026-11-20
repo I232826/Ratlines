@@ -53,6 +53,8 @@ type Announcement struct {
 	// Offers are what this machine's owner offers from it, and to whom
 	// (roles/grant.go). Nil: the agent doesn't say (left as it was).
 	Offers *Offers `json:"offers,omitempty"`
+	// OnionKey: this device relays for onion routing with this key.
+	OnionKey string `json:"onion_key,omitempty"`
 }
 
 // Offers is one machine's offered shares and its grants for them.
@@ -313,6 +315,7 @@ type Server struct {
 	holdSince map[string]time.Time        // by booking ID
 	pairs     pairSlots
 	recovers  recoverSlots
+	onion     onionDir
 	lastSeen  map[string]time.Time
 	// restoredAt restarts a device's dead-man's switch on restore
 	// without faking a check-in in lastSeen.
@@ -493,6 +496,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/agreements/", s.handleVerify)
 	mux.HandleFunc("/v1/openings", s.handleVerify)
 	mux.HandleFunc("/v1/openings/", s.handleVerify)
+	mux.HandleFunc("/v1/onion/", s.handleOnion)
 	mux.HandleFunc("/v1/credits", s.handleCredits)
 	mux.HandleFunc("/v1/credits/", s.handleCredits)
 	mux.HandleFunc("/v1/alerts", s.handleAlerts)
@@ -590,6 +594,10 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 					s.net.Devices[i].Owner, s.net.Devices[i].OwnerName = a.Cert.Owner, a.Cert.OwnerName
 				}
 			}
+		}
+		if s.net.Devices[i].OnionKey != a.OnionKey && (a.OnionKey == "" || len(a.OnionKey) == 64) {
+			s.net.Devices[i].OnionKey = a.OnionKey
+			go s.saveState()
 		}
 		if a.Upkeep != nil && energy.ValidMonth(a.Upkeep.Month) {
 			s.upkeep[a.Name] = *a.Upkeep
