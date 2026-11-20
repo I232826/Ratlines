@@ -128,6 +128,9 @@ type Member struct {
 	Name  string
 	Roles []string
 	Owner string
+	// Network is the member's network when federated ("network:<name>"
+	// in a grant's To matches it).
+	Network string
 }
 
 // UsableBy reports whether device m may use the share, whose gateway

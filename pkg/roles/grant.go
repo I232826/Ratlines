@@ -42,7 +42,7 @@ type Grant struct {
 func (g Grant) Covers(m Member) bool {
 	key := MemberKey(m)
 	for _, t := range g.To {
-		if t == Wildcard || t == key || slices.Contains(m.Roles, t) {
+		if t == Wildcard || t == key || slices.Contains(m.Roles, t) || (m.Network != "" && t == "network:"+m.Network) {
 			return true
 		}
 	}

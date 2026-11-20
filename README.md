@@ -904,6 +904,30 @@ ratlines-agent -release-share ABC-DEF        # -release-share-for NAME when you 
   storage nodes keep where the (encrypted) file list is in a slot signed
   with a key derived from it.
 
+## Federation: networks sharing with each other
+
+Two networks can share things without merging. Each coordinator lists the
+other, with a token both know:
+
+```json
+{"name": "alpha", "peers": [{"name": "beta", "url": "https://coord.beta.example", "token": "a long shared secret"}]}
+```
+
+```
+ratlines-coord ... -federation federation.json
+ratlines-agent -grant nas -to network:beta      # on alpha's gateway
+```
+
+- What crosses is only what's granted to the other network
+  (`network:<name>`): the gateway, its share, the grant. beta's devices
+  see `alpha/<gateway>` and nothing else of alpha; the gateway sees
+  beta's devices, and its own grants decide, as always.
+- Each coordinator exports its devices (keys, mesh addresses, endpoints;
+  no roles) and the shares and grants it gives the other, and imports
+  theirs every 20 seconds.
+- The networks need different mesh ranges (colliding addresses are
+  dropped).
+
 ## Onion routing
 
 Where the network's profile turns it on, every Linux agent relays

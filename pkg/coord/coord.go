@@ -48,6 +48,9 @@ type Device struct {
 	// username they chose: from the device's certificate.
 	Owner     string `json:"owner,omitempty"`
 	OwnerName string `json:"owner_name,omitempty"`
+	// Network is the federated network a device belongs to (federation.go);
+	// in views, local devices carry this network's name.
+	Network string `json:"network,omitempty"`
 	// OnionKey is the device's onion relay key (X25519, hex), when it
 	// relays for the network's onion routing.
 	OnionKey string `json:"onion_key,omitempty"`

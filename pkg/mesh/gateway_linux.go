@@ -119,6 +119,22 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 	pre := func(args ...string) error { return iptables(append([]string{"-t", "nat", "-A", nsPre}, args...)...) }
 	post := func(args ...string) error { return iptables(append([]string{"-t", "nat", "-A", nsPost}, args...)...) }
 	in := func(args ...string) error { return iptables(append([]string{"-t", "filter", "-A", nsIn}, args...)...) }
+	// masq rewrites the source of share traffic to this machine's: for
+	// the mesh, and for users from a federated network's mesh range.
+	_, meshNet, _ := net.ParseCIDR(meshSources)
+	masq := func(srcs []net.IP, args ...string) error {
+		if err := post(append(append([]string{"-s", meshSources}, args...), "-j", "MASQUERADE")...); err != nil {
+			return err
+		}
+		for _, src := range srcs {
+			if !meshNet.Contains(src) {
+				if err := post(append(append([]string{"-s", src.String()}, args...), "-j", "MASQUERADE")...); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 	local := localAddrs()
 	if err := in("-j", nsAcct); err != nil {
 		return err
@@ -194,7 +210,7 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 					}
 				}
 			}
-			if err := post("-s", meshSources, "-d", target, "-j", "MASQUERADE"); err != nil {
+			if err := masq(srcs, "-d", target); err != nil {
 				return err
 			}
 		case roles.ShareSubnet:
@@ -203,7 +219,7 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 					return err
 				}
 			}
-			if err := post("-s", meshSources, "-d", s.Target, "-j", "MASQUERADE"); err != nil {
+			if err := masq(srcs, "-d", s.Target); err != nil {
 				return err
 			}
 		case roles.ShareExit:
@@ -217,7 +233,7 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 					return err
 				}
 			}
-			if err := post("-s", meshSources, "!", "-o", g.iface, "-j", "MASQUERADE"); err != nil {
+			if err := masq(srcs, "!", "-o", g.iface); err != nil {
 				return err
 			}
 		}

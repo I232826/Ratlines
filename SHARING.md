@@ -281,7 +281,10 @@ a VM with GPU passthrough. These are **exclusive resources**:
 6. ✓ Compute sharing: rootless containers, no VMs (COMPUTE.md). Jobs with
    bring-your-own egress, and play sessions (cloud gaming with sound and
    controllers, desktop and Android players), verified on a real host.
-7. Federation between networks.
+7. ✓ Federation between networks: coordinators that list each other
+   exchange what they grant each other ("network:<name>"); the other
+   network's gateways and devices appear as "<network>/<name>", only
+   where a grant connects them (testnet/run-federation.sh).
 8. ✓ Fair-exchange accounting, and paying with prepaid credits: top up,
    usage draws down, empty means access stops (no debts). Built: credits
    per host (top-ups recorded by the host), charges from the upkeep

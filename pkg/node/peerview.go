@@ -154,6 +154,14 @@ func ShareRoutes(n coord.Network, self string) []netip.Prefix {
 			out = append(out, s.Prefix())
 		}
 	}
+	// Devices of a federated network live in its mesh range: route each.
+	for _, d := range n.Devices {
+		if d.Network != "" && d.Network != me.Network {
+			if a, err := netip.ParseAddr(d.MeshIP); err == nil {
+				out = append(out, netip.PrefixFrom(a, a.BitLen()))
+			}
+		}
+	}
 	// A gateway with handed-out clients routes replies back to them.
 	if len(n.Policy.HandoutsVia(self)) > 0 {
 		out = append(out, roles.HandoutNet)

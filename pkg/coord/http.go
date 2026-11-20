@@ -313,20 +313,22 @@ func (h *HTTPSource) auth(req *http.Request, body []byte) error {
 //
 // Both can be active simultaneously; a request passes if either succeeds.
 type Server struct {
-	mu        sync.RWMutex
-	net       Network
-	token     string
-	anchors   *cert.TrustAnchors
-	statePath string
-	upkeep    map[string]energy.Statement // by host device name
-	presence  map[string]Presence         // by device name
-	activity  map[string]time.Time        // by mesh IP
-	holdSince map[string]time.Time        // by booking ID
-	pairs     pairSlots
-	recovers  recoverSlots
-	onion     onionDir
-	attests   map[string]map[string]attestation // device → attester → what it saw
-	lastSeen  map[string]time.Time
+	mu         sync.RWMutex
+	net        Network
+	token      string
+	anchors    *cert.TrustAnchors
+	statePath  string
+	upkeep     map[string]energy.Statement // by host device name
+	presence   map[string]Presence         // by device name
+	activity   map[string]time.Time        // by mesh IP
+	holdSince  map[string]time.Time        // by booking ID
+	pairs      pairSlots
+	recovers   recoverSlots
+	onion      onionDir
+	attests    map[string]map[string]attestation // device → attester → what it saw
+	fed        *FederationConfig
+	fedImports map[string]FedExport
+	lastSeen   map[string]time.Time
 	// restoredAt restarts a device's dead-man's switch on restore
 	// without faking a check-in in lastSeen.
 	restoredAt map[string]time.Time
@@ -508,6 +510,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/openings/", s.handleVerify)
 	mux.HandleFunc("/v1/onion/", s.handleOnion)
 	mux.HandleFunc("/v1/attest", s.handleAttest)
+	mux.HandleFunc("/v1/federation/export", s.handleFederationExport)
 	mux.HandleFunc("/v1/credits", s.handleCredits)
 	mux.HandleFunc("/v1/credits/", s.handleCredits)
 	mux.HandleFunc("/v1/alerts", s.handleAlerts)
@@ -549,7 +552,7 @@ func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.RLock()
-	filtered := FilterFor(s.net, device)
+	filtered := FilterFor(s.federated(), device)
 	s.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")

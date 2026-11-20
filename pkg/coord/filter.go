@@ -95,7 +95,7 @@ func CanShareTunnel(p roles.Policy, a, b Device) bool {
 	// Onion routing: every device reaches the network's relays, and the
 	// relays each other. Their packet filters still admit nothing but
 	// the onion port (agent.OnionPort, an open service port).
-	if p.Profile.Features().Onion && (a.OnionKey != "" || b.OnionKey != "") {
+	if p.Profile.Features().Onion && a.Network == b.Network && (a.OnionKey != "" || b.OnionKey != "") {
 		return true
 	}
 	// Using a share needs a tunnel to its gateway. That doesn't open the
@@ -122,7 +122,7 @@ func usesShareVia(p roles.Policy, user, gateway Device) bool {
 
 // Member is the device as share rules see it.
 func (d Device) Member() roles.Member {
-	return roles.Member{Name: d.Name, Roles: d.Roles, Owner: d.Owner}
+	return roles.Member{Name: d.Name, Roles: d.Roles, Owner: d.Owner, Network: d.Network}
 }
 
 // OwnerOf is the named device's owner ("" if unknown).

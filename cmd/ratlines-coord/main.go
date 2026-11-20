@@ -38,6 +38,7 @@ func main() {
 		corsAllow = flag.String("cors-origin", "", "allowed CORS origin (empty = same-origin only)")
 		enrollCfg = flag.String("enroll-config", "", "enable login-based enrollment (GitHub/Google/Microsoft) with this config file")
 		watchdog  = flag.Duration("watchdog-interval", coord.DefaultWatchdogInterval, "how often to check the dead-man's switch (roles' heartbeat_grace)")
+		fedCfg    = flag.String("federation", "", "federate with other networks: a JSON file {name, peers: [{name, url, token}]}")
 		anchors   = flag.String("trust-anchors", "", "comma-separated owner signing keys (hex); enables per-device auth with signed requests")
 	)
 	flag.Parse()
@@ -68,6 +69,16 @@ func main() {
 			os.Exit(1)
 		}
 		srv.SetTrustAnchors(ta)
+	}
+	if *fedCfg != "" {
+		fc, err := coord.LoadFederation(*fedCfg)
+		if err != nil {
+			logger.Error("invalid -federation", "err", err)
+			os.Exit(1)
+		}
+		srv.SetFederation(fc)
+		go srv.RunFederation(context.Background(), logger)
+		logger.Info("federated", "network", fc.Name, "peers", len(fc.Peers))
 	}
 
 	limiter := coord.NewRateLimiter(10, 30)
