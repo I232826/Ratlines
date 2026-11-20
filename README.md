@@ -765,11 +765,14 @@ Sunshine's ports on the PC itself) and who may book it, by priority class:
 look). The agent itself runs inside the app: the Go engine
 (`pkg/mobile`, built as `libratlines.so` from `cmd/ratlines-android`)
 does what `ratlines-agent` does, with WireGuard (wireguard-go) on the
-TUN device Android's VPN service hands it. The app has four tabs:
+TUN device Android's VPN service hands it. The app has five tabs:
 
 - **Mesh:** connect or disconnect, this phone's address, and its peers.
 - **Devices:** the network's devices, with quarantine, restore and
-  revoke for admins.
+  revoke for admins; lost mode and alerts.
+- **Sharing:** credit with hosts (accept or refuse charges), jobs on
+  others' machines (run, logs, stop), and hidden services opened on a
+  local port.
 - **Chat:** the network's rooms.
 - **Settings:** coordinator or decentralized config, the engine's log,
   and Panic.

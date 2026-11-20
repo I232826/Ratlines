@@ -138,6 +138,9 @@ type Server struct {
 	Credits CreditsControl
 	// Onion is onion routing on this device (nil: needs a coordinator).
 	Onion func() any
+	// OnionConnect opens a local port to a hidden service
+	// ("ADDRESS=127.0.0.1:9000[@hops][,tokens]").
+	OnionConnect func(spec string) error
 	// ZK is the zero-knowledge cloud (nil: started without -zk-nodes).
 	ZK ZKControl
 }
@@ -683,6 +686,16 @@ func (s *Server) Handler() http.Handler {
 		if zkOr(w) {
 			reply(w, nil, s.ZK.Delete(r.Context(), r.PathValue("name")))
 		}
+	})
+	mux.HandleFunc("POST /onion/connect", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Spec string `json:"spec"`
+		}
+		if s.OnionConnect == nil || json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
+			http.Error(w, "onion routing needs a coordinator", http.StatusNotFound)
+			return
+		}
+		reply(w, nil, s.OnionConnect(req.Spec))
 	})
 	mux.HandleFunc("GET /onion", func(w http.ResponseWriter, r *http.Request) {
 		if s.Onion == nil {

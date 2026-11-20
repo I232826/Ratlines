@@ -642,6 +642,15 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 		s.jobs = &agent.JobClient{N: s.node, Src: hs}
 		api.Jobs = s.jobs.API()
 		api.Lost = (&agent.LostControl{Src: hs, StateDir: e.dir}).API()
+		credits := &agent.Credits{N: s.node, Src: hs, Logger: e.logger}
+		api.Credits = credits.API()
+		go credits.Run(s.ctx)
+		// Onion routing as a client (a phone doesn't relay).
+		on := &agent.Onion{N: s.node, Src: hs, Dir: e.dir, Logger: e.logger}
+		if on.LoadKey() == nil {
+			api.Onion = on.View
+			api.OnionConnect = func(spec string) error { return on.Connect(s.ctx, spec) }
+		}
 		lm := &agent.LostMode{N: s.node, Src: hs, Dir: e.dir, Logger: e.logger,
 			Restart: func() { go e.Stop(); e.startBeacon() }}
 		s.lost = lm

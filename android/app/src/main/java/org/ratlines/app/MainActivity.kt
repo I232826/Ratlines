@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -120,14 +121,16 @@ class MainActivity : ComponentActivity() {
                                 when (tab) {
                                     0 -> MeshScreen(vm, ::connect)
                                     1 -> DevicesScreen(vm)
-                                    2 -> ChatScreen(vm)
+                                    2 -> org.ratlines.app.ui.ShareScreen(vm)
+                                    3 -> ChatScreen(vm)
                                     else -> SettingsScreen(vm)
                                 }
                             }
                             NavigationBar(containerColor = p.card) {
                                 listOf(
                                     Triple("Mesh", Icons.Default.Hub, 0), Triple("Devices", Icons.Default.Devices, 1),
-                                    Triple("Chat", Icons.AutoMirrored.Filled.Chat, 2), Triple("Settings", Icons.Default.Settings, 3),
+                                    Triple("Sharing", Icons.Default.Share, 2),
+                                    Triple("Chat", Icons.AutoMirrored.Filled.Chat, 3), Triple("Settings", Icons.Default.Settings, 4),
                                 ).forEach { (label, icon, i) ->
                                     NavigationBarItem(
                                         selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, label) }, label = { Text(label) },

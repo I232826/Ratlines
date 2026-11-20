@@ -11,10 +11,10 @@
 package onion
 
 import (
+	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/cipher"
 	"encoding/binary"
 	"errors"
 	"fmt"

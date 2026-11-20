@@ -567,6 +567,7 @@ func main() {
 		go credits.Run(ctx)
 		onionCtl.N, onionCtl.Src, onionCtl.Offers = n, hs, offers
 		api.Onion = onionCtl.View
+		api.OnionConnect = func(spec string) error { return onionCtl.Connect(ctx, spec) }
 		go onionCtl.RunRelay(ctx)
 		go (&agent.Attester{N: n, Src: hs}).Run(ctx)
 		for _, spec := range splitSemi(*onionServe) {

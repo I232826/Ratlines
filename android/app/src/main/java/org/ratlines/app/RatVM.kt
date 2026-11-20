@@ -382,6 +382,55 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         _owes.value = if (code == 200) (body as? JSONObject)?.optJSONArray("owes").objects() else emptyList()
     }
 
+    // --- sharing: credit, jobs, hidden services
+
+    private val _credits = MutableStateFlow<JSONObject?>(null)
+    val credits: StateFlow<JSONObject?> = _credits.asStateFlow()
+    private val _jobs = MutableStateFlow<List<JSONObject>>(emptyList())
+    val jobs: StateFlow<List<JSONObject>> = _jobs.asStateFlow()
+    private val _onionPorts = MutableStateFlow<List<String>>(emptyList())
+    /** Hidden services opened on local ports this session ("address → 127.0.0.1:port"). */
+    val onionPorts: StateFlow<List<String>> = _onionPorts.asStateFlow()
+
+    fun loadSharing() = act(busy = false) {
+        _credits.value = runCatching { io { Core.api("GET", "/credits") } }.getOrNull()?.let { (c, b) -> if (c == 200) b as? JSONObject else null }
+        _jobs.value = runCatching { io { Core.api("GET", "/jobs") } }.getOrNull()?.let { (c, b) -> if (c == 200) (b as? JSONArray).objects() else null } ?: emptyList()
+    }
+
+    fun decideCharge(id: String, accept: Boolean) = act {
+        val (code, body) = io { Core.api("POST", "/credits/${enc(id)}/${if (accept) "accept" else "refuse"}") }
+        if (code >= 300) throw Core.Error(body.toString())
+        loadSharing()
+    }
+
+    fun runJob(host: String, image: String, cmd: String, minutes: Int) = act {
+        val req = JSONObject().put("host", host.trim()).put("image", image.trim()).put("minutes", minutes)
+        if (cmd.isNotBlank()) req.put("cmd", JSONArray(cmd.trim().split(Regex("\\s+"))))
+        val (code, body) = io { Core.api("POST", "/jobs", req) }
+        if (code >= 300) throw Core.Error(body.toString())
+        notify("Started on ${host.trim()}")
+        loadSharing()
+    }
+
+    suspend fun jobLogs(host: String, id: String): String {
+        val (code, body) = io { Core.api("GET", "/jobs/${enc(host)}/${enc(id)}/logs") }
+        if (code >= 300) throw Core.Error(body.toString())
+        return body?.toString().orEmpty()
+    }
+
+    fun stopJob(host: String, id: String) = act {
+        io { Core.api("DELETE", "/jobs/${enc(host)}/${enc(id)}") }
+        loadSharing()
+    }
+
+    fun openOnion(address: String, port: Int, tokens: Boolean) = act {
+        val spec = "${address.trim()}=127.0.0.1:$port" + if (tokens) ",tokens" else ""
+        val (code, body) = io { Core.api("POST", "/onion/connect", JSONObject().put("spec", spec)) }
+        if (code >= 300) throw Core.Error(body.toString())
+        _onionPorts.value = _onionPorts.value + "${address.trim().take(12)}… → 127.0.0.1:$port"
+        notify("Open on 127.0.0.1:$port")
+    }
+
     // --- exclusive resources (a shared gaming PC)
 
     private val _resources = MutableStateFlow<List<JSONObject>>(emptyList())
