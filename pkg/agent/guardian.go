@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"ratlines/pkg/secretfile"
 	"slices"
 	"strings"
 	"time"
@@ -230,7 +231,7 @@ func (g *Guardians) Choose(ctx context.Context, devices []string, k int) (any, e
 		set.Devices = append(set.Devices, GuardianEntry{Device: name, Owner: cert.Owner{ID: d.Owner, Name: d.OwnerName}.String()})
 	}
 	var zkKey []byte
-	if b, err := os.ReadFile(filepath.Join(g.StateDir, "zk.key")); err == nil && len(b) == 32 {
+	if b, err := secretfile.Read(filepath.Join(g.StateDir, "zk.key")); err == nil && len(b) == 32 {
 		zkKey = b
 	}
 	shares, err := guardian.Split(o, zkKey, k, len(devices))

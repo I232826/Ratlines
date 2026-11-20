@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"ratlines/pkg/secretfile"
 	"strings"
 	"time"
 
@@ -122,7 +123,7 @@ func runRecoverIdentity(coordURL, name, stateDir string, roles []string) error {
 		return err
 	}
 	if rec.ZKKey != nil {
-		if err := os.WriteFile(filepath.Join(stateDir, "zk.key"), rec.ZKKey, 0o600); err != nil {
+		if err := secretfile.Write(filepath.Join(stateDir, "zk.key"), rec.ZKKey, 0o600); err != nil {
 			return err
 		}
 	}

@@ -887,6 +887,18 @@ ratlines-agent -release-share ABC-DEF        # -release-share-for NAME when you 
   storage nodes keep where the (encrypted) file list is in a slot signed
   with a key derived from it.
 
+## Keys sealed by the TPM
+
+On Linux machines with a TPM 2.0, the agent (as root) seals its key
+files with a key the TPM holds (`-tpm auto`, the default; `on` insists,
+`off` keeps plain 0600 files). Existing key files are sealed the first
+time they're read. A copied disk or state directory then opens nowhere
+else; a wipe (panic, lost mode) also deletes the sealed key, so leftovers
+are useless. The key is unsealed over an encrypted session, so it never
+crosses the bus in the clear. If the TPM is cleared or the mainboard
+replaced, the device's keys are gone: add it again by QR code, and your
+identity comes back through your guardians.
+
 ## When a device is lost or stolen
 
 ```

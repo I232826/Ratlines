@@ -35,6 +35,8 @@ import (
 	"ratlines/pkg/p2p"
 	"ratlines/pkg/relay"
 	"ratlines/pkg/sandbox"
+	"ratlines/pkg/secretfile"
+	"ratlines/pkg/tpmkey"
 )
 
 func main() {
@@ -83,6 +85,7 @@ func main() {
 		relFor          = flag.String("release-share-for", "", "with -release-share: whose share (when you keep several)")
 		recoverIdentity = flag.Bool("recover-identity", false, "bring your identity back onto this new device with your guardians' help (with -name and -coordinator)")
 		cloudLogin      = flag.String("cloud-login", "", "sign in to a Ratlines cloud: -cloud-login https://cloud.example CODE (the code its sign-in page shows)")
+		tpmMode         = flag.String("tpm", "auto", "seal this device's key files with a key held by the TPM: auto (if /dev/tpmrm0 is usable), on, off")
 		lostDev         = flag.String("lost", "", "report one of your other devices lost or stolen: it's cut off at once, wipes its keys, and reports where it is")
 		foundDev        = flag.String("found", "", "on the device holding your identity: take a device out of lost mode (comma-separated), e.g. after two reported each other")
 		lostReports     = flag.String("lost-reports", "", "show where a lost device reported from (opened with your identity on the main device)")
@@ -155,6 +158,10 @@ func main() {
 
 	dir, err := resolveStateDir(*stateDir)
 	if err != nil {
+		fatal(logger, err)
+	}
+
+	if err := setupTPM(*tpmMode, dir, logger); err != nil {
 		fatal(logger, err)
 	}
 
@@ -763,4 +770,27 @@ func runRenewCert(logger *slog.Logger, stateDir, certPath string, expiry time.Du
 func fatal(logger *slog.Logger, err error) {
 	logger.Error("fatal", "err", err)
 	os.Exit(1)
+}
+
+// setupTPM seals this device's key files under a key the TPM holds
+// (pkg/tpmkey): copied elsewhere, they don't open.
+func setupTPM(mode, dir string, logger *slog.Logger) error {
+	if mode == "off" {
+		return nil
+	}
+	path := filepath.Join(dir, "tpm.key")
+	if !tpmkey.Available() {
+		if mode == "on" {
+			return fmt.Errorf("-tpm on, but %s isn't usable (run as root, on a machine with a TPM 2.0)", tpmkey.Device)
+		}
+		if _, err := os.Stat(path); err == nil {
+			logger.Debug("key files are sealed by the TPM, which this process can't reach")
+		}
+		return nil
+	}
+	k, err := tpmkey.DataKey(path)
+	if err != nil {
+		return err
+	}
+	return secretfile.SetKey(k)
 }

@@ -284,7 +284,8 @@ a VM with GPU passthrough. These are **exclusive resources**:
 7. Federation between networks.
 8. Fair-exchange accounting, and paying with prepaid credits: top up,
    usage draws down, empty means access stops (no debts).
-9. Host hardening (TPM), continuously alongside.
+9. ◐ Host hardening (TPM), continuously alongside: key files sealed by
+   the TPM on Linux (`-tpm`, on by default where usable).
 8. ✓ Network profiles: verification, onion routing, address attestation,
    credits and price ceilings, and community alerts are network settings
    (set by the admin, or signed by the owner keys in decentralized mode),

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"ratlines/pkg/secretfile"
 	"sort"
 	"strings"
 	"sync"
@@ -101,13 +102,13 @@ func (s *Store) init() error {
 		return nil
 	}
 	kp := filepath.Join(s.Dir, "zk.key")
-	raw, err := os.ReadFile(kp)
+	raw, err := secretfile.Read(kp)
 	switch {
 	case err == nil && len(raw) == 32:
 		copy(s.key[:], raw)
 	case os.IsNotExist(err):
 		rand.Read(s.key[:])
-		if err := os.WriteFile(kp, s.key[:], 0o600); err != nil {
+		if err := secretfile.Write(kp, s.key[:], 0o600); err != nil {
 			return err
 		}
 	default:

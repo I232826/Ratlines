@@ -24,7 +24,6 @@ import (
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/node"
-	"ratlines/pkg/secretfile"
 )
 
 // Lost mode on the device itself (SHARING.md 9b): once it's reported lost,
@@ -156,7 +155,9 @@ func (l *LostMode) Enter(ctx context.Context, why string) {
 		l.Logger.Warn("lost mode: this device doesn't know its owner's key, so it can't report")
 	}
 	raw, _ := json.Marshal(st)
-	if err := secretfile.Write(filepath.Join(l.Dir, lostFile), raw, 0o600); err != nil {
+	// Plain: the wipe destroys the TPM-sealed data key, and the beacon
+	// still needs this.
+	if err := os.WriteFile(filepath.Join(l.Dir, lostFile), raw, 0o600); err != nil {
 		l.Logger.Error("lost mode: can't write its state; wiping anyway", "err", err)
 	}
 	if l.Teardown != nil {
@@ -175,7 +176,7 @@ func (l *LostMode) Enter(ctx context.Context, why string) {
 // RunBeacon is all a lost device does: report, sealed to the owner key,
 // every BeaconInterval, until ctx ends.
 func RunBeacon(ctx context.Context, dir string, logger *slog.Logger) error {
-	raw, err := secretfile.Read(filepath.Join(dir, lostFile))
+	raw, err := os.ReadFile(filepath.Join(dir, lostFile))
 	if err != nil {
 		return err
 	}

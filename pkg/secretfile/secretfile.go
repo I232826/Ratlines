@@ -1,8 +1,8 @@
 // Package secretfile reads and writes the files that hold private keys.
 //
-// By default they are plain files (mode 0600), as on Linux, where the
-// agent runs as root. With a key set (SetKey) — on Android, a data key
-// wrapped by the hardware-backed Keystore — files are written sealed
+// By default they are plain files (mode 0600). With a key set (SetKey) —
+// on Android, a data key wrapped by the hardware-backed Keystore; on
+// Linux, one sealed by the TPM (pkg/tpmkey) — files are written sealed
 // (XChaCha20-Poly1305, bound to the file's name), and a plain file found
 // on reading is sealed in place. A copy of the app's files is then
 // useless without that phone's Keystore, and destroying the Keystore key
@@ -29,7 +29,7 @@ var (
 )
 
 // ErrSealed means a file is sealed and no key (or the wrong key) is set.
-var ErrSealed = errors.New("this key file is sealed with another key (the device's keystore)")
+var ErrSealed = errors.New("this key file is sealed with another key (the device's keystore or TPM)")
 
 // SetKey turns sealing on with a 32-byte key (nil turns it off).
 func SetKey(k []byte) error {
