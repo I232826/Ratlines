@@ -1147,6 +1147,7 @@ async function renderNetshares(container) {
 // --- Upkeep: what each metered host costs this month, and who pays what.
 async function renderUpkeep(container) {
   const hosts = (await this.api('/v1/admin/upkeep')) || [];
+  const credits = await this.api('/v1/credits').catch(() => null);
   const { el } = this;
   container.innerHTML = '';
   container.appendChild(el('h1', null, 'Upkeep'));
@@ -1220,10 +1221,15 @@ async function renderProfile(container) {
   attesters.value = String(cur.features.attesters_per_person);
   card.appendChild(el('div', { style: 'margin-top:.8rem' },
     el('label', null, 'Servers per person that may confirm addresses ', attesters)));
+  const ceiling = el('input', { type: 'number', step: '0.01', min: '0', style: 'width:6rem', placeholder: 'none' });
+  ceiling.value = cur.features.max_kwh_price || '';
+  card.appendChild(el('div', { style: 'margin-top:.8rem' },
+    el('label', null, 'Price ceiling for credits: at most ', ceiling, ' per kWh (in the hosts\' currency; empty: none)')));
   const msg = el('span', { style: 'margin-left:.8rem' });
   card.appendChild(el('div', { style: 'margin-top:1rem' },
     el('button', { className: 'btn-primary', onClick: async () => {
-      const next = Object.assign({}, prof, { preset: preset.value, attesters_per_person: Number(attesters.value) });
+      const next = Object.assign({}, prof, { preset: preset.value, attesters_per_person: Number(attesters.value),
+        max_kwh_price: Number(ceiling.value) || 0 });
       try {
         await this.api('/v1/admin/profile', { method: 'PUT', body: JSON.stringify(next) });
         msg.textContent = 'Saved';

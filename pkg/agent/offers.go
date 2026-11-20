@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -36,6 +37,9 @@ type Offers struct {
 	// Totals reports cumulative bytes per mesh IP through this machine's
 	// shares (the gateway); nil when it forwards nothing.
 	Totals func() map[string]int64
+	// NoCredit are owners without prepaid credit with this machine (nil:
+	// credits are off); every grant stops serving them.
+	NoCredit func() map[string]bool
 
 	mu    sync.Mutex
 	state offersFile
@@ -112,6 +116,17 @@ func (o *Offers) current(now time.Time) *coord.Offers {
 			for grantee := range o.grantees(now) {
 				if o.used(g, grantee, now) >= g.QuotaMB*1_000_000 {
 					g.Exhausted = append(g.Exhausted, grantee)
+				}
+			}
+			sort.Strings(g.Exhausted)
+		}
+		if o.NoCredit != nil {
+			for owner := range o.NoCredit() {
+				for _, d := range o.n.Network().Devices {
+					if d.Owner == owner && g.Covers(d.Member()) && !slices.Contains(g.Exhausted, owner) {
+						g.Exhausted = append(g.Exhausted, owner)
+						break
+					}
 				}
 			}
 			sort.Strings(g.Exhausted)

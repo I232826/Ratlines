@@ -54,8 +54,9 @@ for n in $NODES; do
   mkdir -p "$DEV/$n"
   KEY[$n]=$(agent "$n" -show-key) || exit 1
   SIG[$n]=$(agent "$n" -gen-signing-key) || exit 1
-  # The laptop and phone are rafe's (they sign rafe in to the cloud).
-  owned=(); case "$n" in laptop|phone) owned=(-for-owner login:rafe -for-owner-name rafe);; esac
+  # The laptop and phone are rafe's (they sign rafe in to the cloud);
+  # srv is mara's, who shares it.
+  owned=(); case "$n" in laptop|phone) owned=(-for-owner login:rafe -for-owner-name rafe);; srv) owned=(-for-owner login:mara -for-owner-name mara);; esac
   agent owner -sign-cert -for-name "$n" -for-key "${KEY[$n]}" -for-signing-key "${SIG[$n]}" -for-roles "${ROLE[$n]}" "${owned[@]}" > "$DEV/$n/device.cert" || exit 1
 done
 # The laptop is rafe's main device: it holds the owner identity (add

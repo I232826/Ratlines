@@ -519,6 +519,7 @@ func main() {
 
 	api := agent.NewAPI(n, src, rt)
 	var lostMode *agent.LostMode
+	var credits *agent.Credits
 	api.AfterPanic = func() {
 		if api.Mode == "p2p" {
 			time.Sleep(agent.PanicSpreadTime) // let the self-revocation reach peers
@@ -548,6 +549,12 @@ func main() {
 		lc := &agent.LostControl{Src: hs, StateDir: dir}
 		api.Lost = lc.API()
 		api.Verify = (&agent.Verify{N: n, L: lc, StateDir: dir}).API()
+		credits = &agent.Credits{N: n, Src: hs, Host: *energyCfg != "", Logger: logger}
+		api.Credits = credits.API()
+		if offers != nil {
+			offers.NoCredit = credits.NoCredit
+		}
+		go credits.Run(ctx)
 		lostMode = &agent.LostMode{N: n, Src: hs, Dir: dir, Logger: logger, Teardown: func() { link.Delete() }}
 		go lostMode.Watch(ctx)
 		go lostMode.PublishOwnerCert(ctx)

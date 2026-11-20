@@ -493,6 +493,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/agreements/", s.handleVerify)
 	mux.HandleFunc("/v1/openings", s.handleVerify)
 	mux.HandleFunc("/v1/openings/", s.handleVerify)
+	mux.HandleFunc("/v1/credits", s.handleCredits)
+	mux.HandleFunc("/v1/credits/", s.handleCredits)
 	mux.HandleFunc("/v1/alerts", s.handleAlerts)
 	mux.HandleFunc("/v1/alerts/", s.handleAlerts)
 	mux.HandleFunc("/v1/recover", s.handleRecover)

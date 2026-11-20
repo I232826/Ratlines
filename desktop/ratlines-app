@@ -485,7 +485,7 @@ class OverviewPage(Page):
             except ApiError:
                 self.netshares = None
             for attr, path in (("upkeep", "/upkeep"), ("upkeep_mine", "/upkeep/mine"), ("resources", "/resources"), ("offer", "/offer"),
-                               ("autopanic", "/autopanic"), ("alerts", "/alerts")):
+                               ("autopanic", "/autopanic"), ("alerts", "/alerts"), ("credits", "/credits")):
                 try:
                     setattr(self, attr, agent("GET", path))
                 except ApiError:
@@ -585,8 +585,11 @@ class OverviewPage(Page):
                 names = up.get("names") or {}
                 for p in tm.get("parts") or []:
                     self.body.append(label(f"  {names.get(p['owner'], p['owner'])}{' (you, the host)' if p.get('host') else ''}: {p['amount']:.2f} {cur}", ("dim",)))
-            for o in owes:
-                self.body.append(label(f"You owe {o['host_owner'] or o['host']} {o['amount']:.2f} {o['currency']} for {o['host']} ({o['month']}).", wrap=True))
+            credits_on = ((st.get("profile") or {}).get("credits"))
+            if not credits_on:
+                for o in owes:
+                    self.body.append(label(f"You owe {o['host_owner'] or o['host']} {o['amount']:.2f} {o['currency']} for {o['host']} ({o['month']}).", wrap=True))
+        self.show_credits(st)
 
         bt = st.get("bluetooth")
         if bt:
@@ -686,6 +689,34 @@ def _reply_dialog(self, a):
 
 
 OverviewPage.show_alerts = _alerts
+
+
+def _credits(self, st):
+    cr = getattr(self, "credits", None) or {}
+    if not ((st.get("profile") or {}).get("credits")) or not cr:
+        return
+    me = cr.get("me")
+    mine_pending = [e for e in cr.get("entries") or [] if e["kind"] == "charge" and e["state"] == "pending" and e["guest"] == me]
+    bal = [b for b in cr.get("balances") or [] if b["guest"] == me]
+    self.body.append(label("Credit", ("section",)))
+    self.body.append(label("You pay hosts ahead; using their machines draws it down. When it's used up, they stop serving you until you top up.",
+                           ("dim",), wrap=True))
+    if not bal:
+        self.body.append(label("No credit with any host yet. Pay a host and ask them to record it.", ("dim",), wrap=True))
+    for b in bal:
+        self.body.append(label(f"{b['host']}: {b['cents'] / 100:.2f} {b['currency']}" + (f" (charges waiting: {b['pending'] / 100:.2f})" if b.get("pending") else ""), wrap=True))
+    for e in mine_pending:
+        row = Gtk.Box(spacing=8)
+        row.append(label(f"{e['host']} charges {e['cents'] / 100:.2f} {e['currency']} for {e.get('month')}", wrap=True, xalign=0))
+        for txt, act in (("Accept", "accept"), ("Refuse", "refuse")):
+            b = pill_button(txt, primary=act == "accept")
+            b.connect("clicked", lambda _b, e=e, act=act: run(lambda: agent("POST", f"/credits/{e['id']}/{act}"),
+                                                              lambda _r: self.refresh(), lambda m, _s: self.win.toast(m)))
+            row.append(b)
+        self.body.append(row)
+
+
+OverviewPage.show_credits = _credits
 
 
 class DevicesPage(Page):
@@ -1136,6 +1167,10 @@ class SharingPage(Page):
                 self.ai = agent("GET", "/ai")
             except ApiError:
                 self.ai = None
+            try:
+                self.credits = agent("GET", "/credits")
+            except ApiError:
+                self.credits = None
             return agent("GET", "/offers")
         run(both, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
 
@@ -1262,6 +1297,47 @@ class SharingPage(Page):
         self.body.append(label("Grant", ("section",)))
         self.body.append(self.grant_form([s["name"] for s in shares] + (["@compute"] if c else []), names))
         self.show_ai()
+        self.show_credits(names)
+
+    def show_credits(self, names):
+        st = self.win.status or {}
+        cr = getattr(self, "credits", None)
+        if not ((st.get("profile") or {}).get("credits")) or cr is None:
+            return
+        me = st.get("name")
+        self.body.append(label("Credit with this machine", ("section",)))
+        self.body.append(label("Guests pay you ahead, outside Ratlines; record it here. Their use draws it down at most at "
+                               "the network's price ceiling, and only once their device accepts. At zero, your grants stop serving them.",
+                               ("dim",), wrap=True))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for b in [b for b in cr.get("balances") or [] if b["host"] == me]:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(names.get(b["guest"], b["guest"])),
+                                subtitle=f"{b['cents'] / 100:.2f} {b['currency']}" + (f" · waiting {b['pending'] / 100:.2f}" if b.get("pending") else ""))
+            lst.append(row)
+        self.body.append(lst)
+        guests = sorted(o for o in names if o.startswith(("login:", "user:")))
+        if guests:
+            dd = Gtk.DropDown.new_from_strings([names[g] for g in guests])
+            amt = Gtk.Entry(placeholder_text="Amount, e.g. 20")
+            amt.add_css_class("bf-entry")
+            note = Gtk.Entry(placeholder_text="Note (optional)")
+            note.add_css_class("bf-entry")
+            b = pill_button("Record a top-up", primary=True)
+
+            def rec(*_):
+                try:
+                    a = float(amt.get_text().replace(",", "."))
+                except ValueError:
+                    self.win.toast("How much?")
+                    return
+                self.act("POST", "/credits/topup", {"guest": guests[dd.get_selected()], "amount": a, "note": note.get_text().strip()}, ok="Recorded")
+
+            b.connect("clicked", rec)
+            row = Gtk.Box(spacing=8)
+            for w in (dd, amt, note, b):
+                row.append(w)
+            self.body.append(row)
 
     def add_share_form(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)

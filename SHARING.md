@@ -282,8 +282,11 @@ a VM with GPU passthrough. These are **exclusive resources**:
    bring-your-own egress, and play sessions (cloud gaming with sound and
    controllers, desktop and Android players), verified on a real host.
 7. Federation between networks.
-8. Fair-exchange accounting, and paying with prepaid credits: top up,
-   usage draws down, empty means access stops (no debts).
+8. ✓ Fair-exchange accounting, and paying with prepaid credits: top up,
+   usage draws down, empty means access stops (no debts). Built: credits
+   per host (top-ups recorded by the host), charges from the upkeep
+   statement with energy capped at the network's price ceiling, accepted
+   by the guest's own device, grants stop at zero.
 9. ◐ Host hardening (TPM), continuously alongside: key files sealed by
    the TPM on Linux (`-tpm`, on by default where usable).
 8. ✓ Network profiles: verification, onion routing, address attestation,

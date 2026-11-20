@@ -28,17 +28,21 @@ type Profile struct {
 	// AttestersPerPerson is how many of a person's servers may confirm
 	// addresses (8b): 2, or 1 in a tighter network.
 	AttestersPerPerson int `json:"attesters_per_person,omitempty"`
+	// MaxKWhPrice is the price ceiling for energy in credits (in the
+	// hosts' currency): charges value a kWh at most this. 0: none.
+	MaxKWhPrice float64 `json:"max_kwh_price,omitempty"`
 }
 
 // Features are a profile's settings in force.
 type Features struct {
-	Preset             string `json:"preset"`
-	Verification       bool   `json:"verification"`
-	Onion              bool   `json:"onion"`
-	Attestation        bool   `json:"attestation"`
-	Credits            bool   `json:"credits"`
-	CommunityAlerts    bool   `json:"community_alerts"`
-	AttestersPerPerson int    `json:"attesters_per_person"`
+	Preset             string  `json:"preset"`
+	Verification       bool    `json:"verification"`
+	Onion              bool    `json:"onion"`
+	Attestation        bool    `json:"attestation"`
+	Credits            bool    `json:"credits"`
+	CommunityAlerts    bool    `json:"community_alerts"`
+	AttestersPerPerson int     `json:"attesters_per_person"`
+	MaxKWhPrice        float64 `json:"max_kwh_price,omitempty"`
 }
 
 // Presets are the profiles' starting points.
@@ -66,6 +70,7 @@ func (p Profile) Features() Features {
 	if p.AttestersPerPerson > 0 {
 		f.AttestersPerPerson = p.AttestersPerPerson
 	}
+	f.MaxKWhPrice = p.MaxKWhPrice
 	return f
 }
 
@@ -73,6 +78,9 @@ func (p Profile) Features() Features {
 func (p Profile) Validate() error {
 	if _, ok := Presets[p.Preset]; p.Preset != "" && !ok {
 		return fmt.Errorf("roles: unknown profile preset %q (friends or community)", p.Preset)
+	}
+	if p.MaxKWhPrice < 0 {
+		return fmt.Errorf("roles: the price ceiling can't be negative")
 	}
 	if p.AttestersPerPerson < 0 || p.AttestersPerPerson > 2 {
 		return fmt.Errorf("roles: attesters_per_person is 1 or 2")

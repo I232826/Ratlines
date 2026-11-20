@@ -680,6 +680,23 @@ owner writes a small file and starts the agent with `-energy FILE`:
 - **Money changes hands outside Ratlines, for now.** The plan is prepaid
   credits: top up, usage draws down, empty means access stops (SHARING.md).
 
+### Prepaid credits
+
+In networks whose profile turns credits on, nobody owes anybody: guests
+pay a host ahead, and use draws it down.
+
+- **Per host.** You pay a host (cash, bank transfer, however you two
+  agree); the host records it (desktop app → Sharing → Record a top-up,
+  or `POST /credits/topup`).
+- **Charges** are your share of the host's upkeep statement, with energy
+  valued at most at the network's price ceiling (web admin → Profile).
+  The host's agent asks for what's due; the coordinator refuses more
+  than the capped statement allows; your own device accepts it, and
+  only if it's within what the statement says you owe. Anything else
+  waits for you to accept or refuse.
+- **Empty means stop.** With no credit left, the host's grants stop
+  serving you until you top up. There are no debts to chase.
+
 ## Exclusive resources: a shared gaming PC
 
 Some hardware only one person can use at a time. A **resource** in the

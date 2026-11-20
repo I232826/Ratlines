@@ -133,6 +133,8 @@ type Server struct {
 	Lost LostControl
 	// Verify is verification and co-ownership (nil: needs a coordinator).
 	Verify VerifyControl
+	// Credits is prepaid credits (nil: needs a coordinator).
+	Credits CreditsControl
 }
 
 // GuardiansControl is recovery by guardians: whom this owner chose, whose
@@ -169,6 +171,13 @@ type VerifyControl interface {
 	RequestOpening(ctx context.Context, id, member, reason string) (any, error)
 	Approve(ctx context.Context, id string) error
 	Result(ctx context.Context, id string) (any, error)
+}
+
+// CreditsControl is prepaid credits.
+type CreditsControl interface {
+	View(ctx context.Context) (any, error)
+	TopUp(ctx context.Context, guest string, amount float64, note string) error
+	Decide(ctx context.Context, id string, accept bool) error
 }
 
 // CloudLoginControl approves sign-ins to a Ratlines cloud.
@@ -628,6 +637,35 @@ func (s *Server) Handler() http.Handler {
 		}
 		return true
 	}
+	credOr := func(w http.ResponseWriter) bool {
+		if s.Credits == nil {
+			http.Error(w, "credits need a coordinator", http.StatusNotFound)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /credits", func(w http.ResponseWriter, r *http.Request) {
+		if credOr(w) {
+			v, err := s.Credits.View(r.Context())
+			reply(w, v, err)
+		}
+	})
+	mux.HandleFunc("POST /credits/topup", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Guest  string  `json:"guest"`
+			Amount float64 `json:"amount"`
+			Note   string  `json:"note"`
+		}
+		if !credOr(w) || json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
+			return
+		}
+		reply(w, nil, s.Credits.TopUp(r.Context(), req.Guest, req.Amount, req.Note))
+	})
+	mux.HandleFunc("POST /credits/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
+		if credOr(w) {
+			reply(w, nil, s.Credits.Decide(r.Context(), r.PathValue("id"), r.PathValue("action") == "accept"))
+		}
+	})
 	mux.HandleFunc("GET /verify", func(w http.ResponseWriter, r *http.Request) {
 		if verOr(w) {
 			v, err := s.Verify.View(r.Context())

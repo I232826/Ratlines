@@ -99,6 +99,8 @@ type Network struct {
 	Verifications []Verification   `json:"verifications,omitempty"`
 	Agreements    []AgreementEntry `json:"agreements,omitempty"`
 	Openings      []Opening        `json:"openings,omitempty"`
+	// Prepaid credits (credits.go).
+	Credits []Credit `json:"credits,omitempty"`
 	// Bookings of exclusive resources (resources.go). Kept by the
 	// coordinator; devices see only the resulting Policy.Holds.
 	Bookings []roles.Booking `json:"bookings,omitempty"`
