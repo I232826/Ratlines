@@ -316,6 +316,7 @@ type Server struct {
 	pairs     pairSlots
 	recovers  recoverSlots
 	onion     onionDir
+	attests   map[string]map[string]attestation // device → attester → what it saw
 	lastSeen  map[string]time.Time
 	// restoredAt restarts a device's dead-man's switch on restore
 	// without faking a check-in in lastSeen.
@@ -497,6 +498,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/openings", s.handleVerify)
 	mux.HandleFunc("/v1/openings/", s.handleVerify)
 	mux.HandleFunc("/v1/onion/", s.handleOnion)
+	mux.HandleFunc("/v1/attest", s.handleAttest)
 	mux.HandleFunc("/v1/credits", s.handleCredits)
 	mux.HandleFunc("/v1/credits/", s.handleCredits)
 	mux.HandleFunc("/v1/alerts", s.handleAlerts)

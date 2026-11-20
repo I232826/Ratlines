@@ -80,9 +80,13 @@ func (o *Onion) AnnouncedKey() string {
 func (o *Onion) Relays() []onion.Hop {
 	var out []onion.Hop
 	nw := o.N.Network()
+	attested := nw.Policy.Profile.Features().Attestation
 	for _, d := range nw.Devices {
 		if d.OnionKey == "" || d.MeshIP == "" || nw.IsCutOff(d.PublicKey) {
 			continue
+		}
+		if attested && d.Attested == "" {
+			continue // its address isn't confirmed by three verified people
 		}
 		raw, err := hex.DecodeString(d.OnionKey)
 		if err != nil {

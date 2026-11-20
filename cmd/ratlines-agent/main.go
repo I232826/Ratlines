@@ -565,6 +565,7 @@ func main() {
 		onionCtl.N, onionCtl.Src = n, hs
 		api.Onion = onionCtl.View
 		go onionCtl.RunRelay(ctx)
+		go (&agent.Attester{N: n, Src: hs}).Run(ctx)
 		for _, spec := range splitSemi(*onionServe) {
 			if err := onionCtl.Serve(ctx, spec); err != nil {
 				fatal(logger, fmt.Errorf("-onion-serve: %w", err))

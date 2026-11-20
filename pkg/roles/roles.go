@@ -25,6 +25,10 @@ const (
 	CapChatPost Capability = "chat_post"
 	// CapChatManage allows deleting messages and managing rooms.
 	CapChatManage Capability = "chat_manage"
+	// CapAttest lets a server confirm the addresses it sees peers at
+	// (address attestation, SHARING.md 8b); it counts only for verified
+	// owners.
+	CapAttest Capability = "attest"
 )
 
 // Wildcard matches any role in a Rule's To field.

@@ -51,6 +51,9 @@ type Device struct {
 	// OnionKey is the device's onion relay key (X25519, hex), when it
 	// relays for the network's onion routing.
 	OnionKey string `json:"onion_key,omitempty"`
+	// Attested is the address servers of three verified people confirm
+	// seeing this device at (attest.go); empty when unconfirmed.
+	Attested string `json:"attested,omitempty"`
 }
 
 // Validate checks the device is well-formed enough to build config from.

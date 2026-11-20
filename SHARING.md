@@ -335,8 +335,11 @@ a VM with GPU passthrough. These are **exclusive resources**:
     Built (coordinator mode): relays on every Linux agent, three-hop
     circuits with layered keys, hidden services with meeting relays and
     an end-to-end handshake, the one-hop near relay, local ports in and
-    out (testnet/run-onion.sh). Next: address attestation, anonymous
-    credentials for grants and credits, services moved onto it.
+    out (testnet/run-onion.sh); address attestation by servers of
+    verified people (the attest capability; three people, at most
+    attesters_per_person servers each), relays limited to attested ones.
+    Next: anonymous credentials for grants and credits, services moved
+    onto it.
 9a. ✓ Verification and co-ownership: verifiers (people or groups the network
     trusts) check identities in person and sign "this owner key is a real,
     known person"; the network sees only who verified whom. Real names and

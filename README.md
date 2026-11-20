@@ -930,6 +930,12 @@ ratlines-agent ... -onion-connect ADDRESS=127.0.0.1:9001@1  # the near relay, fo
   learn each other's address.
 - Relays get tunnels to every device for this; their packet filters let
   in nothing but the onion port.
+- **Address attestation** (profile setting): servers whose roles carry
+  the `attest` capability report the address they see each peer talk
+  from. An address counts once servers of three different verified
+  people confirm it within the hour (each person with at most
+  `attesters_per_person` servers). With it on, only relays whose address
+  is confirmed carry circuits.
 - Without a coordinator it isn't available yet (descriptors are kept by
   the coordinator).
 
