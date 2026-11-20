@@ -887,6 +887,30 @@ ratlines-agent -release-share ABC-DEF        # -release-share-for NAME when you 
   storage nodes keep where the (encrypted) file list is in a slot signed
   with a key derived from it.
 
+## Verification and co-ownership
+
+Where real money and hardware are shared, people need to know who
+they're dealing with, without the whole network learning it.
+
+- **Verifiers** are people the network trusts (the admin names them:
+  web admin → Profile, or `PUT /v1/admin/verifiers`). A verifier checks
+  someone's ID in person and signs, with their identity, that this owner
+  is a real, known person. Everyone sees who verified whom, nothing more.
+- The **name and address** the verifier saw are encrypted with a key
+  split in two: one half stays on the verifier's device, the other is
+  sealed to the verified person. Neither opens it alone.
+- **Co-ownership agreements** for shared hardware: Ratlines writes the
+  terms (in Germany a GbR), every member signs with their identity, and
+  the members see each other's real names (sealed to each of them).
+  Signing hands the other members your half of the key. Where the
+  network's profile has verification on, every member must be verified.
+- If a member breaks the agreement, a wronged co-owner can ask the
+  member's verifier to open their verified identity. Only the two
+  together can; the result goes only to the one who asked, and the whole
+  network sees that it was asked, and why.
+
+The desktop app does all of it on its Identity page.
+
 ## Keys sealed by the TPM
 
 On Linux machines with a TPM 2.0, the agent (as root) seals its key

@@ -329,7 +329,7 @@ a VM with GPU passthrough. These are **exclusive resources**:
     may confirm a node's real address, at most two attesting servers per
     person (a network may set one), and an address counts when three
     different verified people confirm it (needs 9a).
-9a. Verification and co-ownership: verifiers (people or groups the network
+9a. ✓ Verification and co-ownership: verifiers (people or groups the network
     trusts) check identities in person and sign "this owner key is a real,
     known person"; the network sees only who verified whom. Real names and
     addresses stay sealed with the verifier and are opened only with
@@ -340,6 +340,10 @@ a VM with GPU passthrough. These are **exclusive resources**:
     signed agreement. Required where the stakes are high (group
     purchases, hosting others' hardware); everything else stays
     pseudonymous. Comes before group purchases and prepaid credits.
+    Built (coordinator mode): verifiers named by the admin, signed
+    statements, records escrowed with K = K_v ⊕ K_c, generated GbR
+    agreements signed with owner keys, openings by verifier plus a wronged
+    co-owner, visible to the network; desktop app and web admin.
 9b. ✓ Lost mode: the owner marks a device stolen (or an autopanic wipe
     happens); it wipes every network key but keeps a beacon key and the
     owner's public key, and reports whenever it's online, encrypted to the

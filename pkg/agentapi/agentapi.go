@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"os/user"
+	"ratlines/pkg/verify"
 	"strconv"
 	"time"
 
@@ -130,6 +131,8 @@ type Server struct {
 	CloudLogin CloudLoginControl
 	// Lost is lost mode, the owner's side (nil: needs a coordinator).
 	Lost LostControl
+	// Verify is verification and co-ownership (nil: needs a coordinator).
+	Verify VerifyControl
 }
 
 // GuardiansControl is recovery by guardians: whom this owner chose, whose
@@ -154,6 +157,18 @@ type LostControl interface {
 	Update(ctx context.Context, id, message string) error
 	Reply(ctx context.Context, id, message string) error
 	Replies(ctx context.Context, id string) (any, error)
+}
+
+// VerifyControl is verification and co-ownership (SHARING.md 9a).
+type VerifyControl interface {
+	View(ctx context.Context) (any, error)
+	Vouch(ctx context.Context, subject, realName, address, how string) error
+	Propose(ctx context.Context, title, hardware, value string, members []verify.Member) (any, error)
+	Sign(ctx context.Context, id, realName, address string) error
+	Members(ctx context.Context, id string) (any, error)
+	RequestOpening(ctx context.Context, id, member, reason string) (any, error)
+	Approve(ctx context.Context, id string) error
+	Result(ctx context.Context, id string) (any, error)
 }
 
 // CloudLoginControl approves sign-ins to a Ratlines cloud.
@@ -605,6 +620,77 @@ func (s *Server) Handler() http.Handler {
 		}
 		v, err := s.Lost.Resolve(r.Context(), req.Keep, req.Lost)
 		reply(w, v, err)
+	})
+	verOr := func(w http.ResponseWriter) bool {
+		if s.Verify == nil {
+			http.Error(w, "verification needs a coordinator", http.StatusNotFound)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /verify", func(w http.ResponseWriter, r *http.Request) {
+		if verOr(w) {
+			v, err := s.Verify.View(r.Context())
+			reply(w, v, err)
+		}
+	})
+	mux.HandleFunc("POST /verify/vouch", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Subject  string `json:"subject"`
+			RealName string `json:"real_name"`
+			Address  string `json:"address"`
+			How      string `json:"how"`
+		}
+		if !verOr(w) || json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req) != nil {
+			return
+		}
+		reply(w, nil, s.Verify.Vouch(r.Context(), req.Subject, req.RealName, req.Address, req.How))
+	})
+	mux.HandleFunc("POST /agreements", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Title, Hardware, Value string
+			Members                []verify.Member
+		}
+		if !verOr(w) || json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req) != nil {
+			return
+		}
+		v, err := s.Verify.Propose(r.Context(), req.Title, req.Hardware, req.Value, req.Members)
+		reply(w, v, err)
+	})
+	mux.HandleFunc("POST /agreements/{id}/sign", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			RealName string `json:"real_name"`
+			Address  string `json:"address"`
+		}
+		if !verOr(w) || json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req) != nil {
+			return
+		}
+		reply(w, nil, s.Verify.Sign(r.Context(), r.PathValue("id"), req.RealName, req.Address))
+	})
+	mux.HandleFunc("GET /agreements/{id}/members", func(w http.ResponseWriter, r *http.Request) {
+		if verOr(w) {
+			v, err := s.Verify.Members(r.Context(), r.PathValue("id"))
+			reply(w, v, err)
+		}
+	})
+	mux.HandleFunc("POST /agreements/{id}/open", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Member, Reason string }
+		if !verOr(w) || json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req) != nil {
+			return
+		}
+		v, err := s.Verify.RequestOpening(r.Context(), r.PathValue("id"), req.Member, req.Reason)
+		reply(w, v, err)
+	})
+	mux.HandleFunc("POST /openings/{id}/approve", func(w http.ResponseWriter, r *http.Request) {
+		if verOr(w) {
+			reply(w, nil, s.Verify.Approve(r.Context(), r.PathValue("id")))
+		}
+	})
+	mux.HandleFunc("GET /openings/{id}/result", func(w http.ResponseWriter, r *http.Request) {
+		if verOr(w) {
+			v, err := s.Verify.Result(r.Context(), r.PathValue("id"))
+			reply(w, v, err)
+		}
 	})
 	mux.HandleFunc("GET /alerts", func(w http.ResponseWriter, r *http.Request) {
 		if s.Lost == nil {

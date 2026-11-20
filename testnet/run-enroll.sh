@@ -95,7 +95,7 @@ JSON
 echo "=== fake GitHub, coordinator with enrollment, srv ==="
 docker run -d --name "$P-idp" --network "$NET" "$IMAGE" fakeidp -addr :9000 >/dev/null || exit 1
 docker run -d --name "$P-coord" --network "$NET" -v "$WORK:/work" "$IMAGE" \
-  ratlines-coord -addr :8080 -state /work/network.json -trust-anchors "$OWNER,$ENROLL_KEY" \
+  ratlines-coord -addr :8080 -state /work/network.json -trust-anchors "$OWNER,$ENROLL_KEY" -token admintok \
   -enroll-config /work/enroll.json >/dev/null || exit 1
 sleep 1
 docker run -d --name "$P-srv" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/srv:/state" \
@@ -245,6 +245,7 @@ check "phoenix -> srv over the mesh" yes eventually 20 docker exec "$P-phoenix" 
 echo
 echo "=== community alerts: rafe asks the network about the stolen device ==="
 api() { docker exec "$P-$1" curl -sf --unix-socket /state/agent.sock "${@:2}"; }
+export P; export -f api
 check "the new main device publishes the owner certificate" yes eventually 30 bash -c "jq -e '.owner_certs | length > 0' '$WORK/network.json'"
 AL=$(api phoenix -X POST -d '{"device":"second","message":"taken from my bag at the station","audience":"network"}' http://agent/alerts)
 AID=$(echo "$AL" | jq -r .id)
@@ -255,6 +256,32 @@ check "the reply is sealed at the coordinator" yes bash -c "! grep -q 'flea mark
 check "carol can't read replies" no bash -c "docker exec $P-carol curl -sf --unix-socket /state/agent.sock http://agent/alerts/$AID/replies"
 check "rafe reads it (opened with the owner key)" yes bash -c "docker exec $P-phoenix curl -sf --unix-socket /state/agent.sock http://agent/alerts/$AID/replies | jq -e '.[0].message == \"saw it at the flea market\" and .[0].from == \"bob\"'"
 check "rafe closes it" yes bash -c "docker exec $P-phoenix curl -sf --unix-socket /state/agent.sock -X DELETE http://agent/alerts/$AID"
+
+echo
+echo "=== verification and co-ownership: carol verifies; rafe and bob own a PC together ==="
+oid() { jq -r ".devices[] | select(.name==\"$1\") | .owner" "$WORK/network.json"; }
+RAFE=$(oid phoenix); BOB=$(oid bob); CAROL=$(oid carol)
+check "the admin names carol a verifier" yes bash -c "docker run --rm --network $NET $IMAGE curl -sf -X PUT -H 'Authorization: Bearer admintok' -d '[{\"owner\":\"$CAROL\",\"name\":\"carol\"}]' http://$P-coord:8080/v1/admin/verifiers"
+check "everyone's owner certificate is published" yes eventually 30 bash -c "jq -e '.owner_certs | length >= 3' '$WORK/network.json'"
+check "bob can't verify anyone" no api bob -X POST -d "{\"subject\":\"$RAFE\",\"real_name\":\"x\",\"address\":\"y\"}" http://agent/verify/vouch
+check "carol verifies rafe in person" yes eventually 15 api carol -X POST -d "{\"subject\":\"$RAFE\",\"real_name\":\"Rafe Beispiel\",\"address\":\"Hauptstr. 5, Leipzig\",\"how\":\"ID card\"}" http://agent/verify/vouch
+check "and bob" yes api carol -X POST -d "{\"subject\":\"$BOB\",\"real_name\":\"Bob Muster\",\"address\":\"Ring 2, Halle\",\"how\":\"ID card\"}" http://agent/verify/vouch
+check "the network sees who verified whom, not names" yes bash -c "api phoenix http://agent/verify | jq -e '.verified | length == 2' && ! grep -q 'Beispiel' '$WORK/network.json'"
+AG=$(api phoenix -X POST -d "{\"title\":\"The gaming PC\",\"hardware\":\"Ryzen 5600 / RX 7600 in bob's flat\",\"value\":\"900 EUR\",\"members\":[{\"owner\":\"$RAFE\"},{\"owner\":\"$BOB\"}]}" http://agent/agreements | jq -r .id)
+check "rafe proposes a co-ownership agreement (GbR terms)" yes bash -c "[ -n '$AG' ] && api bob http://agent/verify | jq -e '.agreements[0].terms | contains(\"705 ff. BGB\")'"
+check "rafe signs" yes api phoenix -X POST -d '{"real_name":"Rafe Beispiel","address":"Hauptstr. 5, Leipzig"}' http://agent/agreements/$AG/sign
+check "bob signs" yes api bob -X POST -d '{"real_name":"Bob Muster","address":"Ring 2, Halle"}' http://agent/agreements/$AG/sign
+check "the agreement is in force" yes bash -c "api bob http://agent/verify | jq -e '.agreements[0].active'"
+check "co-owners see each other openly" yes bash -c "api phoenix http://agent/agreements/$AG/members | jq -e '.[\"$BOB\"].real_name == \"Bob Muster\"'"
+check "carol isn't a member: no agreement for her" yes bash -c "api carol http://agent/verify | jq -e '.agreements | length == 0'"
+OP=$(api bob -X POST -d "{\"member\":\"$RAFE\",\"reason\":\"rafe took the PC and vanished\"}" http://agent/agreements/$AG/open | jq -r .id)
+check "bob asks carol to open rafe's identity" yes bash -c "[ -n '$OP' ] && [ '$OP' != null ]"
+check "the network sees that it was asked" yes bash -c "api phoenix http://agent/verify | jq -e '.openings[0].reason == \"rafe took the PC and vanished\"'"
+check "not opened before the verifier agrees" no api bob http://agent/openings/$OP/result
+check "carol agrees" yes api carol -X POST http://agent/openings/$OP/approve
+check "bob sees rafe's verified name and address" yes bash -c "api bob http://agent/openings/$OP/result | jq -e '.real_name == \"Rafe Beispiel\" and .address == \"Hauptstr. 5, Leipzig\"'"
+check "rafe can't read what bob got" no api phoenix http://agent/openings/$OP/result
+check "no real name in the coordinator's state" yes bash -c "! grep -qE 'Beispiel|Muster' '$WORK/network.json'"
 
 echo
 echo "======================================="

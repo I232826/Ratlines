@@ -19,6 +19,7 @@ func (s *Server) adminHandler() http.Handler {
 	mux.HandleFunc("/v1/admin/devices/", s.handleAdminDevice)
 	mux.HandleFunc("/v1/admin/policy", s.handleAdminPolicy)
 	mux.HandleFunc("/v1/admin/profile", s.handleAdminProfile)
+	mux.HandleFunc("/v1/admin/verifiers", s.handleAdminVerifiers)
 	mux.HandleFunc("/v1/admin/handouts", s.handleAdminHandouts)
 	mux.HandleFunc("/v1/admin/upkeep", s.handleAdminUpkeep)
 	mux.HandleFunc("/v1/admin/resources", s.handleAdminResources)
@@ -557,4 +558,39 @@ func (s *Server) handleAdminProfile(w http.ResponseWriter, r *http.Request) {
 	s.mu.RUnlock()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"profile": p, "features": p.Features()})
+}
+
+// handleAdminVerifiers reads or sets who the network trusts to verify
+// people (SHARING.md 9a): GET, or PUT a list of {owner, name}.
+func (s *Server) handleAdminVerifiers(w http.ResponseWriter, r *http.Request) {
+	if !s.adminAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method == http.MethodPut {
+		var vs []roles.Verifier
+		if json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&vs) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		for _, v := range vs {
+			if v.Owner == "" {
+				http.Error(w, "a verifier is an owner ID", http.StatusBadRequest)
+				return
+			}
+		}
+		s.mu.Lock()
+		s.net.Policy.Verifiers = vs
+		s.mu.Unlock()
+		s.persist()
+		s.broadcast(Event{Type: "policy", Data: map[string]int{"verifiers": len(vs)}})
+	} else if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.mu.RLock()
+	out := append([]roles.Verifier{}, s.net.Policy.Verifiers...)
+	s.mu.RUnlock()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
 }

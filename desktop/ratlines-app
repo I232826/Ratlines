@@ -1698,6 +1698,10 @@ class IdentityPage(Page):
                 self.alerts = agent("GET", "/alerts") or []
             except ApiError:
                 lost, self.alerts = [], []
+            try:
+                self.ver = agent("GET", "/verify")
+            except ApiError:
+                self.ver = None
             return agent("GET", "/guardians") or {}, agent("GET", "/pair") or {}, agent("GET", "/devices") or [], lost
         run(load, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
 
@@ -1722,7 +1726,182 @@ class IdentityPage(Page):
         else:
             self.body.append(notice("This device has no certificate from a coordinator, so it can't take part in pairing or guardians.", "info"))
         self.show_devices(devs, lost)
+        self.show_verification(getattr(self, "ver", None))
         self.show_held(g.get("held") or [])
+
+    # ── verification and co-ownership
+
+    def show_verification(self, v):
+        if not v:
+            return
+        names = v.get("names") or {}
+        name = lambda o: names.get(o, o[:14] + "…")
+        me = v.get("me")
+        self.body.append(label("Verification", ("section",)))
+        mine = [st for st in v.get("verified") or [] if st["subject"] == me]
+        if mine:
+            self.body.append(label("You're verified by " + ", ".join(name(st["verifier"]) for st in mine) + ".", wrap=True))
+        else:
+            self.body.append(label("Not verified yet. One of the network's verifiers checks your ID in person; "
+                                   "the network then sees only who verified you.", ("dim",), wrap=True))
+        if v.get("verifier") and v.get("owner_here"):
+            b = pill_button("Verify someone…")
+            b.set_halign(Gtk.Align.START)
+            b.connect("clicked", lambda *_: self.vouch(v))
+            self.body.append(b)
+
+        pending = [o for o in v.get("openings") or [] if o["verifier"] == me and not o.get("done")]
+        for o in pending:
+            c = card()
+            c.add_css_class("bf-warn-card")
+            c.append(label(f"{name(o['requester'])} asks to open {name(o['member'])}'s identity", ("card-title",)))
+            c.append(label(o.get("reason", ""), wrap=True))
+            b = pill_button("Open it for them", danger=True)
+            b.set_halign(Gtk.Align.START)
+            b.connect("clicked", lambda _b, o=o: self.act("POST", f"/openings/{o['id']}/approve", ok="Opened for them"))
+            c.append(b)
+            self.body.append(c)
+
+        self.body.append(label("Shared hardware", ("section",)))
+        ags = v.get("agreements") or []
+        if ags:
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
+            for a in ags:
+                signed = a.get("sigs") or {}
+                row = Adw.ActionRow(title=GLib.markup_escape_text(a["title"]),
+                                    subtitle=GLib.markup_escape_text(", ".join(m["name"] for m in a["members"]) + " · " +
+                                                                     ("in force" if a.get("active") else f"{len(signed)} of {len(a['members'])} signed")))
+                read = pill_button("Read")
+                read.set_valign(Gtk.Align.CENTER)
+                read.connect("clicked", lambda _b, a=a: self.read_agreement(a))
+                row.add_suffix(read)
+                if me not in signed and v.get("owner_here"):
+                    sign = pill_button("Sign…")
+                    sign.set_valign(Gtk.Align.CENTER)
+                    sign.connect("clicked", lambda _b, a=a: self.sign_agreement(a))
+                    row.add_suffix(sign)
+                if a.get("active") and v.get("owner_here"):
+                    more = pill_button("Members")
+                    more.set_valign(Gtk.Align.CENTER)
+                    more.connect("clicked", lambda _b, a=a: self.agreement_members(a, v))
+                    row.add_suffix(more)
+                lst.append(row)
+            self.body.append(lst)
+        for o in v.get("openings") or []:
+            if o["requester"] == me and o.get("done"):
+                b = pill_button(f"What the verifier showed about {name(o['member'])}")
+                b.set_halign(Gtk.Align.START)
+                b.connect("clicked", lambda _b, o=o: run(lambda: agent("GET", f"/openings/{o['id']}/result"),
+                                                         lambda r: self.win.toast(f"{r.get('real_name')}, {r.get('address')}"),
+                                                         lambda m, _s: self.win.toast(m)))
+                self.body.append(b)
+        if v.get("owner_here"):
+            b = pill_button("New agreement…")
+            b.set_halign(Gtk.Align.START)
+            b.connect("clicked", lambda *_: self.new_agreement(v))
+            self.body.append(b)
+
+    def _form(self, heading, body, fields, ok_label, on_ok):
+        dlg = Adw.AlertDialog(heading=heading, body=body)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        entries = {}
+        for key, title in fields:
+            e = Gtk.Entry(placeholder_text=title)
+            e.add_css_class("bf-entry")
+            entries[key] = e
+            box.append(e)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("ok", ok_label)
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        dlg.connect("response", lambda _d, r: r == "ok" and on_ok({k: e.get_text().strip() for k, e in entries.items()}))
+        dlg.present(self.win)
+        return dlg, box
+
+    def _owner_picker(self, v, multi):
+        names = v.get("names") or {}
+        others = sorted((o, n) for o, n in names.items() if o != v.get("me"))
+        if multi:
+            checks = [(o, Gtk.CheckButton(label=n)) for o, n in others]
+            return checks, [c for _, c in checks]
+        dd = Gtk.DropDown.new_from_strings([n for _, n in others] or ["(nobody else in view)"])
+        return others, [dd]
+
+    def vouch(self, v):
+        others, widgets = self._owner_picker(v, False)
+
+        def ok(f):
+            i = widgets[0].get_selected()
+            if not others or i >= len(others):
+                return
+            self.act("POST", "/verify/vouch", {"subject": others[i][0], "real_name": f["real_name"], "address": f["address"], "how": f["how"]},
+                     ok=f"You verified {others[i][1]}")
+
+        _, box = self._form("Verify someone", "With them in front of you, and their ID. Their name and address stay sealed: "
+                            "only you together with a co-owner they wronged can open them.",
+                            [("real_name", "Real name"), ("address", "Address"), ("how", "What you checked (e.g. ID card)")], "Verify", ok)
+        box.prepend(widgets[0])
+
+    def new_agreement(self, v):
+        checks, widgets = self._owner_picker(v, True)
+
+        def ok(f):
+            members = [{"owner": v.get("me")}] + [{"owner": o} for o, c in checks if c.get_active()]
+            self.act("POST", "/agreements", {"title": f["title"], "hardware": f["hardware"], "value": f["value"], "members": members},
+                     ok="Proposed: everyone signs it next")
+
+        _, box = self._form("New co-ownership agreement", "Ratlines writes the terms (in Germany a GbR); every member signs with their identity.",
+                            [("title", "Title"), ("hardware", "The hardware"), ("value", "Its value (optional)")], "Propose", ok)
+        box.append(label("Co-owners", ("eyebrow",)))
+        for w in widgets:
+            box.append(w)
+
+    def read_agreement(self, a):
+        win = Adw.Dialog(title=a["title"], content_width=620, content_height=560)
+        tv = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR, monospace=True,
+                          top_margin=14, bottom_margin=14, left_margin=14, right_margin=14)
+        tv.get_buffer().set_text(a.get("terms", ""))
+        sc = Gtk.ScrolledWindow(vexpand=True)
+        sc.set_child(tv)
+        t = Adw.ToolbarView()
+        t.add_top_bar(Adw.HeaderBar())
+        t.set_content(sc)
+        win.set_child(t)
+        win.present(self.win)
+
+    def sign_agreement(self, a):
+        self._form(f"Sign “{a['title']}”", "Your real name and address go to the other members only, sealed to each of them.",
+                   [("real_name", "Your real name"), ("address", "Your address")], "Sign",
+                   lambda f: self.act("POST", f"/agreements/{a['id']}/sign", f, ok="Signed"))
+
+    def agreement_members(self, a, v):
+        names = v.get("names") or {}
+
+        def show(ms):
+            lines = [f"{names.get(o, o)}: {x.get('real_name')}, {x.get('address')}" for o, x in (ms or {}).items()]
+            dlg = Adw.AlertDialog(heading=a["title"], body="\n".join(lines) or "Nobody else has signed yet.")
+            dlg.add_response("close", "Close")
+            others = [m for m in a["members"] if m["owner"] != v.get("me")]
+            if others:
+                dlg.add_response("open", "Ask to open someone's identity…")
+                dlg.set_response_appearance("open", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.connect("response", lambda _d, r: r == "open" and self.ask_opening(a, others))
+            dlg.present(self.win)
+
+        run(lambda: agent("GET", f"/agreements/{a['id']}/members"), show, lambda m, _s: self.win.toast(m))
+
+    def ask_opening(self, a, others):
+        dd = Gtk.DropDown.new_from_strings([m["name"] for m in others])
+
+        def ok(f):
+            m = others[dd.get_selected()]
+            self.act("POST", f"/agreements/{a['id']}/open", {"member": m["owner"], "reason": f["reason"]},
+                     ok="Asked their verifier; the network sees that you asked")
+
+        _, box = self._form("Ask to open an identity", "The member's verifier decides. Everyone in the network sees that you asked, and why.",
+                            [("reason", "What happened")], "Ask", ok)
+        box.prepend(dd)
 
     # ── your devices, and lost mode
 

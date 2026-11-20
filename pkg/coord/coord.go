@@ -95,6 +95,10 @@ type Network struct {
 	OwnerCerts []cert.OwnerCert `json:"owner_certs,omitempty"`
 	// Alerts about lost devices (alerts.go).
 	Alerts []Alert `json:"alerts,omitempty"`
+	// Verification and co-ownership (verify.go).
+	Verifications []Verification   `json:"verifications,omitempty"`
+	Agreements    []AgreementEntry `json:"agreements,omitempty"`
+	Openings      []Opening        `json:"openings,omitempty"`
 	// Bookings of exclusive resources (resources.go). Kept by the
 	// coordinator; devices see only the resulting Policy.Holds.
 	Bookings []roles.Booking `json:"bookings,omitempty"`

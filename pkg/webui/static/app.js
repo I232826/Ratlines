@@ -1234,6 +1234,31 @@ async function renderProfile(container) {
   preset.addEventListener('change', draw);
   draw();
   container.appendChild(card);
+
+  // Verifiers: people the network trusts to verify identities in person.
+  const [vers, devs] = await Promise.all([this.api('/v1/admin/verifiers'), this.api('/v1/admin/devices')]);
+  const owners = {};
+  (devs || []).forEach(d => { if (d.owner) owners[d.owner] = d.owner_display || d.owner; });
+  const chosen = new Set((vers || []).map(v => v.owner));
+  const vcard = el('div', { className: 'role-card' },
+    el('h3', null, 'Verifiers'),
+    el('p', { className: 'ap-hint' }, 'They check people\'s identity in person. The network sees who verified whom; ' +
+      'names and addresses stay sealed, opened only by the verifier together with a co-owner who was wronged.'));
+  const boxes = Object.entries(owners).map(([id, name]) => {
+    const b = el('input', { type: 'checkbox' });
+    b.checked = chosen.has(id);
+    vcard.appendChild(el('div', { style: 'margin-top:.4rem' }, el('label', null, b, ' ', name)));
+    return [id, name, b];
+  });
+  if (!boxes.length) vcard.appendChild(el('p', null, 'No owners in the network yet.'));
+  const vmsg = el('span', { style: 'margin-left:.8rem' });
+  vcard.appendChild(el('div', { style: 'margin-top:1rem' },
+    el('button', { className: 'btn-primary', onClick: async () => {
+      const next = boxes.filter(([, , b]) => b.checked).map(([owner, name]) => ({ owner, name }));
+      try { await this.api('/v1/admin/verifiers', { method: 'PUT', body: JSON.stringify(next) }); vmsg.textContent = 'Saved'; }
+      catch (e) { vmsg.textContent = e.message || String(e); }
+    }}, 'Save verifiers'), vmsg));
+  container.appendChild(vcard);
 }
 
 // --- Resources: exclusive hardware (a shared gaming PC), who holds it, bookings.

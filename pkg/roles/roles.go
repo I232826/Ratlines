@@ -113,6 +113,15 @@ type Policy struct {
 	// Profile is what kind of network this is: which protections for
 	// strangers are on (profile.go).
 	Profile Profile `json:"profile,omitzero"`
+	// Verifiers are the people or groups this network trusts to verify
+	// identities in real life (SHARING.md 9a), by owner ID.
+	Verifiers []Verifier `json:"verifiers,omitempty"`
+}
+
+// Verifier is someone the network trusts to verify people.
+type Verifier struct {
+	Owner string `json:"owner"`
+	Name  string `json:"name,omitempty"`
 }
 
 // Lookup returns the named role, or false if it isn't defined.

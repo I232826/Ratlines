@@ -545,7 +545,9 @@ func main() {
 	}
 	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
 		api.Pair = (&agent.Pairing{Src: hs, StateDir: dir}).API()
-		api.Lost = (&agent.LostControl{Src: hs, StateDir: dir}).API()
+		lc := &agent.LostControl{Src: hs, StateDir: dir}
+		api.Lost = lc.API()
+		api.Verify = (&agent.Verify{N: n, L: lc, StateDir: dir}).API()
 		lostMode = &agent.LostMode{N: n, Src: hs, Dir: dir, Logger: logger, Teardown: func() { link.Delete() }}
 		go lostMode.Watch(ctx)
 		go lostMode.PublishOwnerCert(ctx)
