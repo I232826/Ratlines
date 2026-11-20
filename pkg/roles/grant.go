@@ -3,6 +3,7 @@ package roles
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -12,6 +13,10 @@ import (
 // expiry. Offers and grants are made on the machine itself and announced;
 // the machine's gateway enforces only its own copy, so nobody else — not
 // an admin, not the coordinator — can widen what it gives away.
+
+// OnionSharePrefix names grants for this machine's hidden services
+// ("onion:<name>"): who may get anonymous tokens for them.
+const OnionSharePrefix = "onion:"
 
 // Grant lets To use an offered share.
 type Grant struct {
@@ -92,7 +97,7 @@ func ValidateOffers(device string, shares []Netshare, grants []Grant) error {
 			return fmt.Errorf("roles: grant needs a unique id")
 		}
 		ids[g.ID] = true
-		if !own[g.Share] && g.Share != ComputeShare {
+		if !own[g.Share] && g.Share != ComputeShare && !strings.HasPrefix(g.Share, OnionSharePrefix) {
 			return fmt.Errorf("roles: grant %s: %q isn't offered by %s", g.ID, g.Share, device)
 		}
 		if len(g.To) == 0 {

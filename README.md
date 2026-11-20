@@ -930,6 +930,14 @@ ratlines-agent ... -onion-connect ADDRESS=127.0.0.1:9001@1  # the near relay, fo
   learn each other's address.
 - Relays get tunnels to every device for this; their packet filters let
   in nothing but the onion port.
+- **Anonymous tokens:** a service offered with `,tokens`
+  (`-onion-serve name=127.0.0.1:8080,tokens`) admits only clients who
+  spend a token. A client gets tokens through the service, showing its
+  certificate; the service signs them blind (RSA blind signatures) if a
+  grant for `onion:<name>` lets that owner in (quota and credit counted).
+  Each visit, on a fresh circuit, spends one token, which the service can
+  check but not tie to whom it gave it. Clients use
+  `-onion-connect ADDRESS=127.0.0.1:9000,tokens`.
 - **Address attestation** (profile setting): servers whose roles carry
   the `attest` capability report the address they see each peer talk
   from. An address counts once servers of three different verified

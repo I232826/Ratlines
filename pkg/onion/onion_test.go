@@ -6,6 +6,7 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"io"
 	"log/slog"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"ratlines/pkg/cert"
 )
 
 type testDir struct {
@@ -129,5 +132,55 @@ func TestHiddenService(t *testing.T) {
 	}
 	if _, err := Dial(ctx, dir, dial, "abcd", 3, "client"); err == nil {
 		t.Fatal("dialled a malformed address")
+	}
+}
+
+func TestTokens(t *testing.T) {
+	priv, _ := rsa.GenerateKey(rand.Reader, 2048)
+	signer, _ := cert.NewSigningIdentity()
+	c := cert.Certificate{Name: "client", SigningKey: signer.PublicKeyHex(), Owner: "login:c"}
+	g := &Guard{Key: priv, Service: "svc", Allow: func(x cert.Certificate) error {
+		if x.Owner != "login:c" {
+			return errors.New("no grant")
+		}
+		return nil
+	}}
+	served := 0
+	h := g.Handle(func(rw io.ReadWriteCloser) { served++; rw.Close() })
+	conn := func() net.Conn {
+		a, b := net.Pipe()
+		go h(b)
+		return a
+	}
+	w := &Wallet{Service: "svc", Cert: c, Sign: func(m []byte) []byte { return ed25519.Sign(signer.Private, m) }}
+	if err := w.Fill(conn(), 3); err != nil || w.Count() != 3 {
+		t.Fatalf("fill: %v %d", err, w.Count())
+	}
+	for i := 0; i < 3; i++ {
+		if err := w.Use(conn()); err != nil {
+			t.Fatalf("use %d: %v", i, err)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if served != 3 || w.Use(conn()) == nil {
+		t.Fatalf("served %d; a fourth without tokens must fail", served)
+	}
+	// Spending the same token twice fails.
+	w2 := &Wallet{Service: "svc", Cert: c, Sign: w.Sign}
+	w2.Fill(conn(), 1)
+	tok := w2.tokens[0]
+	w2.Use(conn())
+	w2.tokens = append(w2.tokens, tok)
+	if w2.Use(conn()) == nil {
+		t.Fatal("a token was spent twice")
+	}
+	// Someone without a grant gets none; a forged request neither.
+	eve := &Wallet{Service: "svc", Cert: cert.Certificate{Name: "eve", SigningKey: signer.PublicKeyHex(), Owner: "login:eve"}, Sign: w.Sign}
+	if eve.Fill(conn(), 1) == nil {
+		t.Fatal("tokens without a grant")
+	}
+	forged := &Wallet{Service: "svc", Cert: c, Sign: func(m []byte) []byte { return make([]byte, 64) }}
+	if forged.Fill(conn(), 1) == nil {
+		t.Fatal("tokens for an unsigned request")
 	}
 }

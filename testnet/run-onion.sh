@@ -89,12 +89,15 @@ for r in r1 r2 r3 r4 other; do start "$r"; done
 docker run -d --name "$P-svc" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/svc:/state" "$IMAGE" sh -c \
   "(while true; do printf 'HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nSECRET-PAGE from the hidden service\n' | nc -l -s 127.0.0.1 -p 8080 >/dev/null; done) & \
    exec ratlines-agent -name svc -state-dir /state -coordinator http://$P-coord:8080 -port 51820 -advertise $P-svc:51820 -sync-interval 2s \
-     -onion-serve 'web=127.0.0.1:8080'" >/dev/null || exit 1
+     -onion-serve 'web=127.0.0.1:8080;guarded=127.0.0.1:8080,tokens'" >/dev/null || exit 1
 
 check "every relay announces its onion key" yes eventually 30 bash -c "[ \$(jq '[.devices[] | select(.onion_key != null and .onion_key != \"\")] | length' '$WORK/network.json') -ge 6 ]"
 check "the service publishes its address" yes eventually 40 bash -c "docker logs $P-svc 2>&1 | grep -q 'hidden service'"
-ADDR=$(docker logs "$P-svc" 2>&1 | grep -o 'address=[0-9a-f]*' | head -1 | cut -d= -f2)
-start client -onion-connect "$ADDR=127.0.0.1:9000;$ADDR=127.0.0.1:9001@1"
+check "and the guarded one" yes eventually 20 bash -c "[ \$(docker logs $P-svc 2>&1 | grep -c 'hidden service') -ge 2 ]"
+ADDR=$(docker logs "$P-svc" 2>&1 | grep 'name=web ' | grep -o 'address=[0-9a-f]*' | head -1 | cut -d= -f2)
+GADDR=$(docker logs "$P-svc" 2>&1 | grep 'name=guarded ' | grep -o 'address=[0-9a-f]*' | head -1 | cut -d= -f2)
+start client -onion-connect "$ADDR=127.0.0.1:9000;$ADDR=127.0.0.1:9001@1;$GADDR=127.0.0.1:9002,tokens"
+docker rm -f "$P-other" >/dev/null; start other -onion-connect "$GADDR=127.0.0.1:9002,tokens"
 
 echo
 echo "=== reaching the hidden service ==="
@@ -104,6 +107,16 @@ check "and again (a fresh circuit)" yes eventually 20 bash -c "docker exec $P-cl
 check "through the near relay (1 hop)" yes eventually 30 bash -c "docker exec $P-client curl -s -m 10 http://127.0.0.1:9001/ | grep -q SECRET-PAGE"
 check "a relay's port is open, nothing else on it" no docker exec "$P-other" sh -c "timeout 3 nc -z 10.44.0.11 7171 || timeout 3 nc -z 10.44.0.11 22"
 check "relays reach each other only on the onion port" yes docker exec "$P-r1" sh -c "timeout 3 nc -z 10.44.0.12 7173"
+
+echo
+echo "=== anonymous tokens: only granted clients get in, without saying who ==="
+check "no grant: no tokens, no page" no bash -c "docker exec $P-client curl -s -m 15 http://127.0.0.1:9002/ | grep -q SECRET-PAGE"
+check "svc grants the client its guarded service" yes docker exec "$P-svc" curl -sf --unix-socket /state/agent.sock -X POST \
+  -d '{"share":"onion:guarded","to":["login:client"]}' http://agent/grants
+check "the client gets tokens and the page" yes eventually 40 bash -c "docker exec $P-client curl -s -m 15 http://127.0.0.1:9002/ | grep -q SECRET-PAGE"
+check "it holds the rest of its tokens" yes bash -c "docker run --rm -v '$WORK/client:/state' $IMAGE sh -c 'jq length /state/onion-tokens/*' | grep -qE '^[0-9]+$'"
+check "each visit spends one" yes bash -c "docker exec $P-client curl -s -m 15 http://127.0.0.1:9002/ >/dev/null; [ \$(docker run --rm -v '$WORK/svc:/state' $IMAGE sh -c 'cat /state/onion-services/guarded.spent | wc -l') -ge 2 ]"
+check "a device without a grant still gets nothing" no bash -c "docker exec $P-other curl -s -m 15 http://127.0.0.1:9002/ | grep -q SECRET-PAGE"
 
 echo
 echo "======================================="

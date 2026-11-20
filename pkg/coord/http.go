@@ -3,6 +3,7 @@ package coord
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -213,6 +214,14 @@ func (h *HTTPSource) SignPeer(req *http.Request, body []byte) error {
 		return errors.New("coord: this device has no certificate to sign with")
 	}
 	return SignRequest(req, body, *h.deviceCert, h.signer)
+}
+
+// Sign signs msg with this device's signing key (nil without one).
+func (h *HTTPSource) Sign(msg []byte) []byte {
+	if h.signer == nil {
+		return nil
+	}
+	return ed25519.Sign(h.signer.Private, msg)
 }
 
 // DeviceCert is this device's certificate, if it signs its requests.

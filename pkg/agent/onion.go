@@ -5,8 +5,11 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +17,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"ratlines/pkg/blindsig"
+	"ratlines/pkg/cert"
+	"ratlines/pkg/roles"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +43,9 @@ type Onion struct {
 	Dir      string
 	Logger   *slog.Logger
 	Relaying bool // this device relays for others (Linux agents)
+	// Offers decides who may get tokens for a guarded service (grants for
+	// "onion:<name>"); nil: only the owner's own devices.
+	Offers *Offers
 
 	key      *ecdh.PrivateKey
 	mu       sync.Mutex
@@ -49,6 +58,7 @@ type OnionServiceView struct {
 	Address string `json:"address"`
 	Target  string `json:"target"`
 	Hops    int    `json:"hops"`
+	Tokens  bool   `json:"tokens,omitempty"` // clients spend anonymous tokens
 }
 
 // LoadKey reads or makes the relay key.
@@ -165,26 +175,74 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 	}
 }
 
-// parseSpec reads "a=b[@hops]".
-func parseSpec(spec string) (left, right string, hops int, err error) {
+// parseSpec reads "a=b[@hops][,tokens]".
+func parseSpec(spec string) (left, right string, hops int, tokens bool, err error) {
 	hops = 3
-	left, right, ok := strings.Cut(strings.TrimSpace(spec), "=")
+	spec, opts, _ := strings.Cut(strings.TrimSpace(spec), ",")
+	tokens = strings.TrimSpace(opts) == "tokens"
+	if opts != "" && !tokens {
+		return "", "", 0, false, fmt.Errorf("unknown option %q (tokens)", opts)
+	}
+	left, right, ok := strings.Cut(spec, "=")
 	if r, h, ok2 := strings.Cut(right, "@"); ok2 {
 		right = r
 		if hops, err = strconv.Atoi(h); err != nil || (hops != 1 && hops != 3) {
-			return "", "", 0, fmt.Errorf("hops are 1 or 3: %q", spec)
+			return "", "", 0, false, fmt.Errorf("hops are 1 or 3: %q", spec)
 		}
 	}
 	if !ok || left == "" || right == "" {
-		return "", "", 0, fmt.Errorf("want name=host:port[@hops]: %q", spec)
+		return "", "", 0, false, fmt.Errorf("want name=host:port[@hops][,tokens]: %q", spec)
 	}
-	return left, right, hops, nil
+	return left, right, hops, tokens, nil
+}
+
+// guard makes the token guard for service name: its blind-signing key
+// kept with the service's key.
+func (o *Onion) guard(name, keyPath string, address string) (*onion.Guard, error) {
+	p := keyPath + ".rsa"
+	var priv *rsa.PrivateKey
+	if raw, err := secretfile.Read(p); err == nil {
+		priv, err = x509.ParsePKCS1PrivateKey(raw)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var err error
+		if priv, err = rsa.GenerateKey(rand.Reader, blindsig.Bits); err != nil {
+			return nil, err
+		}
+		if err := secretfile.Write(p, x509.MarshalPKCS1PrivateKey(priv), 0o600); err != nil {
+			return nil, err
+		}
+	}
+	return &onion.Guard{Key: priv, Service: address, SpentFile: keyPath + ".spent", Allow: func(c cert.Certificate) error {
+		self := o.Src.DeviceCert()
+		if self == nil {
+			return errors.New("this device has no certificate")
+		}
+		ta, err := cert.NewTrustAnchors([]string{self.Anchor()})
+		if err != nil || c.Verify(ta) != nil {
+			return errors.New("not a certificate of this network")
+		}
+		nw := o.N.Network()
+		d, ok := nw.Device(c.Name)
+		if !ok || d.PublicKey != c.PublicKey || nw.IsCutOff(d.PublicKey) {
+			return errors.New("not a device of this network")
+		}
+		if c.Owner != "" && c.Owner == self.Owner {
+			return nil // the owner's own devices
+		}
+		if o.Offers != nil && o.Offers.GrantedFor(roles.OnionSharePrefix+name, d.Member()) {
+			return nil
+		}
+		return errors.New("no grant for this service (or no credit left)")
+	}}, nil
 }
 
 // Serve offers target as the hidden service name (its key kept in the
 // state directory, so the address stays the same).
 func (o *Onion) Serve(ctx context.Context, spec string) error {
-	name, target, hops, err := parseSpec(spec)
+	name, target, hops, tokens, err := parseSpec(spec)
 	if err != nil {
 		return err
 	}
@@ -200,8 +258,15 @@ func (o *Onion) Serve(ctx context.Context, spec string) error {
 		}
 	}
 	sv := &onion.Service{Key: key, Hops: hops, Dir: o, Dial: dialMesh, Self: o.N.Status().Name, Handle: onion.ForwardTo(target), Logger: o.Logger}
+	if tokens {
+		g, err := o.guard(name, p, sv.Address())
+		if err != nil {
+			return err
+		}
+		sv.Handle = g.Handle(onion.ForwardTo(target))
+	}
 	o.mu.Lock()
-	o.services = append(o.services, OnionServiceView{Name: name, Address: sv.Address(), Target: target, Hops: hops})
+	o.services = append(o.services, OnionServiceView{Name: name, Address: sv.Address(), Target: target, Hops: hops, Tokens: tokens})
 	o.mu.Unlock()
 	o.Logger.Info("hidden service", "name", name, "address", sv.Address(), "target", target, "hops", hops)
 	go func() {
@@ -220,9 +285,23 @@ func (o *Onion) Serve(ctx context.Context, spec string) error {
 // Connect listens on a local address and reaches a hidden service for
 // every connection.
 func (o *Onion) Connect(ctx context.Context, spec string) error {
-	service, listen, hops, err := parseSpec(spec)
+	service, listen, hops, tokens, err := parseSpec(spec)
 	if err != nil {
 		return err
+	}
+	var wallet *onion.Wallet
+	if tokens {
+		dc := o.Src.DeviceCert()
+		if dc == nil {
+			return errors.New("tokens need this device's certificate")
+		}
+		os.MkdirAll(filepath.Join(o.Dir, "onion-tokens"), 0o700)
+		wallet = &onion.Wallet{Service: service, Cert: *dc, Sign: o.Src.Sign, Path: filepath.Join(o.Dir, "onion-tokens", service)}
+	}
+	dialSvc := func(ctx context.Context) (io.ReadWriteCloser, error) {
+		dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return onion.Dial(dctx, o, dialMesh, service, hops, o.N.Status().Name)
 	}
 	l, err := net.Listen("tcp", listen)
 	if err != nil {
@@ -236,13 +315,33 @@ func (o *Onion) Connect(ctx context.Context, spec string) error {
 				return
 			}
 			go func() {
-				dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				s, err := onion.Dial(dctx, o, dialMesh, service, hops, o.N.Status().Name)
-				cancel()
+				if wallet != nil && wallet.Count() == 0 {
+					// Fetch tokens (showing who this is), on one connection...
+					f, err := dialSvc(ctx)
+					if err == nil {
+						err = wallet.Fill(f, 10)
+						f.Close()
+					}
+					if err != nil {
+						o.Logger.Warn("onion tokens", "err", err)
+						c.Close()
+						return
+					}
+				}
+				s, err := dialSvc(ctx)
 				if err != nil {
 					o.Logger.Warn("onion connect", "err", err)
 					c.Close()
 					return
+				}
+				// ...and spend one on another, which says nothing about who.
+				if wallet != nil {
+					if err := wallet.Use(s); err != nil {
+						o.Logger.Warn("onion connect", "err", err)
+						s.Close()
+						c.Close()
+						return
+					}
 				}
 				done := make(chan struct{}, 2)
 				go func() { io.Copy(s, c); done <- struct{}{} }()

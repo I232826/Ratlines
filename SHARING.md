@@ -338,8 +338,9 @@ a VM with GPU passthrough. These are **exclusive resources**:
     out (testnet/run-onion.sh); address attestation by servers of
     verified people (the attest capability; three people, at most
     attesters_per_person servers each), relays limited to attested ones.
-    Next: anonymous credentials for grants and credits, services moved
-    onto it.
+    Anonymous tokens (RSA blind signatures) for guarded hidden services,
+    issued by grants (quotas and credit counted), spent once per visit.
+    Next: Ratlines' own services (storage, chat) moved onto it.
 9a. ✓ Verification and co-ownership: verifiers (people or groups the network
     trusts) check identities in person and sign "this owner key is a real,
     known person"; the network sees only who verified whom. Real names and

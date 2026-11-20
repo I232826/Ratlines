@@ -606,3 +606,17 @@ func (a offersAPI) SetCompute(raw json.RawMessage) error {
 	}
 	return a.o.SetCompute(c)
 }
+
+// GrantedFor reports whether a grant for share lets m in now (quotas and
+// credit counted, as announced).
+func (o *Offers) GrantedFor(share string, m roles.Member) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	now := time.Now()
+	for _, g := range o.current(now).Grants {
+		if g.Share == share && g.Valid(m, now) {
+			return true
+		}
+	}
+	return false
+}

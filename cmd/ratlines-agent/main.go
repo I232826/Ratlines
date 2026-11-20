@@ -562,7 +562,7 @@ func main() {
 			offers.NoCredit = credits.NoCredit
 		}
 		go credits.Run(ctx)
-		onionCtl.N, onionCtl.Src = n, hs
+		onionCtl.N, onionCtl.Src, onionCtl.Offers = n, hs, offers
 		api.Onion = onionCtl.View
 		go onionCtl.RunRelay(ctx)
 		go (&agent.Attester{N: n, Src: hs}).Run(ctx)
