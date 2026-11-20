@@ -86,14 +86,15 @@ start() { # start <node> [agent args...]
 }
 for r in r1 r2 r3 r4 other; do start "$r"; done
 # The service: a page on 127.0.0.1:8080, offered as a hidden service.
-docker run -d --name "$P-svc" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/svc:/state" "$IMAGE" sh -c \
+docker run -d --name "$P-svc" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/svc:/state" -e RATLINES_STORAGE_TOKEN=onion-store-token "$IMAGE" sh -c \
   "(while true; do printf 'HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nSECRET-PAGE from the hidden service\n' | nc -l -s 127.0.0.1 -p 8080 >/dev/null; done) & \
    exec ratlines-agent -name svc -state-dir /state -coordinator http://$P-coord:8080 -port 51820 -advertise $P-svc:51820 -sync-interval 2s \
-     -onion-serve 'web=127.0.0.1:8080;guarded=127.0.0.1:8080,tokens'" >/dev/null || exit 1
+     -storage-dir /state/blobs -storage-listen 127.0.0.1:7070 \
+     -onion-serve 'web=127.0.0.1:8080;guarded=127.0.0.1:8080,tokens;store=127.0.0.1:7070'" >/dev/null || exit 1
 
 check "every relay announces its onion key" yes eventually 30 bash -c "[ \$(jq '[.devices[] | select(.onion_key != null and .onion_key != \"\")] | length' '$WORK/network.json') -ge 6 ]"
 check "the service publishes its address" yes eventually 40 bash -c "docker logs $P-svc 2>&1 | grep -q 'hidden service'"
-check "and the guarded one" yes eventually 20 bash -c "[ \$(docker logs $P-svc 2>&1 | grep -c 'hidden service') -ge 2 ]"
+check "and the guarded one, and the storage node" yes eventually 20 bash -c "[ \$(docker logs $P-svc 2>&1 | grep -c 'hidden service') -ge 3 ]"
 ADDR=$(docker logs "$P-svc" 2>&1 | grep 'name=web ' | grep -o 'address=[0-9a-f]*' | head -1 | cut -d= -f2)
 GADDR=$(docker logs "$P-svc" 2>&1 | grep 'name=guarded ' | grep -o 'address=[0-9a-f]*' | head -1 | cut -d= -f2)
 start client -onion-connect "$ADDR=127.0.0.1:9000;$ADDR=127.0.0.1:9001@1;$GADDR=127.0.0.1:9002,tokens"
@@ -117,6 +118,20 @@ check "the client gets tokens and the page" yes eventually 40 bash -c "docker ex
 check "it holds the rest of its tokens" yes bash -c "docker run --rm -v '$WORK/client:/state' $IMAGE sh -c 'jq length /state/onion-tokens/*' | grep -qE '^[0-9]+$'"
 check "each visit spends one" yes bash -c "docker exec $P-client curl -s -m 15 http://127.0.0.1:9002/ >/dev/null; [ \$(docker run --rm -v '$WORK/svc:/state' $IMAGE sh -c 'cat /state/onion-services/guarded.spent | wc -l') -ge 2 ]"
 check "a device without a grant still gets nothing" no bash -c "docker exec $P-other curl -s -m 15 http://127.0.0.1:9002/ | grep -q SECRET-PAGE"
+
+echo
+echo "=== the private cloud on a hidden storage node ==="
+SADDR=$(docker logs "$P-svc" 2>&1 | grep 'name=store ' | grep -o 'address=[0-9a-f]*' | head -1 | cut -d= -f2)
+docker rm -f "$P-client" >/dev/null
+docker run -d --name "$P-client" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/client:/state" \
+  -e RATLINES_STORAGE_TOKEN=onion-store-token "$IMAGE" ratlines-agent -name client -state-dir /state -coordinator "http://$P-coord:8080" \
+  -port 51820 -advertise "$P-client:51820" -sync-interval 2s -zk-nodes "http://$SADDR.onion:7070" -zk-k 1 -zk-m 0 >/dev/null || exit 1
+zk() { docker exec "$P-client" curl -sf --unix-socket /state/agent.sock "$@"; }
+export -f zk
+check "a file goes into the cloud, through 3 relays to a node nobody can locate" yes eventually 60 bash -c \
+  "docker exec $P-client sh -c 'test -f /tmp/f || head -c 200000 /dev/urandom > /tmp/f; curl -sf --unix-socket /state/agent.sock -X POST --data-binary @/tmp/f \"http://agent/zk/files?name=f.bin\"'"
+check "and comes back the same" yes bash -c "docker exec $P-client sh -c 'curl -sf --unix-socket /state/agent.sock http://agent/zk/files/f.bin -o /tmp/g && [ \"\$(sha256sum < /tmp/g)\" = \"\$(sha256sum < /tmp/f)\" ]'"
+check "the storage node holds it encrypted" yes bash -c "docker exec $P-svc sh -c 'ls /state/blobs/blobs/ | grep -q .'"
 
 echo
 echo "======================================="

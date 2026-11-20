@@ -539,7 +539,8 @@ func main() {
 		os.Exit(0)
 	}
 	api.Netshares = func() any { return agent.Netshares(n, *useExit) }
-	if z := newZKAPI(dir, *zkNodes, *zkK, *zkM); z != nil {
+	// Storage nodes may be hidden services ("http://<address>.onion").
+	if z := newZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second)); z != nil {
 		api.ZK = z
 	}
 	resources = agent.NewResources(ctx, n, src, dir)

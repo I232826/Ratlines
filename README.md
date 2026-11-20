@@ -969,6 +969,11 @@ ratlines-agent ... -onion-connect ADDRESS=127.0.0.1:9001@1  # the near relay, fo
   Each visit, on a fresh circuit, spends one token, which the service can
   check but not tie to whom it gave it. Clients use
   `-onion-connect ADDRESS=127.0.0.1:9000,tokens`.
+- **Storage over onion:** a storage node can be a hidden service
+  (`-storage-listen 127.0.0.1:7070 -onion-serve store=127.0.0.1:7070`),
+  and an agent lists it as `-zk-nodes http://<address>.onion:7070`: your
+  private cloud then stores through three relays on nodes whose place
+  you don't learn, and which don't learn yours.
 - **Address attestation** (profile setting): servers whose roles carry
   the `attest` capability report the address they see each peer talk
   from. An address counts once servers of three different verified

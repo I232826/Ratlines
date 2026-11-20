@@ -362,3 +362,41 @@ func (o *Onion) View() any {
 	defer o.mu.Unlock()
 	return map[string]any{"on": o.on(), "relaying": o.AnnouncedKey() != "", "relays": len(o.Relays()), "services": append([]OnionServiceView{}, o.services...)}
 }
+
+// onionConn makes a circuit stream look like a net.Conn for HTTP.
+type onionConn struct {
+	io.ReadWriteCloser
+}
+
+type onionAddr string
+
+func (a onionAddr) Network() string { return "onion" }
+func (a onionAddr) String() string  { return string(a) }
+
+func (c onionConn) LocalAddr() net.Addr              { return onionAddr("local") }
+func (c onionConn) RemoteAddr() net.Addr             { return onionAddr("hidden") }
+func (c onionConn) SetDeadline(time.Time) error      { return nil }
+func (c onionConn) SetReadDeadline(time.Time) error  { return nil }
+func (c onionConn) SetWriteDeadline(time.Time) error { return nil }
+
+// HTTPClient is an HTTP client that reaches "http://<address>.onion"
+// through onion circuits (hidden services), and everything else directly.
+func (o *Onion) HTTPClient(timeout time.Duration) *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		if svc, ok := strings.CutSuffix(host, ".onion"); ok {
+			if o.N == nil {
+				return nil, errors.New("onion: not connected yet")
+			}
+			s, err := onion.Dial(ctx, o, dialMesh, svc, 3, o.N.Status().Name)
+			if err != nil {
+				return nil, err
+			}
+			return onionConn{s}, nil
+		}
+		return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
+	}
+	return &http.Client{Transport: t, Timeout: timeout}
+}

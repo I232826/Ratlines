@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,7 +99,7 @@ func (z zkAPI) Get(ctx context.Context, name string, w io.Writer) error { return
 func (z zkAPI) Delete(ctx context.Context, name string) error           { return z.s.Delete(ctx, name) }
 
 // newZKAPI is the agent's store, when it was started with -zk-nodes.
-func newZKAPI(stateDir, nodes string, k, m int) *zkAPI {
+func newZKAPI(stateDir, nodes string, k, m int, client *http.Client) *zkAPI {
 	var ns []string
 	for _, n := range strings.Split(nodes, ",") {
 		if n = strings.TrimSpace(n); n != "" {
@@ -108,7 +109,7 @@ func newZKAPI(stateDir, nodes string, k, m int) *zkAPI {
 	if len(ns) == 0 {
 		return nil
 	}
-	s := &zk.Store{Nodes: ns, Token: os.Getenv("RATLINES_STORAGE_TOKEN"), K: k, M: m, Dir: stateDir}
+	s := &zk.Store{Nodes: ns, Token: os.Getenv("RATLINES_STORAGE_TOKEN"), K: k, M: m, Dir: stateDir, HTTP: client}
 	if m == 0 {
 		s.M = -1
 	}

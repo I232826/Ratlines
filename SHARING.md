@@ -268,11 +268,13 @@ a VM with GPU passthrough. These are **exclusive resources**:
 2. ✓ Owners: user keys, user numbers, owner in device certificates,
    community exits as an explicit opt-in.
 2a. ✓ Energy metering (RAPL/GPU/smart plugs/IPMI) and cost statements
-   (coordinator mode; decentralized statements still to come).
+   (both modes: without a coordinator, hosts gossip their statements).
 2b. ✓ Exclusive resources: booking, priority, volunteer mode (cloud gaming
    via Sunshine/Moonlight over a netshare).
 3. ✓ Offers & grants + quotas: the general "who may use what of mine" layer
-   (coordinator mode; gossip discovery comes with federation).
+   (both modes: without a coordinator, each device gossips its own offers
+   and grants in its signed record). Bookings of exclusive resources still
+   need a coordinator.
 4. ◐ Zero-knowledge cloud (client-side keys, erasure coding, proofs,
    repair): done in the agent (`-zk-*`, and /zk/files on its socket) and
    the desktop app (Files → Private cloud); its key comes back through
@@ -345,7 +347,8 @@ a VM with GPU passthrough. These are **exclusive resources**:
     attesters_per_person servers each), relays limited to attested ones.
     Anonymous tokens (RSA blind signatures) for guarded hidden services,
     issued by grants (quotas and credit counted), spent once per visit.
-    Next: Ratlines' own services (storage, chat) moved onto it.
+    Storage nodes as hidden services (the private cloud through onion
+    circuits). Next: chat onto it.
 9a. ✓ Verification and co-ownership: verifiers (people or groups the network
     trusts) check identities in person and sign "this owner key is a real,
     known person"; the network sees only who verified whom. Real names and
