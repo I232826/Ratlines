@@ -81,6 +81,10 @@ func (p Policy) Granted(s Netshare, m Member, now time.Time) bool {
 // share (COMPUTE.md).
 const ComputeShare = "@compute"
 
+// StorageShare is what grants for keeping cloud pieces on a machine name
+// as their share: the machine is then a storage node for the grantees.
+const StorageShare = "@storage"
+
 // ValidateOffers checks what one machine offers: its shares go through
 // itself, and its grants are for its own shares.
 func ValidateOffers(device string, shares []Netshare, grants []Grant) error {
@@ -97,7 +101,7 @@ func ValidateOffers(device string, shares []Netshare, grants []Grant) error {
 			return fmt.Errorf("roles: grant needs a unique id")
 		}
 		ids[g.ID] = true
-		if !own[g.Share] && g.Share != ComputeShare && !strings.HasPrefix(g.Share, OnionSharePrefix) {
+		if !own[g.Share] && g.Share != ComputeShare && g.Share != StorageShare && !strings.HasPrefix(g.Share, OnionSharePrefix) {
 			return fmt.Errorf("roles: grant %s: %q isn't offered by %s", g.ID, g.Share, device)
 		}
 		if len(g.To) == 0 {

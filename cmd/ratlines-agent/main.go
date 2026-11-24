@@ -465,7 +465,7 @@ func main() {
 		gw := mesh.NewGateway(*iface)
 		gw.AllowExit = *allowExit
 		gw.ListenPort = listenPort
-		gw.OpenPorts = []int{agent.GuardianPort, agent.OnionPort}
+		gw.OpenPorts = []int{agent.GuardianPort, agent.OnionPort, agent.StoragePort}
 		if *sbUser != "" {
 			gw.OpenPorts = append(gw.OpenPorts, agent.JobPort)
 		}
@@ -540,9 +540,7 @@ func main() {
 	}
 	api.Netshares = func() any { return agent.Netshares(n, *useExit) }
 	// Storage nodes may be hidden services ("http://<address>.onion").
-	if z := newZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second)); z != nil {
-		api.ZK = z
-	}
+	api.ZK = newZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second), func() []string { return agent.StorageNodes(n) })
 	resources = agent.NewResources(ctx, n, src, dir)
 	api.Resources = resources
 	if gw, ok := gateway.(*mesh.Gateway); ok {
@@ -551,6 +549,9 @@ func main() {
 		offers.DNS = &agent.JobDNS{Logger: logger}
 		api.Offers = offers.API()
 		go offers.Run(ctx)
+		storage := &agent.StorageHost{Offers: offers, N: n, Dir: dir, Logger: logger}
+		offers.StorageUsed = storage.Used
+		go storage.Run(ctx)
 	}
 	if cl := loadCloudLogin(dir, *certFile); cl != nil {
 		api.CloudLogin = cl.API()

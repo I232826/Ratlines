@@ -17,7 +17,8 @@
 //	PUT    /slots/{key}      a small record signed by key (slots.go)
 //	GET    /slots/{key}
 //
-// Every request needs the shared bearer token the cloud server holds.
+// Every request needs the shared bearer token the cloud server holds, or,
+// on a machine that offers storage itself (NewOffered), a grant.
 package blobstore
 
 import (
@@ -31,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -43,6 +45,12 @@ type Store struct {
 	token string
 	// keepFree refuses writes that would leave less than this free.
 	keepFree uint64
+	// auth, when set, decides instead of the token (a machine's own
+	// storage offer: by who is calling over the mesh).
+	auth func(*http.Request) bool
+	// maxBytes caps what the node keeps (0: the disk); used tracks it.
+	maxBytes int64
+	used     atomic.Int64
 }
 
 // New opens (and creates) dir.
@@ -55,6 +63,40 @@ func New(dir, token string) (*Store, error) {
 	}
 	return &Store{dir: dir, token: token, keepFree: 512 << 20}, nil
 }
+
+// NewOffered opens dir for a machine that offers storage itself: auth
+// says who may use it, and it keeps at most maxBytes (0: no cap).
+func NewOffered(dir string, auth func(*http.Request) bool, maxBytes int64) (*Store, error) {
+	if auth == nil {
+		return nil, fmt.Errorf("blobstore: who may use it?")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
+		return nil, err
+	}
+	s := &Store{dir: dir, auth: auth, maxBytes: maxBytes, keepFree: 512 << 20}
+	n, _ := s.count()
+	s.used.Store(n)
+	return s, nil
+}
+
+// count is the blobs' total size and number.
+func (s *Store) count() (int64, int) {
+	var b int64
+	n := 0
+	filepath.WalkDir(filepath.Join(s.dir, "blobs"), func(_ string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && !strings.HasPrefix(d.Name(), ".") {
+			if info, err := d.Info(); err == nil {
+				b += info.Size()
+			}
+			n++
+		}
+		return nil
+	})
+	return b, n
+}
+
+// Used is what the node keeps now.
+func (s *Store) Used() int64 { return s.used.Load() }
 
 func (s *Store) path(hash string) string {
 	return filepath.Join(s.dir, "blobs", hash[:2], hash)
@@ -71,7 +113,12 @@ func validHash(h string) bool {
 // Handler serves the API.
 func (s *Store) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) != 1 {
+		if s.auth != nil {
+			if !s.auth(r) {
+				http.Error(w, "not granted", http.StatusForbidden)
+				return
+			}
+		} else if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -109,9 +156,13 @@ func (s *Store) Handler() http.Handler {
 				io.Copy(w, f)
 			}
 		case http.MethodDelete:
+			info, statErr := os.Stat(s.path(hash))
 			if err := os.Remove(s.path(hash)); err != nil && !os.IsNotExist(err) {
 				http.Error(w, "delete failed", http.StatusInternalServerError)
 				return
+			}
+			if statErr == nil {
+				s.used.Add(-info.Size())
 			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -127,6 +178,10 @@ func (s *Store) put(w http.ResponseWriter, r *http.Request, hash string) {
 		return
 	}
 	if free, err := freeBytes(s.dir); err == nil && free < s.keepFree+MaxBlob {
+		http.Error(w, "storage node is full", http.StatusInsufficientStorage)
+		return
+	}
+	if s.maxBytes > 0 && s.used.Load()+MaxBlob > s.maxBytes {
 		http.Error(w, "storage node is full", http.StatusInsufficientStorage)
 		return
 	}
@@ -162,6 +217,7 @@ func (s *Store) put(w http.ResponseWriter, r *http.Request, hash string) {
 		http.Error(w, "write failed", http.StatusInternalServerError)
 		return
 	}
+	s.used.Add(n)
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -173,13 +229,11 @@ type Health struct {
 
 func (s *Store) health(w http.ResponseWriter) {
 	free, _ := freeBytes(s.dir)
-	n := 0
-	filepath.WalkDir(filepath.Join(s.dir, "blobs"), func(_ string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && !strings.HasPrefix(d.Name(), ".") {
-			n++
-		}
-		return nil
-	})
+	_, n := s.count()
+	if s.maxBytes > 0 {
+		left := uint64(max(0, s.maxBytes-s.used.Load()))
+		free = min(free, left)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(Health{Free: free, Blobs: n})
 }

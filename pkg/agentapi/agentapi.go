@@ -221,6 +221,7 @@ type OffersControl interface {
 	RemoveJobExit(name string) error
 	SetCompute(raw json.RawMessage) error
 	SetPlay(raw json.RawMessage) error
+	SetStorage(raw json.RawMessage) error
 }
 
 // JobsControl runs this owner's jobs on other hosts.
@@ -438,6 +439,17 @@ func (s *Server) Handler() http.Handler {
 		}
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
 		if err := s.Offers.SetCompute(raw); err != nil {
+			badReq(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Offers.View())
+	})
+	mux.HandleFunc("PUT /offers/storage", func(w http.ResponseWriter, r *http.Request) {
+		if !offersOr(w) {
+			return
+		}
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
+		if err := s.Offers.SetStorage(raw); err != nil {
 			badReq(w, err)
 			return
 		}

@@ -110,10 +110,11 @@ func usesShareVia(p roles.Policy, user, gateway Device) bool {
 			return true
 		}
 	}
-	// A grant to run jobs on the gateway needs a tunnel to it too.
+	// A grant to run jobs or keep cloud pieces on the gateway needs a
+	// tunnel to it too.
 	now := time.Now()
 	for _, g := range p.Grants {
-		if g.Share == roles.ComputeShare && g.IssuedBy == gateway.Name && g.Valid(user.Member(), now) {
+		if (g.Share == roles.ComputeShare || g.Share == roles.StorageShare) && g.IssuedBy == gateway.Name && g.Valid(user.Member(), now) {
 			return true
 		}
 	}

@@ -44,6 +44,14 @@ type Store struct {
 	man *Manifest
 }
 
+// SetNodes replaces the storage nodes (as machines start and stop
+// offering storage); pieces already stored keep their own node.
+func (s *Store) SetNodes(nodes []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Nodes = append([]string(nil), nodes...)
+}
+
 // Manifest lists the files; it is stored encrypted like everything else.
 type Manifest struct {
 	Files map[string]*File `json:"files"`

@@ -44,6 +44,8 @@ type Offers struct {
 	// CanPlay: this machine runs play sessions (the agent has a sandbox
 	// user), so its owner can share it for gaming.
 	CanPlay bool
+	// StorageUsed reports what the storage offer keeps (nil: not serving).
+	StorageUsed func() int64
 
 	mu    sync.Mutex
 	state offersFile
@@ -60,6 +62,8 @@ type offersFile struct {
 	Compute *ComputeOffer `json:"compute,omitempty"`
 	// Play: this machine shared for gaming by its owner (nil: not shared).
 	Play *PlayOffer `json:"play,omitempty"`
+	// Storage: this machine as a storage node for the cloud (nil: none).
+	Storage *StorageOffer `json:"storage,omitempty"`
 	// Usage: day ("2006-01-02") → grantee → bytes.
 	Usage map[string]map[string]int64 `json:"usage"`
 }
@@ -113,9 +117,16 @@ func (o *Offers) current(now time.Time) *coord.Offers {
 		out.Netshares = append(out.Netshares, roles.Netshare{Name: jobExitShare(self), Via: self, OfferedBy: self, Kind: roles.ShareExit})
 		out.Handouts = append(out.Handouts, o.state.JobExits...)
 	}
-	for _, g := range o.state.Grants {
+	grants := o.state.Grants
+	if g, ok := o.ownStorageGrant(); ok {
+		grants = append(slices.Clone(grants), g)
+	}
+	for _, g := range grants {
 		if !g.Expires.IsZero() && now.After(g.Expires.Add(24*time.Hour)) {
 			continue // long expired: not worth announcing
+		}
+		if g.Share == roles.StorageShare && o.state.Storage == nil {
+			continue // kept for when it's offered again
 		}
 		g.IssuedBy, g.Exhausted = self, nil
 		if g.QuotaMB > 0 {
@@ -235,6 +246,9 @@ type OfferView struct {
 	Compute   *ComputeOffer    `json:"compute,omitempty"`
 	Play      *PlayOffer       `json:"play,omitempty"`
 	CanPlay   bool             `json:"can_play"`
+	Storage   *StorageOffer    `json:"storage,omitempty"`
+	// StorageUsed is what it keeps for others now, in bytes.
+	StorageUsed int64 `json:"storage_used,omitempty"`
 	// Me is this machine's owner (who always comes first on it).
 	Me string `json:"me,omitempty"`
 	// Names maps grantees' owner IDs to how people see them.
@@ -258,7 +272,10 @@ func (o *Offers) View() OfferView {
 		m := d.Member()
 		members[roles.MemberKey(m)] = m
 	}
-	v := OfferView{Netshares: []roles.Netshare{}, Grants: []GrantView{}, Compute: o.state.Compute, Play: o.state.Play, CanPlay: o.CanPlay, Names: OwnerNames(o.n)}
+	v := OfferView{Netshares: []roles.Netshare{}, Grants: []GrantView{}, Compute: o.state.Compute, Play: o.state.Play, CanPlay: o.CanPlay, Storage: o.state.Storage, Names: OwnerNames(o.n)}
+	if o.StorageUsed != nil {
+		v.StorageUsed = o.StorageUsed()
+	}
 	if me, ok := o.n.Network().Device(o.n.Status().Name); ok {
 		v.Me = me.Owner
 	}
