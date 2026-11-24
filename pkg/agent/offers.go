@@ -658,16 +658,19 @@ type PlayOffer struct {
 	// "offer" on, and never while someone is at the machine.
 	OnlyWhenOffered bool `json:"only_when_offered,omitempty"`
 	// WeeklyHours caps what one person may book a week (0: no cap).
-	WeeklyHours       float64        `json:"weekly_hours,omitempty"`
-	MaxSessionMinutes int            `json:"max_session_minutes,omitempty"`
-	Play              roles.PlaySpec `json:"play"`
+	WeeklyHours       float64 `json:"weekly_hours,omitempty"`
+	MaxSessionMinutes int     `json:"max_session_minutes,omitempty"`
+	// TurnMinutes: everyone gets at most this in one go, waits in line for
+	// the next turn, and others get theirs in between (0: off).
+	TurnMinutes int            `json:"turn_minutes,omitempty"`
+	Play        roles.PlaySpec `json:"play"`
 }
 
 // Resource is the offer as the network books it: the owner first, then
 // whoever they chose.
 func (p PlayOffer) Resource(self string) roles.Resource {
 	spec := p.Play
-	return roles.Resource{Name: p.Name, Device: self, Volunteer: p.OnlyWhenOffered, MaxSessionMinutes: p.MaxSessionMinutes,
+	return roles.Resource{Name: p.Name, Device: self, Volunteer: p.OnlyWhenOffered, MaxSessionMinutes: p.MaxSessionMinutes, TurnMinutes: p.TurnMinutes,
 		Play: &spec, Classes: []roles.Class{
 			{Name: "owner", For: []string{roles.HostOwner}},
 			{Name: "guests", For: p.For, WeeklyHours: p.WeeklyHours},

@@ -24,6 +24,11 @@ type Resource struct {
 	Classes []Class `json:"classes"`
 	// MaxSessionMinutes caps one booking (default 240).
 	MaxSessionMinutes int `json:"max_session_minutes,omitempty"`
+	// TurnMinutes turns on taking turns: nobody but the machine's owner
+	// holds it longer than this in one go, people wait in line and get it
+	// in order, and one's own bookings stay a turn apart so others get
+	// theirs in between (0: off).
+	TurnMinutes int `json:"turn_minutes,omitempty"`
 	// IdleReleaseMinutes frees the slot when the holder's devices moved no
 	// traffic through it for this long (default 15; -1 never).
 	IdleReleaseMinutes int `json:"idle_release_minutes,omitempty"`

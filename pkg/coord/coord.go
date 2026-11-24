@@ -113,6 +113,8 @@ type Network struct {
 	// Bookings of exclusive resources (resources.go). Kept by the
 	// coordinator; devices see only the resulting Policy.Holds.
 	Bookings []roles.Booking `json:"bookings,omitempty"`
+	// Line is who waits for a turn at a resource (resources.go), in order.
+	Line []LineEntry `json:"line,omitempty"`
 }
 
 // Quarantine records why and since when a device is cut off.
@@ -191,4 +193,12 @@ func (n Network) Device(name string) (Device, bool) {
 // state and is expected to be called repeatedly.
 type Source interface {
 	Fetch(ctx context.Context) (Network, error)
+}
+
+// LineEntry is someone waiting for a turn.
+type LineEntry struct {
+	Resource string    `json:"resource"`
+	Owner    string    `json:"owner"`
+	Class    string    `json:"class"`
+	Since    time.Time `json:"since"`
 }

@@ -88,3 +88,41 @@ func TestMachineSharesItself(t *testing.T) {
 		t.Fatal("still shared after its machine stopped")
 	}
 }
+
+func TestTakingTurns(t *testing.T) {
+	an, _, _ := lostNet(t)
+	s := an.srv
+	spec := &roles.PlaySpec{Image: "i"}
+	s.mu.Lock()
+	s.mergeOffers("eve-pc", Offers{Resources: []roles.Resource{{Name: "game", Play: spec, TurnMinutes: 120, IdleReleaseMinutes: -1,
+		Classes: []roles.Class{{Name: "owner", For: []string{roles.HostOwner}}, {Name: "guests", For: []string{"*"}}}}}})
+	s.mu.Unlock()
+	holder := func() string { h, _ := s.net.Policy.HoldOf("game"); return h.Owner }
+
+	wantStatus(t, "longer than a turn", an.as("pc", "POST", "/v1/bookings", map[string]any{"resource": "game", "minutes": 180}), 400)
+	wantStatus(t, "rafe gets in line", an.as("pc", "POST", "/v1/bookings", map[string]any{"resource": "game", "line": true}), 200)
+	if holder() != "login:rafe" {
+		t.Fatalf("free machine: the first in line gets it, holder %q", holder())
+	}
+	// Getting in line and leaving it again.
+	wantStatus(t, "join", an.as("phone", "POST", "/v1/bookings", map[string]any{"resource": "game", "line": true}), 200)
+	wantStatus(t, "in line once", an.as("laptop", "POST", "/v1/bookings", map[string]any{"resource": "game", "line": true}), 409)
+	wantStatus(t, "leave", an.as("phone", "DELETE", "/v1/bookings/line:game", nil), 204)
+	if len(s.net.Line) != 0 {
+		t.Fatalf("line: %+v", s.net.Line)
+	}
+	wantStatus(t, "rafe lines up again for later", an.as("laptop", "POST", "/v1/bookings", map[string]any{"resource": "game", "line": true}), 200)
+	// Two hours on: rafe's turn is over, and the line serves the next: rafe again (nobody else waits).
+	later := time.Now().Add(121 * time.Minute)
+	s.RefreshHolds(later)
+	if h, _ := s.net.Policy.HoldOf("game"); h.Owner != "login:rafe" || h.Since.Before(later.Add(-time.Second)) {
+		t.Fatalf("second turn: %+v", h)
+	}
+	// A booking right after one's own turn is refused: others get theirs in between.
+	if _, st, _ := s.book(&principal{device: "pc"}, "game", later.Add(125*time.Minute), 60, later); st != 409 {
+		t.Fatalf("back to back: %d", st)
+	}
+	if _, st, msg := s.book(&principal{device: "pc"}, "game", later.Add(245*time.Minute), 60, later); st != 200 {
+		t.Fatalf("a turn later: %d %s", st, msg)
+	}
+}

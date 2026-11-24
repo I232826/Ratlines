@@ -1474,6 +1474,11 @@ class SharingPage(Page):
         hours.set_subtitle("0: no limit")
         hours.set_value((play or {}).get("weekly_hours") or 0)
         lst.append(hours)
+        turns = Adw.SpinRow.new_with_range(0, 12, 0.5)
+        turns.set_title("Take turns of (hours)")
+        turns.set_subtitle("Each person plays at most this long in one go, then the next in line; 0: book freely")
+        turns.set_value(((play or {}).get("turn_minutes") or 0) / 60)
+        lst.append(turns)
         perf = Adw.SwitchRow(title="Full GPU clocks while someone plays", subtitle="Sharper and smoother; costs you more power")
         perf.set_active(bool(cur.get("performance")))
         lst.append(perf)
@@ -1504,7 +1509,7 @@ class SharingPage(Page):
             spec = dict(cur)
             spec.update({"width": q[1], "height": q[2], "fps": q[3], "bitrate": q[4], "performance": perf.get_active()})
             body = {"name": name.get_text().strip(), "for": who, "only_when_offered": only_offered.get_active(),
-                    "weekly_hours": hours.get_value(), "play": spec}
+                    "weekly_hours": hours.get_value(), "turn_minutes": int(turns.get_value() * 60), "play": spec}
             self.act("PUT", "/offers/play", body, ok="Shared for gaming" if not play else "Updated")
 
         row = Gtk.Box(spacing=8)
@@ -1631,6 +1636,243 @@ class SharingPage(Page):
         b.connect("clicked", go)
         box.append(b)
         return box
+
+
+
+class MachinesPage(Page):
+    """Shared machines: who has them when, booking on a calendar, turns."""
+    title, icon = "Machines", "x-office-calendar-symbolic"
+    HOUR_PX = 30
+    DAYS = 7
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.widget, self.box = page_scaffold("Machines", "Machines shared with you: see who has them when, book a time, "
+                                                          "or get in line for a turn.")
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.box.append(self.body)
+        self.resources, self.sel = [], 0
+
+    def refresh(self):
+        run(lambda: agent("GET", "/resources") or [], self.show,
+            lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+
+    def act(self, method, path, body=None, ok=None):
+        run(lambda: agent(method, path, body), lambda _r: (self.win.toast(ok) if ok else None, self.refresh()),
+            lambda m, _s: self.win.toast(m))
+
+    def show(self, rs):
+        self.resources = rs
+        clear(self.body)
+        if not rs:
+            self.body.append(label("No machine is shared with you yet. Their owners share them from their own app (Sharing → Gaming).",
+                                   ("dim",), wrap=True))
+            return
+        self.sel = min(self.sel, len(rs) - 1)
+        if len(rs) > 1:
+            dd = Gtk.DropDown.new_from_strings([f"{r['name']} on {r['host']}" for r in rs])
+            dd.set_selected(self.sel)
+            dd.set_halign(Gtk.Align.START)
+            dd.connect("notify::selected", lambda d, _p: (setattr(self, "sel", d.get_selected()), self.show(self.resources)))
+            self.body.append(dd)
+        r = rs[self.sel]
+        self.body.append(self.status_card(r))
+        self.body.append(self.calendar(r))
+        self.body.append(label("Click a free time to book it, your own booking to cancel it.", ("dim",)))
+
+    def status_card(self, r):
+        c = card()
+        hold = r.get("hold")
+        if r.get("present"):
+            state = "Someone is at it right now."
+        elif hold and hold.get("mine"):
+            state = "It's yours until " + hhmm(hold["until"]) + "."
+        elif hold:
+            state = f"{hold['who']} has it until {hhmm(hold['until'])}."
+        elif not r.get("offered") and r.get("volunteer"):
+            state = "Its owner isn't offering it right now."
+        else:
+            state = "It's free."
+        c.append(label(f"{r['name']} on {r['host']}", ("card-title",)))
+        c.append(label(state, wrap=True))
+        turn = r.get("turn_minutes") or 0
+        if turn:
+            c.append(label(f"Turns of {turn / 60:g} h: everyone gets at most that in one go; the line goes in order.", ("dim",), wrap=True))
+        row = Gtk.Box(spacing=8)
+        if r.get("play") and hold and hold.get("mine"):
+            pb = pill_button("Play", primary=True)
+            pb.set_sensitive(Gst is not None)
+            pb.connect("clicked", lambda *_: PlayerWindow(self.win.get_application(), r["host"], r["name"]).present())
+            row.append(pb)
+        line = r.get("line") or []
+        if r.get("my_class"):
+            if turn:
+                if any(x.get("mine") for x in line):
+                    b = pill_button("Leave the line", danger=True)
+                    b.connect("clicked", lambda *_: self.act("DELETE", "/bookings/line:" + r["name"], ok="Left the line"))
+                else:
+                    b = pill_button("Get in line", primary=not (hold and hold.get("mine")))
+                    b.connect("clicked", lambda *_: self.act("POST", "/bookings", {"resource": r["name"], "line": True},
+                                                            ok="You're in line"))
+                row.append(b)
+            elif not (hold and hold.get("mine")):
+                b = pill_button("Book now, 1 hour")
+                b.connect("clicked", lambda *_: self.act("POST", "/bookings", {"resource": r["name"], "minutes": 60}, ok="Booked"))
+                row.append(b)
+        c.append(row)
+        if line:
+            c.append(eyebrow("In line"))
+            for i, x in enumerate(line):
+                c.append(label(f"{i + 1}. {'you' if x.get('mine') else x['who']}", ("dim",)))
+        return c
+
+    def calendar(self, r):
+        """A week from today: hours down, days across, bookings as blocks."""
+        import datetime
+        start = datetime.datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        t0 = start.timestamp()
+        bookings = []
+        for b in r.get("bookings") or []:
+            try:
+                bookings.append((_parse_time(b["from"]), _parse_time(b["until"]), b))
+            except (ValueError, KeyError):
+                pass
+        owner_class = (r.get("classes") or [{}])[0].get("name")
+        gutter, head = 46, 26
+        area = Gtk.DrawingArea()
+        area.set_content_height(head + 24 * self.HOUR_PX)
+        area.set_hexpand(True)
+
+        def colors():
+            dark = Adw.StyleManager.get_default().get_dark()
+            return {"bg": (0.14, 0.14, 0.12) if dark else (0.99, 0.98, 0.95), "line": (0.3, 0.3, 0.27) if dark else (0.85, 0.82, 0.75),
+                    "text": (0.91, 0.89, 0.85) if dark else (0.14, 0.14, 0.12), "mine": (0.83, 0.79, 0.66) if dark else (0.29, 0.27, 0.21),
+                    "other": (0.45, 0.44, 0.40) if dark else (0.72, 0.69, 0.62), "owner": (0.75, 0.35, 0.30), "now": (0.85, 0.25, 0.2)}
+
+        def draw(_a, cr, w, h):
+            col = colors()
+            dw = (w - gutter) / self.DAYS
+            cr.set_source_rgb(*col["bg"])
+            cr.paint()
+            cr.select_font_face("Sans")
+            cr.set_font_size(11)
+            for hr in range(25):
+                y = head + hr * self.HOUR_PX
+                cr.set_source_rgb(*col["line"])
+                cr.rectangle(gutter, y, w - gutter, 1)
+                cr.fill()
+                if hr < 24 and hr % 2 == 0:
+                    cr.set_source_rgb(*col["text"])
+                    cr.move_to(6, y + 12)
+                    cr.show_text(f"{hr:02d}:00")
+            for d in range(self.DAYS + 1):
+                cr.set_source_rgb(*col["line"])
+                cr.rectangle(gutter + d * dw, head, 1, 24 * self.HOUR_PX)
+                cr.fill()
+            for f, u, b in bookings:
+                f, u = max(f, t0), min(u, t0 + self.DAYS * 86400)
+                while f < u:
+                    d = int((f - t0) // 86400)
+                    day_end = t0 + (d + 1) * 86400
+                    seg = min(u, day_end)
+                    y1 = head + (f - t0 - d * 86400) / 3600 * self.HOUR_PX
+                    y2 = head + (seg - t0 - d * 86400) / 3600 * self.HOUR_PX
+                    key = "mine" if b.get("mine") else "owner" if b.get("class") == owner_class else "other"
+                    cr.set_source_rgb(*col[key])
+                    cr.rectangle(gutter + d * dw + 3, y1 + 1, dw - 6, max(y2 - y1 - 2, 3))
+                    cr.fill()
+                    if y2 - y1 > 14:
+                        cr.set_source_rgb(*(col["bg"] if key == "mine" else col["text"]))
+                        cr.move_to(gutter + d * dw + 7, y1 + 13)
+                        cr.show_text(("you" if b.get("mine") else b.get("who", "")).split(" #")[0][:14])
+                    f = seg
+            now = time.time()
+            d = int((now - t0) // 86400)
+            y = head + (now - t0 - d * 86400) / 3600 * self.HOUR_PX
+            cr.set_source_rgb(*col["now"])
+            cr.rectangle(gutter + d * dw, y, dw, 2)
+            cr.fill()
+            # The days stay on top while the hours scroll.
+            top = sc.get_vadjustment().get_value() if sc else 0
+            cr.set_source_rgb(*col["bg"])
+            cr.rectangle(0, top, w, head)
+            cr.fill()
+            for d in range(self.DAYS):
+                day = start + datetime.timedelta(days=d)
+                cr.set_source_rgb(*col["text"])
+                cr.move_to(gutter + d * dw + 6, top + 17)
+                cr.show_text(day.strftime("%a %d"))
+
+        sc = None
+        area.set_draw_func(draw)
+
+        def clicked(_g, _n, x, y):
+            w = area.get_width()
+            dw = (w - gutter) / self.DAYS
+            if x < gutter or y < head + (sc.get_vadjustment().get_value() if sc else 0):
+                return
+            d = int((x - gutter) // dw)
+            hours = (y - head) / self.HOUR_PX
+            at = t0 + d * 86400 + int(hours * 2) / 2 * 3600  # half hours
+            for f, u, b in bookings:
+                if f <= at + 1 < u:
+                    if b.get("mine"):
+                        self.cancel(b)
+                    else:
+                        self.win.toast(f"{b.get('who')}: {hhmm(b['from'])}–{hhmm(b['until'])}")
+                    return
+            self.book_at(r, at)
+
+        g = Gtk.GestureClick()
+        g.connect("released", clicked)
+        area.add_controller(g)
+        # Its own scroll area, opening at the current hour.
+        sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=12 * self.HOUR_PX)
+        sc.set_child(area)
+        sc.get_vadjustment().connect("value-changed", lambda *_: area.queue_draw())
+        target = max(0, datetime.datetime.now().hour - 1) * self.HOUR_PX
+        adj = sc.get_vadjustment()
+        tries = [0]
+
+        def to_now():
+            tries[0] += 1
+            if adj.get_upper() <= adj.get_page_size() + 1:
+                return tries[0] < 50  # not laid out yet: try again
+            adj.set_value(min(target, adj.get_upper() - adj.get_page_size()))
+            return False
+        GLib.timeout_add(50, to_now)
+        frame = Gtk.Frame(child=sc)
+        frame.add_css_class("bf-card")
+        return frame
+
+    def book_at(self, r, at):
+        import datetime
+        at = max(at, time.time())
+        when = datetime.datetime.fromtimestamp(at).astimezone()
+        longest = (r.get("turn_minutes") or r.get("max_session_minutes") or 240) / 60
+        dlg = Adw.AlertDialog(heading=f"Book {r['name']}", body=when.strftime("From %a %d %b, %H:%M"))
+        hours = Adw.SpinRow.new_with_range(0.5, longest, 0.5)
+        hours.set_title("Hours")
+        hours.set_value(min(1, longest))
+        box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        box.add_css_class("boxed-list")
+        box.append(hours)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("book", "Book")
+        dlg.set_response_appearance("book", Adw.ResponseAppearance.SUGGESTED)
+        dlg.connect("response", lambda _d, resp: resp == "book" and self.act(
+            "POST", "/bookings", {"resource": r["name"], "from": when.isoformat(), "minutes": int(hours.get_value() * 60)},
+            ok="Booked " + when.strftime("%a %H:%M")))
+        dlg.present(self.win)
+
+    def cancel(self, b):
+        dlg = Adw.AlertDialog(heading="Cancel your booking?", body=f"{hhmm(b['from'])}–{hhmm(b['until'])}")
+        dlg.add_response("keep", "Keep it")
+        dlg.add_response("cancel", "Cancel it")
+        dlg.set_response_appearance("cancel", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, resp: resp == "cancel" and self.act("DELETE", "/bookings/" + b["id"], ok="Cancelled"))
+        dlg.present(self.win)
 
 
 class JobsPage(Page):
@@ -2733,7 +2975,7 @@ class Window(Adw.ApplicationWindow):
         self.status = None
         self.toasts = Adw.ToastOverlay()
 
-        self.pages = [OverviewPage(self), DevicesPage(self), IdentityPage(self), SharingPage(self), JobsPage(self), ChatPage(self), FilesPage(self), AdminPage(self), SettingsPage(self)]
+        self.pages = [OverviewPage(self), DevicesPage(self), IdentityPage(self), SharingPage(self), MachinesPage(self), JobsPage(self), ChatPage(self), FilesPage(self), AdminPage(self), SettingsPage(self)]
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         for p in self.pages:
             self.stack.add_named(p.widget, p.title)

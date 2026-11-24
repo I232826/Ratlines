@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -112,6 +113,11 @@ func (s *Server) refreshHolds(now time.Time) bool {
 		}
 	}
 	s.net.Bookings = keep
+	for _, r := range s.net.Policy.Resources {
+		if s.serveLine(r, now) {
+			changed = true
+		}
+	}
 	for _, r := range s.net.Policy.Resources {
 		for {
 			best := -1
@@ -254,6 +260,15 @@ type ResourceView struct {
 	Bookings  []BookingView    `json:"bookings"`
 	WeekHours float64          `json:"my_week_hours"`
 	Shares    []roles.Netshare `json:"share_details"`
+	// Line is who waits for a turn, in order.
+	Line []LineView `json:"line"`
+}
+
+// LineView is a place in line as people see it.
+type LineView struct {
+	Who   string    `json:"who"`
+	Mine  bool      `json:"mine"`
+	Since time.Time `json:"since"`
 }
 
 // HoldView is a hold with the holder as people see them.
@@ -292,6 +307,12 @@ func (s *Server) resourceView(r roles.Resource, me string, myClass int, now time
 		}
 	}
 	sort.Slice(v.Bookings, func(i, j int) bool { return v.Bookings[i].From.Before(v.Bookings[j].From) })
+	v.Line = []LineView{}
+	for _, e := range s.net.Line {
+		if e.Resource == r.Name {
+			v.Line = append(v.Line, LineView{Who: who(e.Owner), Mine: e.Owner == me, Since: e.Since})
+		}
+	}
 	for _, sn := range r.Shares {
 		if sh, ok := s.net.Policy.Share(sn); ok {
 			if sh.Address == "" && sh.Kind != roles.ShareSubnet && sh.Kind != roles.ShareExit {
@@ -347,13 +368,21 @@ func (s *Server) handleBookings(w http.ResponseWriter, r *http.Request) {
 			Resource string    `json:"resource"`
 			From     time.Time `json:"from"`
 			Minutes  int       `json:"minutes"`
+			Line     bool      `json:"line"` // get in line for the next turn
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Resource == "" {
 			http.Error(w, "bad request: resource required", http.StatusBadRequest)
 			return
 		}
 		s.mu.Lock()
-		b, status, msg := s.book(p, req.Resource, req.From, req.Minutes, now)
+		var b any
+		var status int
+		var msg string
+		if req.Line {
+			b, status, msg = s.joinLine(p, req.Resource, now)
+		} else {
+			b, status, msg = s.book(p, req.Resource, req.From, req.Minutes, now)
+		}
 		s.mu.Unlock()
 		if status != http.StatusOK {
 			http.Error(w, msg, status)
@@ -367,6 +396,14 @@ func (s *Server) handleBookings(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/v1/bookings/")
 		s.mu.Lock()
 		found := false
+		if res, ok := strings.CutPrefix(id, "line:"); ok { // leave the line
+			if d, ok := s.net.Device(p.device); ok {
+				me := roles.MemberKey(d.Member())
+				n := len(s.net.Line)
+				s.net.Line = slices.DeleteFunc(s.net.Line, func(e LineEntry) bool { return e.Resource == res && e.Owner == me })
+				found = len(s.net.Line) < n
+			}
+		}
 		for i, b := range s.net.Bookings {
 			if b.ID != id || b.Ended != nil {
 				continue
@@ -424,6 +461,18 @@ func (s *Server) book(p *principal, resource string, from time.Time, minutes int
 		minutes = 60
 	}
 	length := time.Duration(minutes) * time.Minute
+	if turn := time.Duration(res.TurnMinutes) * time.Minute; turn > 0 && ci > 0 {
+		if length > turn {
+			return roles.Booking{}, http.StatusBadRequest, "a turn is at most " + turn.String()
+		}
+		until := from.Add(length)
+		for _, b := range s.net.Bookings {
+			if b.Resource == res.Name && b.Owner == owner && b.Ended == nil &&
+				b.Until.Add(turn).After(from) && until.Add(turn).After(b.From) {
+				return roles.Booking{}, http.StatusConflict, "your turns stay one turn apart, so others get theirs in between (or get in line)"
+			}
+		}
+	}
 	if length > res.MaxSession() {
 		return roles.Booking{}, http.StatusBadRequest, "longer than the longest session (" + res.MaxSession().String() + ")"
 	}
@@ -553,4 +602,71 @@ func (s *Server) mergeOffers(device string, o Offers) bool {
 	}
 	s.net.Policy = np
 	return true
+}
+
+// joinLine puts the caller in line for res's next turn. Callers hold s.mu.
+func (s *Server) joinLine(p *principal, resource string, now time.Time) (LineEntry, int, string) {
+	res, ok := s.net.Policy.Resource(resource)
+	if !ok {
+		return LineEntry{}, http.StatusNotFound, "no such resource"
+	}
+	if res.TurnMinutes <= 0 {
+		return LineEntry{}, http.StatusBadRequest, "this machine isn't shared in turns: book a time"
+	}
+	d, ok := s.net.Device(p.device)
+	if !ok {
+		return LineEntry{}, http.StatusForbidden, "bookings are made by a device (its owner books)"
+	}
+	m := d.Member()
+	owner := roles.MemberKey(m)
+	ci := res.ClassOf(m, s.hostOwnerOf(res))
+	if ci < 0 {
+		return LineEntry{}, http.StatusForbidden, "you're in none of this resource's classes"
+	}
+	for _, e := range s.net.Line {
+		if e.Resource == res.Name && e.Owner == owner {
+			return LineEntry{}, http.StatusConflict, "you're in line already"
+		}
+	}
+	e := LineEntry{Resource: res.Name, Owner: owner, Class: res.Classes[ci].Name, Since: now}
+	s.net.Line = append(s.net.Line, e)
+	s.refreshHolds(now)
+	return e, http.StatusOK, ""
+}
+
+// serveLine gives the machine to the first in line when nobody holds it:
+// a turn from now, ended early by the next booking. Callers hold s.mu.
+func (s *Server) serveLine(r roles.Resource, now time.Time) bool {
+	turn := time.Duration(r.TurnMinutes) * time.Minute
+	if turn <= 0 || s.present(r, now) {
+		return false
+	}
+	next := now.Add(turn)
+	for _, b := range s.net.Bookings {
+		if b.Resource != r.Name || b.Ended != nil {
+			continue
+		}
+		if b.Active(now) {
+			return false // someone has it
+		}
+		if b.From.After(now) && b.From.Before(next) {
+			next = b.From
+		}
+	}
+	if next.Sub(now) < 5*time.Minute {
+		return false // too short a turn before the next booking
+	}
+	for i, e := range s.net.Line {
+		if e.Resource != r.Name {
+			continue
+		}
+		if classIndex(r, e.Class) > 0 && r.Volunteer && !s.offered(r, now) {
+			return false // waits until the owner offers it
+		}
+		s.net.Line = slices.Delete(s.net.Line, i, i+1)
+		s.net.Bookings = append(s.net.Bookings, roles.Booking{ID: newBookingID(), Resource: r.Name, Owner: e.Owner, Class: e.Class,
+			From: now, Until: next, Created: now})
+		return true
+	}
+	return false
 }

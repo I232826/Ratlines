@@ -712,6 +712,18 @@ machine. The machine announces it like its other offers; nobody else —
 no coordinator, no admin — can change it. The machine's agent needs a
 sandbox user (`-sandbox-user`) and the play image.
 
+**Booking** happens on the desktop app's Machines page: a week calendar
+of each machine shared with you, with everyone's bookings (yours, the
+owner's, others'). Click a free time to book it, your own booking to
+cancel it.
+
+**Taking turns:** the owner can share a machine in turns (say 2 hours).
+Nobody but the owner holds it longer than a turn in one go; people get
+in line, and when the machine is free the first in line gets the next
+turn automatically. After your turn you can get back in line for
+another; your own bookings stay a turn apart, so others get theirs in
+between.
+
 
 Some hardware only one person can use at a time. A **resource** in the
 policy names the machine, the netshares that reach it (for a gaming PC,
