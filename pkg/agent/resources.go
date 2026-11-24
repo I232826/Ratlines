@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"ratlines/pkg/agentapi"
@@ -23,6 +24,8 @@ type Resources struct {
 	ctx  context.Context
 	path string
 	src  *coord.HTTPSource // nil outside coordinator mode
+	// Cal finds where bookings are kept (set by the agent).
+	Cal *Calendars
 
 	mu      sync.Mutex
 	offer   bool
@@ -101,46 +104,66 @@ func (r *Resources) SetOffer(on bool) error {
 	return nil
 }
 
-func (r *Resources) coord() (coordChat, error) {
-	if r.src == nil {
-		return coordChat{}, agentapi.ErrNotFound
-	}
-	return coordChat{r.src}, nil
-}
-
-// List is GET /resources: what this device's owner may book.
+// List is GET /resources: what this device's owner may book, from every
+// calendar.
 func (r *Resources) List(ctx context.Context) (any, error) {
-	c, err := r.coord()
-	if err != nil {
-		return nil, err
+	cals := r.Cal.All()
+	if len(cals) == 0 {
+		if r.Cal.Src == nil && r.Cal.Peer == nil {
+			return nil, agentapi.ErrNotFound
+		}
+		return []json.RawMessage{}, nil
 	}
-	var out json.RawMessage
-	return out, c.do(ctx, http.MethodGet, "/v1/resources", nil, &out)
+	out := []json.RawMessage{}
+	var firstErr error
+	for _, cal := range cals {
+		var some []json.RawMessage
+		if err := cal.do(ctx, http.MethodGet, "/v1/resources", nil, &some); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue // that machine is away: the others still show
+		}
+		out = append(out, some...)
+	}
+	if len(out) == 0 && firstErr != nil && r.Cal.Src != nil {
+		return nil, firstErr
+	}
+	return out, nil
 }
 
-// Book is POST /bookings.
+// Book is POST /bookings, in the calendar the resource is kept in.
 func (r *Resources) Book(ctx context.Context, req json.RawMessage) (any, error) {
-	c, err := r.coord()
-	if err != nil {
-		return nil, err
+	var which struct {
+		Resource string `json:"resource"`
+	}
+	json.Unmarshal(req, &which)
+	cal, ok := r.Cal.Of(which.Resource)
+	if !ok {
+		return nil, agentapi.ErrNotFound
 	}
 	var out json.RawMessage
-	if err := c.do(ctx, http.MethodPost, "/v1/bookings", req, &out); err != nil {
+	if err := cal.do(ctx, http.MethodPost, "/v1/bookings", req, &out); err != nil {
 		return nil, err
 	}
 	go r.n.Sync(r.ctx) // pick up the hold now
 	return out, nil
 }
 
-// Release is DELETE /bookings/{id}.
+// Release is DELETE /bookings/{id} ("line:<resource>" leaves its line).
 func (r *Resources) Release(ctx context.Context, id string) error {
-	c, err := r.coord()
-	if err != nil {
-		return err
+	cals := r.Cal.All()
+	if res, ok := strings.CutPrefix(id, "line:"); ok {
+		if cal, ok := r.Cal.Of(res); ok {
+			cals = []calendar{cal}
+		}
 	}
-	if err := c.do(ctx, http.MethodDelete, "/v1/bookings/"+url.PathEscape(id), nil, nil); err != nil {
-		return err
+	var err error = agentapi.ErrNotFound
+	for _, cal := range cals {
+		if err = cal.do(ctx, http.MethodDelete, "/v1/bookings/"+url.PathEscape(id), nil, nil); err == nil {
+			go r.n.Sync(r.ctx)
+			return nil
+		}
 	}
-	go r.n.Sync(r.ctx)
-	return nil
+	return err
 }

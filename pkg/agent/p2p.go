@@ -203,9 +203,11 @@ func StartP2P(
 	}
 	// The agent API (built once the node exists) serves these.
 	rt := &P2PRuntime{
-		gossip: gossip,
-		bt:     bt,
-		chat:   p2pChat{store: store, sync: chatSync, self: chat.ViewerFor(cfg.Policy, deviceCert.Roles), revoked: gossip.IsCutOff},
+		Peer:    &coord.PeerSigner{Cert: deviceCert, Signer: signer},
+		Anchors: cfg.TrustAnchors,
+		gossip:  gossip,
+		bt:      bt,
+		chat:    p2pChat{store: store, sync: chatSync, self: chat.ViewerFor(cfg.Policy, deviceCert.Roles), revoked: gossip.IsCutOff},
 	}
 
 	closeAll := func() error {
@@ -220,9 +222,13 @@ func StartP2P(
 
 // P2PRuntime is what decentralized mode hands to the agent API.
 type P2PRuntime struct {
-	gossip *p2p.Gossip
-	bt     *p2p.BTSync
-	chat   p2pChat
+	// Peer signs as this device for other devices' APIs.
+	Peer *coord.PeerSigner
+	// Anchors are the network's trust anchors (hex).
+	Anchors []string
+	gossip  *p2p.Gossip
+	bt      *p2p.BTSync
+	chat    p2pChat
 }
 
 // Gossip is the decentralized device directory.

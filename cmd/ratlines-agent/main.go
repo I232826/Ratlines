@@ -466,7 +466,7 @@ func main() {
 		gw := mesh.NewGateway(*iface)
 		gw.AllowExit = *allowExit
 		gw.ListenPort = listenPort
-		gw.OpenPorts = []int{agent.GuardianPort, agent.OnionPort, agent.StoragePort}
+		gw.OpenPorts = []int{agent.GuardianPort, agent.OnionPort, agent.StoragePort, agent.BookingPort}
 		if *sbUser != "" {
 			gw.OpenPorts = append(gw.OpenPorts, agent.JobPort)
 		}
@@ -563,7 +563,7 @@ func main() {
 		lc := &agent.LostControl{Src: hs, StateDir: dir}
 		api.Lost = lc.API()
 		api.Verify = (&agent.Verify{N: n, L: lc, StateDir: dir}).API()
-		credits = &agent.Credits{N: n, Src: hs, Host: *energyCfg != "", Logger: logger}
+		credits = &agent.Credits{N: n, Src: hs, Cal: &agent.Calendars{N: n, Src: hs}, Host: *energyCfg != "", Logger: logger}
 		api.Credits = credits.API()
 		if offers != nil {
 			offers.NoCredit = credits.NoCredit
@@ -616,14 +616,45 @@ func main() {
 			gh := &agent.GuardianHost{N: n, Self: *hs.DeviceCert(), Anchors: ga, Store: gstore, Logger: logger}
 			go gh.Serve(ctx)
 		}
-		jc := &agent.JobClient{N: n, Src: hs, Offers: offers}
+	}
+	// Jobs and play: other devices' APIs, signed as this device (with a
+	// coordinator or without).
+	var peer coord.Peer
+	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
+		peer = hs
+	} else if rt != nil && rt.Peer != nil {
+		peer = rt.Peer
+	}
+	// Bookings and credit: with a coordinator there, without one on each
+	// machine that shares itself.
+	cal := &agent.Calendars{N: n, Peer: peer}
+	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
+		cal.Src = hs
+	}
+	resources.Cal = cal
+	if rt != nil && peer != nil {
+		credits = &agent.Credits{N: n, Cal: cal, Logger: logger}
+		api.Credits = credits.API()
+		go credits.Run(ctx)
+		if offers != nil {
+			anchors, err := cert.NewTrustAnchors(rt.Anchors)
+			if err != nil {
+				fatal(logger, err)
+			}
+			bh := &agent.BookHost{N: n, Offers: offers, Resources: resources, Dir: dir, Anchors: anchors, Logger: logger}
+			offers.Holds = bh.Holds
+			go bh.Run(ctx)
+		}
+	}
+	if peer != nil {
+		jc := &agent.JobClient{N: n, Src: peer, Offers: offers}
 		api.Jobs = jc.API()
 		go jc.Sweep(ctx)
 		if *sbUser != "" {
 			if offers == nil {
 				fatal(logger, fmt.Errorf("-sandbox-user needs this device to forward (not -share=false)"))
 			}
-			anchors, err := cert.NewTrustAnchors([]string{hs.DeviceCert().Anchor()})
+			anchors, err := cert.NewTrustAnchors([]string{peer.DeviceCert().Anchor()})
 			if err != nil {
 				fatal(logger, err)
 			}

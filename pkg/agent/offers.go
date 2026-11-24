@@ -46,6 +46,9 @@ type Offers struct {
 	CanPlay bool
 	// StorageUsed reports what the storage offer keeps (nil: not serving).
 	StorageUsed func() int64
+	// Holds is who has this machine now, when it keeps its own calendar
+	// (nil: a coordinator decides).
+	Holds func() []roles.Hold
 
 	mu    sync.Mutex
 	state offersFile
@@ -152,6 +155,9 @@ func (o *Offers) current(now time.Time) *coord.Offers {
 	}
 	if p := o.state.Play; p != nil {
 		out.Resources = append(out.Resources, p.Resource(self))
+		if o.Holds != nil {
+			out.Holds = o.Holds()
+		}
 	}
 	return out
 }
@@ -700,6 +706,17 @@ func (p PlayOffer) Resource(self string) roles.Resource {
 			{Name: "owner", For: []string{roles.HostOwner}},
 			{Name: "guests", For: p.For, WeeklyHours: p.WeeklyHours},
 		}}
+}
+
+// Play is the gaming offer, if any.
+func (o *Offers) Play() *PlayOffer {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.state.Play == nil {
+		return nil
+	}
+	p := *o.state.Play
+	return &p
 }
 
 // SetPlay shares this machine for gaming (nil stops sharing it).

@@ -67,6 +67,9 @@ type Offers struct {
 	// Handouts are this machine's own, never announced: job exits for its
 	// owner's sandboxes on other hosts (COMPUTE.md).
 	Handouts []roles.Handout `json:"-"`
+	// Holds: who has the machine's own resources now, as the machine
+	// itself decides in decentralized mode (a coordinator decides itself).
+	Holds []roles.Hold `json:"holds,omitempty"`
 }
 
 // maxLocalEndpoints caps what a node may announce, so a misbehaving

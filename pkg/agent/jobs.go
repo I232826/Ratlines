@@ -344,7 +344,7 @@ func imageAllowed(image string, allowed []string) bool {
 // this device for each (when asked) and closes it when the job is gone.
 type JobClient struct {
 	N      *node.Node
-	Src    *coord.HTTPSource
+	Src    coord.Peer
 	Offers *Offers // this device's own offers (job exits); nil: no egress possible
 
 	mu        sync.Mutex

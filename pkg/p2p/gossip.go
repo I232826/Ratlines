@@ -770,6 +770,20 @@ func (g *Gossip) Fetch(_ context.Context) (coord.Network, error) {
 				n.Policy.Netshares = append(slices.Clone(n.Policy.Netshares), shares...)
 				n.Policy.Grants = append(slices.Clone(n.Policy.Grants), grants...)
 			}
+			// The machine itself, shared by its owner (gaming): booked on
+			// the machine, which keeps its own calendar.
+			for _, r := range o.Resources {
+				r.Device, r.OfferedBy = rec.Name, rec.Name
+				one := roles.Policy{Roles: n.Policy.Roles, Resources: []roles.Resource{r}}
+				if one.Validate() == nil {
+					n.Policy.Resources = append(slices.Clone(n.Policy.Resources), r)
+					for _, h := range o.Holds {
+						if h.Resource == r.Name {
+							n.Policy.Holds = append(slices.Clone(n.Policy.Holds), h)
+						}
+					}
+				}
+			}
 		}
 	}
 	return n, nil

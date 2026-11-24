@@ -23,8 +23,9 @@ import (
 // statement and leaves anything else to its owner.
 type Credits struct {
 	N      *node.Node
-	Src    *coord.HTTPSource
-	Host   bool // this machine reports its upkeep
+	Src    *coord.HTTPSource // coordinator mode (upkeep statements)
+	Cal    *Calendars        // where credit is kept
+	Host   bool              // this machine reports its upkeep
 	Logger *slog.Logger
 
 	mu       sync.Mutex
@@ -86,60 +87,44 @@ func (c *Credits) step(ctx context.Context) {
 		priced = priced || r.PricePerHour > 0
 		mePriced = mePriced || (r.PricePerHour > 0 && r.Device == self)
 	}
-	creditsOn := c.N.Status().Profile.Credits
+	creditsOn := c.N.Status().Profile.Credits && c.Src != nil
 	if !creditsOn && !priced {
 		c.mu.Lock()
 		c.noCredit = nil
 		c.mu.Unlock()
 		return
 	}
-	me := ""
-	if dc := c.Src.DeviceCert(); dc != nil {
-		me = dc.Owner
+	me := c.Cal.Me()
+	if own, ok := c.Cal.Own(); ok && ((c.Host && creditsOn) || mePriced) {
+		own.do(ctx, http.MethodPost, "/v1/credits/charge", nil, nil)
 	}
-	if (c.Host && creditsOn) || mePriced {
-		c.do(ctx, http.MethodPost, "/v1/credits/charge", nil, nil)
+	var all creditsView
+	for _, cal := range c.Cal.All() {
+		var v creditsView
+		if cal.do(ctx, http.MethodGet, "/v1/credits", nil, &v) != nil {
+			continue
+		}
+		all.Entries = append(all.Entries, v.Entries...)
+		all.Balances = append(all.Balances, v.Balances...)
+		c.acceptPlay(ctx, cal, me, v.Entries)
 	}
-	var v creditsView
-	if err := c.do(ctx, http.MethodGet, "/v1/credits", nil, &v); err != nil {
-		return
-	}
-	// As a guest: accept what the host's statement says this owner owes.
+	// As a guest: accept what the host's upkeep statement says this owner
+	// owes (with a coordinator).
 	var mine coord.MyUpkeep
-	if c.do(ctx, http.MethodGet, "/v1/upkeep", nil, &mine) == nil {
+	if c.Src != nil && creditsOn && c.do(ctx, http.MethodGet, "/v1/upkeep", nil, &mine) == nil {
 		owed := map[string]int64{} // host → cents due this month
 		for _, o := range mine.Owes {
 			owed[o.Host+"\x00"+o.Month] = int64(math.Floor(o.Amount*100 + 1e-6))
 		}
 		accepted := map[string]int64{}
-		for _, e := range v.Entries {
-			if e.Kind == "charge" && e.Guest == me && e.State == "ok" {
+		for _, e := range all.Entries {
+			if e.Kind == "charge" && e.Guest == me && e.State == "ok" && !strings.HasPrefix(e.Note, "play:") {
 				accepted[e.Host+"\x00"+e.Month] += e.Cents
 			}
 		}
-		playDue := c.playDue(ctx) // host/resource/month → cents for the time this owner had it
-		for _, e := range v.Entries {
-			if e.Kind == "charge" && e.Guest == me && strings.HasPrefix(e.Note, "play:") {
-				k := e.Host + "\x00" + strings.TrimPrefix(e.Note, "play:") + "\x00" + e.Month
-				if e.State == "ok" {
-					playDue[k] -= e.Cents
-				}
-			}
-		}
-		for _, e := range v.Entries {
-			if e.Kind == "charge" && e.Guest == me && e.State == "pending" && strings.HasPrefix(e.Note, "play:") {
-				k := e.Host + "\x00" + strings.TrimPrefix(e.Note, "play:") + "\x00" + e.Month
-				if due, ok := playDue[k]; ok && e.Cents <= due {
-					if c.do(ctx, http.MethodPost, "/v1/credits/"+e.ID+"/accept", nil, nil) == nil {
-						playDue[k] -= e.Cents
-					}
-				} else {
-					c.Logger.Warn("credits: a play charge is more than the time you had the machine; left for you to decide", "host", e.Host, "cents", e.Cents)
-				}
-				continue
-			}
+		for _, e := range all.Entries {
 			k := e.Host + "\x00" + e.Month
-			if e.Kind != "charge" || e.Guest != me || e.State != "pending" {
+			if e.Kind != "charge" || e.Guest != me || e.State != "pending" || strings.HasPrefix(e.Note, "play:") {
 				continue
 			}
 			if e.Cents <= owed[k]-accepted[k] {
@@ -154,9 +139,8 @@ func (c *Credits) step(ctx context.Context) {
 	// As a host: who has credit with this machine (upkeep credits; priced
 	// play is limited at booking instead).
 	if c.Host && creditsOn {
-		self := c.N.Status().Name
 		have := map[string]bool{}
-		for _, b := range v.Balances {
+		for _, b := range all.Balances {
 			if b.Host == self && b.Cents > 0 {
 				have[b.Guest] = true
 			}
@@ -173,10 +157,34 @@ func (c *Credits) step(ctx context.Context) {
 	}
 }
 
+// acceptPlay accepts this owner's play charges in cal that match the
+// time they had the machine, at the price it announces.
+func (c *Credits) acceptPlay(ctx context.Context, cal calendar, me string, entries []coord.Credit) {
+	playDue := c.playDue(ctx, cal) // host/resource/month → cents for the time this owner had it
+	for _, e := range entries {
+		if e.Kind == "charge" && e.Guest == me && e.State == "ok" && strings.HasPrefix(e.Note, "play:") {
+			playDue[e.Host+"\x00"+strings.TrimPrefix(e.Note, "play:")+"\x00"+e.Month] -= e.Cents
+		}
+	}
+	for _, e := range entries {
+		if e.Kind != "charge" || e.Guest != me || e.State != "pending" || !strings.HasPrefix(e.Note, "play:") {
+			continue
+		}
+		k := e.Host + "\x00" + strings.TrimPrefix(e.Note, "play:") + "\x00" + e.Month
+		if due, ok := playDue[k]; ok && e.Cents <= due {
+			if cal.do(ctx, http.MethodPost, "/v1/credits/"+e.ID+"/accept", nil, nil) == nil {
+				playDue[k] -= e.Cents
+			}
+		} else {
+			c.Logger.Warn("credits: a play charge is more than the time you had the machine; left for you to decide", "host", e.Host, "cents", e.Cents)
+		}
+	}
+}
+
 // playDue is what this owner's time on priced machines comes to this
 // month, by host, resource and month: the hours the network lists for
 // them, at the price the machine announces.
-func (c *Credits) playDue(ctx context.Context) map[string]int64 {
+func (c *Credits) playDue(ctx context.Context, cal calendar) map[string]int64 {
 	var rs []struct {
 		Name       string  `json:"name"`
 		Host       string  `json:"host"`
@@ -184,7 +192,7 @@ func (c *Credits) playDue(ctx context.Context) map[string]int64 {
 		MonthHours float64 `json:"my_month_hours"`
 	}
 	out := map[string]int64{}
-	if c.do(ctx, http.MethodGet, "/v1/resources", nil, &rs) != nil {
+	if cal.do(ctx, http.MethodGet, "/v1/resources", nil, &rs) != nil {
 		return out
 	}
 	month := time.Now().UTC().Format("2006-01")
@@ -196,28 +204,49 @@ func (c *Credits) playDue(ctx context.Context) map[string]int64 {
 	return out
 }
 
-// View is GET /credits.
+// View is GET /credits: this owner's credit everywhere.
 func (c *Credits) View(ctx context.Context) (any, error) {
-	var v creditsView
-	err := c.do(ctx, http.MethodGet, "/v1/credits", nil, &v)
-	if dc := c.Src.DeviceCert(); dc != nil {
-		v.Me = dc.Owner
+	v := creditsView{Me: c.Cal.Me(), Entries: []coord.Credit{}, Balances: []coord.Balance{}}
+	var firstErr error
+	for _, cal := range c.Cal.All() {
+		var one creditsView
+		if err := cal.do(ctx, http.MethodGet, "/v1/credits", nil, &one); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		v.Entries = append(v.Entries, one.Entries...)
+		v.Balances = append(v.Balances, one.Balances...)
 	}
-	return v, err
+	if len(c.Cal.All()) > 0 && len(v.Entries) == 0 && firstErr != nil && c.Src != nil {
+		return v, firstErr
+	}
+	return v, nil
 }
 
-// TopUp records that guest paid this host amount.
+// TopUp records that guest paid this machine amount.
 func (c *Credits) TopUp(ctx context.Context, guest string, amount float64, note string) error {
-	return c.do(ctx, http.MethodPost, "/v1/credits/topup", map[string]any{"guest": guest, "amount": amount, "note": note}, nil)
+	own, ok := c.Cal.Own()
+	if !ok {
+		return agentapi.ErrNotFound
+	}
+	return own.do(ctx, http.MethodPost, "/v1/credits/topup", map[string]any{"guest": guest, "amount": amount, "note": note}, nil)
 }
 
-// Decide accepts or refuses a pending charge.
+// Decide accepts or refuses a pending charge, wherever it is kept.
 func (c *Credits) Decide(ctx context.Context, id string, accept bool) error {
 	a := "refuse"
 	if accept {
 		a = "accept"
 	}
-	return c.do(ctx, http.MethodPost, "/v1/credits/"+id+"/"+a, nil, nil)
+	var err error = agentapi.ErrNotFound
+	for _, cal := range c.Cal.All() {
+		if err = cal.do(ctx, http.MethodPost, "/v1/credits/"+id+"/"+a, nil, nil); err == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 // API adapts it to the agent API.
