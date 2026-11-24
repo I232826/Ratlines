@@ -49,6 +49,105 @@ type Resource struct {
 	// OfferedBy is set when the machine itself announced the resource:
 	// its owner shared it from the machine, and only the machine changes it.
 	OfferedBy string `json:"offered_by,omitempty"`
+	// PricePerHour is what everyone but the owner pays for an hour on it,
+	// from prepaid credit with the machine (0: free). In Currency.
+	PricePerHour float64 `json:"price_per_hour,omitempty"`
+	Currency     string  `json:"currency,omitempty"`
+	// Open is when others may have it (empty: any time); its owner always
+	// may. The windows are in TZ (an IANA zone; default UTC).
+	Open []Window `json:"open,omitempty"`
+	TZ   string   `json:"tz,omitempty"`
+}
+
+// Window is a stretch of the day, on some weekdays.
+type Window struct {
+	// Days: 0 Sunday … 6 Saturday; empty: every day.
+	Days []int `json:"days,omitempty"`
+	// From and Until as "HH:MM"; Until "24:00" is midnight, and an Until
+	// before From runs past midnight.
+	From  string `json:"from"`
+	Until string `json:"until"`
+}
+
+func hhmm(s string) (int, error) {
+	var h, m int
+	if _, err := fmt.Sscanf(s, "%d:%d", &h, &m); err != nil || h < 0 || h > 24 || m < 0 || m > 59 || h == 24 && m != 0 {
+		return 0, fmt.Errorf("roles: %q isn't a time of day (HH:MM)", s)
+	}
+	return h*60 + m, nil
+}
+
+// Validate checks a window.
+func (w Window) Validate() error {
+	f, err := hhmm(w.From)
+	if err != nil {
+		return err
+	}
+	u, err := hhmm(w.Until)
+	if err != nil {
+		return err
+	}
+	if f == u {
+		return fmt.Errorf("roles: a window from %s until %s is empty", w.From, w.Until)
+	}
+	for _, d := range w.Days {
+		if d < 0 || d > 6 {
+			return fmt.Errorf("roles: days are 0 (Sunday) to 6")
+		}
+	}
+	return nil
+}
+
+func (r Resource) zone() *time.Location {
+	if r.TZ != "" {
+		if loc, err := time.LoadLocation(r.TZ); err == nil {
+			return loc
+		}
+	}
+	return time.UTC
+}
+
+// openWindowAt is the open stretch around t, if t is in one.
+func (r Resource) openWindowAt(t time.Time) (from, until time.Time, ok bool) {
+	t = t.In(r.zone())
+	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+	for _, start := range []time.Time{day.AddDate(0, 0, -1), day} {
+		for _, w := range r.Open {
+			if len(w.Days) > 0 && !slices.Contains(w.Days, int(start.Weekday())) {
+				continue
+			}
+			f, err1 := hhmm(w.From)
+			u, err2 := hhmm(w.Until)
+			if err1 != nil || err2 != nil {
+				continue
+			}
+			if u <= f {
+				u += 24 * 60
+			}
+			a, b := start.Add(time.Duration(f)*time.Minute), start.Add(time.Duration(u)*time.Minute)
+			if !t.Before(a) && t.Before(b) {
+				return a, b, true
+			}
+		}
+	}
+	return time.Time{}, time.Time{}, false
+}
+
+// OpenUntil is how long from t others may have it without a break: t
+// itself when it's closed then, far ahead when it has no hours.
+func (r Resource) OpenUntil(t time.Time) time.Time {
+	if len(r.Open) == 0 {
+		return t.Add(100 * 365 * 24 * time.Hour)
+	}
+	end := t
+	for i := 0; i < 14; i++ { // windows that touch each other join up
+		_, u, ok := r.openWindowAt(end)
+		if !ok {
+			break
+		}
+		end = u
+	}
+	return end
 }
 
 // PlaySpec is how a resource's play sessions run.

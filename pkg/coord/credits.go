@@ -147,6 +147,11 @@ func (s *Server) handleCredits(w http.ResponseWriter, r *http.Request) {
 		if st, ok := s.upkeep[me.Name]; ok && st.Currency != "" {
 			cur = st.Currency
 		}
+		for _, res := range s.net.Policy.Resources {
+			if res.Device == me.Name && res.PricePerHour > 0 && res.Currency != "" {
+				cur = res.Currency
+			}
+		}
 		c := Credit{ID: newID(), Host: me.Name, HostOwner: me.Owner, Guest: req.Guest, Kind: "topup", Cents: cents(req.Amount),
 			Currency: cur, Note: req.Note, At: time.Now().UTC(), State: "ok"}
 		s.net.Credits = append(s.net.Credits, c)
@@ -155,14 +160,19 @@ func (s *Server) handleCredits(w http.ResponseWriter, r *http.Request) {
 		writeJSONResp(w, c)
 	case path == "/charge" && r.Method == http.MethodPost:
 		s.mu.Lock()
-		st, ok := s.upkeep[me.Name]
-		if !ok || me.Owner == "" || !s.net.Policy.Profile.Features().Credits {
+		if me.Owner == "" {
 			s.mu.Unlock()
-			http.Error(w, "nothing to charge: credits are off, or this host reports no upkeep", http.StatusConflict)
+			http.Error(w, "a device without an owner charges nobody", http.StatusConflict)
 			return
 		}
+		// Priced play: its owner's own decision, whatever the network's
+		// credit setting.
+		made := s.chargePlay(me.Name, me.Owner, time.Now())
+		st, ok := s.upkeep[me.Name]
+		if !ok || !s.net.Policy.Profile.Features().Credits {
+			st.Parts = nil // upkeep: only with credits on and a statement
+		}
 		ceiling := s.net.Policy.Profile.Features().MaxKWhPrice
-		var made []Credit
 		for _, part := range st.Parts {
 			if part.Host || part.Owner == me.Owner || strings.Contains(part.Owner, ":") && !strings.HasPrefix(part.Owner, "login:") && !strings.HasPrefix(part.Owner, "user:") {
 				continue // the host's own, devices without owners, handouts
@@ -170,7 +180,7 @@ func (s *Server) handleCredits(w http.ResponseWriter, r *http.Request) {
 			due := cents(CappedShare(st, part.Owner, ceiling))
 			var charged int64
 			for _, c := range s.net.Credits {
-				if c.Kind == "charge" && c.Host == me.Name && c.Guest == part.Owner && c.Month == st.Month && c.State != "refused" {
+				if c.Kind == "charge" && c.Host == me.Name && c.Guest == part.Owner && c.Month == st.Month && c.State != "refused" && !strings.HasPrefix(c.Note, "play:") {
 					charged += c.Cents
 				}
 			}

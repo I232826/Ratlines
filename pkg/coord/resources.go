@@ -255,14 +255,19 @@ func (s *Server) bookedHours(r roles.Resource, owner, class string, t time.Time)
 // ResourceView is one resource as a device's owner sees it.
 type ResourceView struct {
 	roles.Resource
-	Host      string           `json:"host"`
-	MyClass   string           `json:"my_class,omitempty"` // "" for an admin who can't book it
-	Hold      *HoldView        `json:"hold,omitempty"`
-	Present   bool             `json:"present"`
-	Offered   bool             `json:"offered"`
-	Bookings  []BookingView    `json:"bookings"`
-	WeekHours float64          `json:"my_week_hours"`
-	Shares    []roles.Netshare `json:"share_details"`
+	Host      string        `json:"host"`
+	MyClass   string        `json:"my_class,omitempty"` // "" for an admin who can't book it
+	Hold      *HoldView     `json:"hold,omitempty"`
+	Present   bool          `json:"present"`
+	Offered   bool          `json:"offered"`
+	Bookings  []BookingView `json:"bookings"`
+	WeekHours float64       `json:"my_week_hours"`
+	// MonthHours is how long the caller had it this month (what a price
+	// per hour is charged for); CreditLeft what their credit still covers,
+	// in cents, when it has a price.
+	MonthHours float64          `json:"my_month_hours"`
+	CreditLeft *int64           `json:"my_credit_left,omitempty"`
+	Shares     []roles.Netshare `json:"share_details"`
 	// Line is who waits for a turn, in order.
 	Line []LineView `json:"line"`
 }
@@ -300,6 +305,12 @@ func (s *Server) resourceView(r roles.Resource, me string, myClass int, now time
 	if myClass >= 0 {
 		v.MyClass = r.Classes[myClass].Name
 		v.WeekHours = s.bookedHours(r, me, v.MyClass, now)
+		a, b := monthRange(now)
+		v.MonthHours = s.hoursUsed(r.Name, me, a, b, now)
+		if r.PricePerHour > 0 && myClass > 0 {
+			left := s.creditLeft(r, me, now)
+			v.CreditLeft = &left
+		}
 	}
 	if h, ok := s.net.Policy.HoldOf(r.Name); ok {
 		v.Hold = &HoldView{Hold: h, Who: who(h.Owner), Mine: h.Owner == me}
@@ -502,6 +513,9 @@ func (s *Server) book(p *principal, resource string, from time.Time, minutes int
 	if class.WeeklyHours > 0 && s.bookedHours(res, owner, class.Name, from)+length.Hours() > class.WeeklyHours+1e-9 {
 		return roles.Booking{}, http.StatusConflict, "that's over your weekly hours for this class"
 	}
+	if why := s.guestRefusal(res, owner, ci, from, until, now); why != "" {
+		return roles.Booking{}, http.StatusConflict, why
+	}
 	b := roles.Booking{ID: newBookingID(), Resource: res.Name, Owner: owner, Class: class.Name, From: from, Until: until, Created: now}
 	s.net.Bookings = append(s.net.Bookings, b)
 	s.refreshHolds(now)
@@ -667,9 +681,13 @@ func (s *Server) serveLine(r roles.Resource, now time.Time) bool {
 		if classIndex(r, e.Class) > 0 && r.Volunteer && !s.offered(r, now) {
 			return false // waits until the owner offers it
 		}
+		until, _ := s.guestUntil(r, e.Owner, classIndex(r, e.Class), now, next, now)
+		if until.Sub(now) < 5*time.Minute {
+			continue // closed now, or out of credit: the next in line
+		}
 		s.net.Line = slices.Delete(s.net.Line, i, i+1)
 		s.net.Bookings = append(s.net.Bookings, roles.Booking{ID: newBookingID(), Resource: r.Name, Owner: e.Owner, Class: e.Class,
-			From: now, Until: next, Created: now})
+			From: now, Until: until, Created: now})
 		return true
 	}
 	return false
@@ -706,6 +724,7 @@ func (s *Server) extendIfUnwanted(r roles.Resource, now time.Time) bool {
 			}
 		}
 		ci := classIndex(r, b.Class)
+		until, _ = s.guestUntil(r, b.Owner, ci, b.Until, until, now)
 		if ci >= 0 {
 			if c := r.Classes[ci]; c.WeeklyHours > 0 && s.bookedHours(r, b.Owner, c.Name, now)+until.Sub(b.Until).Hours() > c.WeeklyHours+1e-9 {
 				return false // the week's hours are used up

@@ -681,6 +681,13 @@ type PlayOffer struct {
 	// the next turn, and others get theirs in between (0: off).
 	TurnMinutes int            `json:"turn_minutes,omitempty"`
 	Play        roles.PlaySpec `json:"play"`
+	// PricePerHour others pay, from prepaid credit with this machine
+	// (0: free), in Currency.
+	PricePerHour float64 `json:"price_per_hour,omitempty"`
+	Currency     string  `json:"currency,omitempty"`
+	// Open: when others may have it (empty: any time), in TZ.
+	Open []roles.Window `json:"open,omitempty"`
+	TZ   string         `json:"tz,omitempty"`
 }
 
 // Resource is the offer as the network books it: the owner first, then
@@ -688,6 +695,7 @@ type PlayOffer struct {
 func (p PlayOffer) Resource(self string) roles.Resource {
 	spec := p.Play
 	return roles.Resource{Name: p.Name, Device: self, Volunteer: p.OnlyWhenOffered, MaxSessionMinutes: p.MaxSessionMinutes, TurnMinutes: p.TurnMinutes,
+		PricePerHour: p.PricePerHour, Currency: p.Currency, Open: p.Open, TZ: p.TZ,
 		Play: &spec, Classes: []roles.Class{
 			{Name: "owner", For: []string{roles.HostOwner}},
 			{Name: "guests", For: p.For, WeeklyHours: p.WeeklyHours},
@@ -710,6 +718,22 @@ func (o *Offers) SetPlay(p *PlayOffer) error {
 		}
 		if p.Play.Image == "" {
 			p.Play.Image = "localhost/ratlines-play:0"
+		}
+		if p.PricePerHour < 0 || p.PricePerHour > 1000 {
+			return fmt.Errorf("%w: a price per hour from 0 to 1000", ErrBadOffer)
+		}
+		if p.PricePerHour > 0 && p.Currency == "" {
+			p.Currency = "EUR"
+		}
+		for _, w := range p.Open {
+			if err := w.Validate(); err != nil {
+				return fmt.Errorf("%w: %v", ErrBadOffer, err)
+			}
+		}
+		if p.TZ != "" {
+			if _, err := time.LoadLocation(p.TZ); err != nil {
+				return fmt.Errorf("%w: unknown time zone %q", ErrBadOffer, p.TZ)
+			}
 		}
 		pol := roles.Policy{Roles: o.n.Network().Policy.Roles, Resources: []roles.Resource{p.Resource(o.n.Status().Name)}}
 		if err := pol.Validate(); err != nil {

@@ -80,7 +80,14 @@ func (c *Credits) Run(ctx context.Context) {
 }
 
 func (c *Credits) step(ctx context.Context) {
-	if !c.N.Status().Profile.Credits {
+	self := c.N.Status().Name
+	priced, mePriced := false, false // a machine's owner put a price on it: credits for that, whatever the network says
+	for _, r := range c.N.Network().Policy.Resources {
+		priced = priced || r.PricePerHour > 0
+		mePriced = mePriced || (r.PricePerHour > 0 && r.Device == self)
+	}
+	creditsOn := c.N.Status().Profile.Credits
+	if !creditsOn && !priced {
 		c.mu.Lock()
 		c.noCredit = nil
 		c.mu.Unlock()
@@ -90,7 +97,7 @@ func (c *Credits) step(ctx context.Context) {
 	if dc := c.Src.DeviceCert(); dc != nil {
 		me = dc.Owner
 	}
-	if c.Host {
+	if (c.Host && creditsOn) || mePriced {
 		c.do(ctx, http.MethodPost, "/v1/credits/charge", nil, nil)
 	}
 	var v creditsView
@@ -110,7 +117,27 @@ func (c *Credits) step(ctx context.Context) {
 				accepted[e.Host+"\x00"+e.Month] += e.Cents
 			}
 		}
+		playDue := c.playDue(ctx) // host/resource/month → cents for the time this owner had it
 		for _, e := range v.Entries {
+			if e.Kind == "charge" && e.Guest == me && strings.HasPrefix(e.Note, "play:") {
+				k := e.Host + "\x00" + strings.TrimPrefix(e.Note, "play:") + "\x00" + e.Month
+				if e.State == "ok" {
+					playDue[k] -= e.Cents
+				}
+			}
+		}
+		for _, e := range v.Entries {
+			if e.Kind == "charge" && e.Guest == me && e.State == "pending" && strings.HasPrefix(e.Note, "play:") {
+				k := e.Host + "\x00" + strings.TrimPrefix(e.Note, "play:") + "\x00" + e.Month
+				if due, ok := playDue[k]; ok && e.Cents <= due {
+					if c.do(ctx, http.MethodPost, "/v1/credits/"+e.ID+"/accept", nil, nil) == nil {
+						playDue[k] -= e.Cents
+					}
+				} else {
+					c.Logger.Warn("credits: a play charge is more than the time you had the machine; left for you to decide", "host", e.Host, "cents", e.Cents)
+				}
+				continue
+			}
 			k := e.Host + "\x00" + e.Month
 			if e.Kind != "charge" || e.Guest != me || e.State != "pending" {
 				continue
@@ -124,8 +151,9 @@ func (c *Credits) step(ctx context.Context) {
 			}
 		}
 	}
-	// As a host: who has credit with this machine.
-	if c.Host {
+	// As a host: who has credit with this machine (upkeep credits; priced
+	// play is limited at booking instead).
+	if c.Host && creditsOn {
 		self := c.N.Status().Name
 		have := map[string]bool{}
 		for _, b := range v.Balances {
@@ -143,6 +171,29 @@ func (c *Credits) step(ctx context.Context) {
 		c.noCredit = no
 		c.mu.Unlock()
 	}
+}
+
+// playDue is what this owner's time on priced machines comes to this
+// month, by host, resource and month: the hours the network lists for
+// them, at the price the machine announces.
+func (c *Credits) playDue(ctx context.Context) map[string]int64 {
+	var rs []struct {
+		Name       string  `json:"name"`
+		Host       string  `json:"host"`
+		Price      float64 `json:"price_per_hour"`
+		MonthHours float64 `json:"my_month_hours"`
+	}
+	out := map[string]int64{}
+	if c.do(ctx, http.MethodGet, "/v1/resources", nil, &rs) != nil {
+		return out
+	}
+	month := time.Now().UTC().Format("2006-01")
+	for _, r := range rs {
+		if r.Price > 0 {
+			out[r.Host+"\x00"+r.Name+"\x00"+month] = int64(math.Ceil(r.MonthHours*r.Price*100 - 1e-6))
+		}
+	}
+	return out
 }
 
 // View is GET /credits.

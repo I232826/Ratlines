@@ -21,6 +21,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // lending hours are in the owner's zone, also where the system has no zone files
 
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"

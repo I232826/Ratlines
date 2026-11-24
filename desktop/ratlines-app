@@ -1467,16 +1467,24 @@ class OfferPanel:
             everyone.bind_property("active", pick, "sensitive", GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.INVERT_BOOLEAN)
             self.body.append(pick)
 
+        price = self.price_section(play or {})
+        when = self.hours_section(play or {})
+
         def save(*_):
             q = self.QUALITIES[qual.get_selected()]
             who = ["*"] if everyone.get_active() else [o for o, c in checks if c.get_active()]
             if not who:
                 self.win.toast("Pick who may play")
                 return
+            open_ = when()
+            if open_ is None:
+                return
             spec = dict(cur)
             spec.update({"width": q[1], "height": q[2], "fps": q[3], "bitrate": q[4], "performance": perf.get_active()})
             body = {"name": name.get_text().strip(), "for": who, "only_when_offered": only_offered.get_active(),
                     "weekly_hours": hours.get_value(), "turn_minutes": int(turns.get_value() * 60), "play": spec}
+            body.update(price())
+            body.update(open_)
             self.act("PUT", "/offers/play", body, ok="Shared for gaming" if not play else "Updated")
 
         row = Gtk.Box(spacing=8)
@@ -1488,6 +1496,143 @@ class OfferPanel:
             stop.connect("clicked", lambda *_: self.act("PUT", "/offers/play", None, ok="No longer shared"))
             row.append(stop)
         self.body.append(row)
+
+    SAFETY = 0.25  # on top of the power estimate, so a guess never costs the owner
+
+    def price_section(self, play):
+        """Free, or a price per hour: the calculator works out what the
+        power costs (with a safety margin) and the owner adds what they
+        want to make. Returns a function giving the offer's price fields."""
+        self.body.append(label("Price", ("section",)))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        charge = Adw.SwitchRow(title="Friends pay for their time", subtitle="From credit they pay you ahead. Off: free.")
+        charge.set_active((play.get("price_per_hour") or 0) > 0)
+        lst.append(charge)
+        watts = Adw.SpinRow.new_with_range(30, 2000, 10)
+        watts.set_title("It draws while someone plays (W)")
+        watts.set_value(400)
+        kwh = Adw.SpinRow.new_with_range(0, 5, 0.01)
+        kwh.set_title("Your electricity, per kWh")
+        kwh.set_digits(3)
+        kwh.set_value(0.30)
+        cur = Adw.EntryRow(title="Currency")
+        cur.set_text(play.get("currency") or "EUR")
+        for r in (watts, kwh, cur):
+            lst.append(r)
+        self.body.append(lst)
+
+        calc = card()
+        cost_lbl = label("", wrap=True)
+        calc.append(cost_lbl)
+        calc.append(eyebrow("What you make an hour"))
+        profit = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 3, 0.05)
+        profit.set_draw_value(False)
+        profit.set_hexpand(True)
+        calc.append(profit)
+        result = label("", ("card-title",), wrap=True)
+        calc.append(result)
+        note = label("", ("dim",), wrap=True)
+        calc.append(note)
+        self.body.append(calc)
+
+        def breakeven():
+            return watts.get_value() / 1000 * kwh.get_value() * (1 + self.SAFETY)
+
+        def money(v):
+            return f"{v:.2f} {cur.get_text().strip() or 'EUR'}"
+
+        def update(*_):
+            on = charge.get_active()
+            for w in (watts, kwh, cur, calc):
+                w.set_visible(on)
+            be = breakeven()
+            cost_lbl.set_label(f"Running it costs you about {money(watts.get_value() / 1000 * kwh.get_value())} an hour. "
+                               f"Charge at least {money(be)}, and you never lose money on it (that's {int(self.SAFETY * 100)} % "
+                               "more than the power, in case the guess is low).")
+            price = math.ceil((be + profit.get_value()) * 100 - 1e-6) / 100
+            result.set_label(f"Friends pay {money(price)} an hour")
+            note.set_label("It pays for itself, nothing more." if profit.get_value() < 0.005 else
+                           f"You make about {money(profit.get_value())} an hour on top of the power.")
+
+        if (play.get("price_per_hour") or 0) > 0:
+            GLib.idle_add(lambda: profit.set_value(max(0.0, play["price_per_hour"] - breakeven())) or False)
+        for w, sig in ((charge, "notify::active"), (watts, "notify::value"), (kwh, "notify::value"), (cur, "changed"), (profit, "value-changed")):
+            w.connect(sig, update)
+        update()
+
+        def advised(a):
+            if not a:
+                return
+            if a.get("watts"):
+                watts.set_value(a["watts"])
+                watts.set_subtitle(" + ".join(a.get("watts_parts") or []))
+            if a.get("price_per_kwh"):
+                kwh.set_value(a["price_per_kwh"])
+                if not play.get("currency"):
+                    cur.set_text(a.get("currency") or "EUR")
+                kwh.set_subtitle(f"Average where you are ({a.get('country')}, {a.get('source')}, {a.get('period')}); "
+                                 "only you see where. Your bill says better.")
+            else:
+                kwh.set_subtitle("No published price for where you are: take it from your bill.")
+            self.tz = a.get("tz") or ""
+            had = play.get("price_per_hour") or 0
+            if had > 0:
+                profit.set_value(max(0.0, had - breakeven()))
+            update()
+        run(lambda: agent("GET", "/energy/advice"), advised, lambda *_: kwh.set_subtitle("Take it from your bill."))
+
+        def fields():
+            if not charge.get_active():
+                return {"price_per_hour": 0}
+            return {"price_per_hour": math.ceil((breakeven() + profit.get_value()) * 100 - 1e-6) / 100, "currency": cur.get_text().strip().upper() or "EUR"}
+        return fields
+
+    DAYS = [("Mo", 1), ("Tu", 2), ("We", 3), ("Th", 4), ("Fr", 5), ("Sa", 6), ("Su", 0)]
+
+    def hours_section(self, play):
+        """Any time, or certain hours on certain days. Returns a function
+        giving the offer's open/tz fields (None when they don't make sense)."""
+        self.body.append(label("When others may have it", ("section",)))
+        windows = play.get("open") or []
+        w0 = windows[0] if windows else {"from": "18:00", "until": "23:00", "days": []}
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        anytime = Adw.SwitchRow(title="Any time", subtitle="You always may, whatever you set here")
+        anytime.set_active(not windows)
+        lst.append(anytime)
+        days_row = Adw.ActionRow(title="Days")
+        days = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
+        toggles = []
+        for name, num in self.DAYS:
+            t = Gtk.ToggleButton(label=name, active=not w0.get("days") or num in w0["days"])
+            t.add_css_class("circular")
+            toggles.append((num, t))
+            days.append(t)
+        days_row.add_suffix(days)
+        frm, until = Adw.EntryRow(title="From (HH:MM)"), Adw.EntryRow(title="Until (HH:MM)")
+        frm.set_text(w0.get("from", "18:00"))
+        until.set_text(w0.get("until", "23:00"))
+        for r in (days_row, frm, until):
+            lst.append(r)
+            anytime.bind_property("active", r, "visible", GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.INVERT_BOOLEAN)
+        self.body.append(lst)
+
+        def fields():
+            if anytime.get_active():
+                return {"open": [], "tz": ""}
+            import re
+            f, u = frm.get_text().strip(), until.get_text().strip()
+            if not re.fullmatch(r"([01]?\d|2[0-4]):[0-5]\d", f) or not re.fullmatch(r"([01]?\d|2[0-4]):[0-5]\d", u):
+                self.win.toast("Times like 18:00")
+                return None
+            ds = [n for n, t in toggles if t.get_active()]
+            if not ds:
+                self.win.toast("Pick at least one day")
+                return None
+            return {"open": [{"days": [] if len(ds) == 7 else sorted(ds), "from": f, "until": u}],
+                    "tz": getattr(self, "tz", "") or play.get("tz") or ""}
+        return fields
 
     def show_onion(self):
         o = getattr(self, "onion", None) or {}
@@ -1612,8 +1757,8 @@ class PlayPanel:
     HOUR_PX = 30
     DAYS = 7
 
-    def __init__(self, win, body, refresh):
-        self.win, self.body, self.refresh = win, body, refresh
+    def __init__(self, win, body, refresh, owner=None):
+        self.win, self.body, self.refresh, self.owner = win, body, refresh, owner
 
     def act(self, method, path, body=None, ok=None):
         run(lambda: agent(method, path, body), lambda _r: (self.win.toast(ok) if ok else None, self.refresh()),
@@ -1638,6 +1783,16 @@ class PlayPanel:
         else:
             state = "It's free."
         c.append(label(state, ("card-title",), wrap=True))
+        price = r.get("price_per_hour") or 0
+        if price and r.get("my_class") not in (None, "", "owner"):
+            left = r.get("my_credit_left")
+            c.append(label(f"{price:.2f} {r.get('currency') or 'EUR'} an hour, from what you paid {self.owner or r['host'] + "'s owner"} ahead"
+                           + (f" — enough for about {max(0, left) / 100 / price:.1f} h more." if left is not None else "."), wrap=True))
+        if r.get("open"):
+            w = r["open"][0]
+            names = {1: "Mo", 2: "Tu", 3: "We", 4: "Th", 5: "Fr", 6: "Sa", 0: "Su"}
+            days = ", ".join(names[d] for d in sorted(w.get("days") or [], key=lambda d: (d + 6) % 7)) or "every day"
+            c.append(label(f"Lent {days}, {w['from']}–{w['until']}" + (f" ({r['tz']})" if r.get("tz") else "") + ".", ("dim",), wrap=True))
         turn = r.get("turn_minutes") or 0
         if turn:
             c.append(label(f"Turns of {turn / 60:g} h while others wait; the line goes in order. Nobody waiting: it just goes on.", ("dim",), wrap=True))
@@ -1971,6 +2126,12 @@ class MachinesPage(Page):
                 return "Free now", "free"
         return None
 
+    def price_of(self, name):
+        for r in self.resources:
+            if r.get("host") == name and r.get("play") and r.get("price_per_hour"):
+                return f"{r['price_per_hour']:.2f} {r.get('currency') or 'EUR'}/h"
+        return None
+
     def show(self, result):
         self.devices, self.resources, self.offers = result
         clear(self.body)
@@ -2015,6 +2176,8 @@ class MachinesPage(Page):
         ps = self.play_state(d["name"]) if "play" in uses else None
         if ps:
             chips.append(label("Gaming · " + ps[0].lower(), ("chip", "chip-" + ps[1])))
+            if self.price_of(d["name"]) and not d.get("self"):
+                chips.append(label(self.price_of(d["name"]), ("chip",)))
         for key, word, _icon in USES:
             if key in uses and not (key == "play" and ps):
                 chips.append(label(word, ("chip",)))
@@ -2166,7 +2329,7 @@ class MachinesPage(Page):
             return
         plays = [r for r in self.resources if r.get("host") == d["name"] and r.get("play")]
         if plays:
-            PlayPanel(self.win, body, refresh).show(plays[0])
+            PlayPanel(self.win, body, refresh, owner=owner_name(d.get("owner")) if d.get("owner") else None).show(plays[0])
         rows = []
         if "compute" in gives:
             rows.append(("system-run-symbolic", "Run a job on it", "Containers, in a sandbox",

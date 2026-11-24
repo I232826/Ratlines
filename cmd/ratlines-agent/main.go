@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // lending hours are in the owner's zone, also where the system has no zone files
 
 	"ratlines/pkg/agent"
 	"ratlines/pkg/agentapi"
@@ -540,6 +541,7 @@ func main() {
 	}
 	api.Netshares = func() any { return agent.Netshares(n, *useExit) }
 	// Storage nodes may be hidden services ("http://<address>.onion").
+	api.Advice = func(ctx context.Context) any { return energyAdvice(ctx, dir) }
 	api.ZK = newZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second), func() []string { return agent.StorageNodes(n) })
 	resources = agent.NewResources(ctx, n, src, dir)
 	api.Resources = resources

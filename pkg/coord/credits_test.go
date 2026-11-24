@@ -2,6 +2,7 @@ package coord
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +18,11 @@ func TestPrepaidCredits(t *testing.T) {
 		Parts: []energy.Part{{Owner: "login:rafe", Amount: 3, Host: true}, {Owner: "login:eve", Amount: 3}}}}
 	an.srv.mu.Unlock()
 
-	wantStatus(t, "credits off: nothing to charge", an.as("pc", "POST", "/v1/credits/charge", nil), 409)
+	var none []Credit
+	json.NewDecoder(an.as("pc", "POST", "/v1/credits/charge", nil).Body).Decode(&none)
+	if len(none) != 0 {
+		t.Fatalf("credits off: charged %+v", none)
+	}
 	an.srv.net.Policy.Profile.Preset = "community"
 	an.srv.net.Policy.Profile.MaxKWhPrice = 0.30
 
@@ -162,5 +167,70 @@ func TestNoGapsWhileNobodyElseWants(t *testing.T) {
 	s.RefreshHolds(h.Until.Add(time.Second))
 	if h3, _ := s.net.Policy.HoldOf("game"); h3.Owner != "login:eve" {
 		t.Fatalf("eve's turn: %+v", h3)
+	}
+}
+
+func TestPaidPlay(t *testing.T) {
+	an, _, _ := lostNet(t)
+	s := an.srv
+	now := time.Now()
+	s.mu.Lock()
+	// rafe's pc, 2.00 an hour for others, lent 18:00–23:00 UTC every day.
+	s.mergeOffers("pc", Offers{Resources: []roles.Resource{{Name: "game", Play: &roles.PlaySpec{Image: "i"}, IdleReleaseMinutes: -1,
+		PricePerHour: 2, Currency: "EUR", Open: []roles.Window{{From: "18:00", Until: "23:00"}},
+		Classes: []roles.Class{{Name: "owner", For: []string{roles.HostOwner}}, {Name: "guests", For: []string{"*"}}}}}})
+	s.mu.Unlock()
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, 1)
+	if day.Month() != now.UTC().Month() {
+		day = day.AddDate(0, 0, -2) // stay in this month
+	}
+	at := func(h, m int) time.Time { return day.Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute) }
+
+	book := func(dev string, from time.Time, minutes int, asOf time.Time) (int, string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		_, st, msg := s.book(&principal{device: dev}, "game", from, minutes, asOf)
+		return st, msg
+	}
+	if st, msg := book("eve-pc", at(19, 0), 60, at(12, 0)); st != 409 || !strings.Contains(msg, "credit") {
+		t.Fatalf("no credit: %d %s", st, msg)
+	}
+	if st, _ := book("pc", at(9, 0), 60, at(8, 0)); st != 200 {
+		t.Fatalf("its owner books any time, free: %d", st)
+	}
+	wantStatus(t, "pc records eve's 5.00", an.as("pc", "POST", "/v1/credits/topup", map[string]any{"guest": "login:eve", "amount": 5}), 200)
+	if st, msg := book("eve-pc", at(16, 0), 60, at(12, 0)); st != 409 || !strings.Contains(msg, "hours") {
+		t.Fatalf("outside the hours: %d %s", st, msg)
+	}
+	if st, msg := book("eve-pc", at(22, 30), 60, at(12, 0)); st != 409 || !strings.Contains(msg, "hours") {
+		t.Fatalf("past closing: %d %s", st, msg)
+	}
+	if st, msg := book("eve-pc", at(19, 0), 180, at(12, 0)); st != 409 || !strings.Contains(msg, "credit") {
+		t.Fatalf("3 h for 5.00 at 2.00: %d %s", st, msg)
+	}
+	if st, msg := book("eve-pc", at(19, 0), 120, at(12, 0)); st != 200 {
+		t.Fatalf("2 h for 4.00: %d %s", st, msg)
+	}
+	if st, msg := book("eve-pc", at(21, 30), 60, at(12, 0)); st != 409 || !strings.Contains(msg, "credit") {
+		t.Fatalf("1.00 left isn't an hour: %d %s", st, msg)
+	}
+	// After 90 minutes of play: 3.00 is charged, no more.
+	s.mu.Lock()
+	made := s.chargePlay("pc", "login:rafe", at(20, 30))
+	s.mu.Unlock()
+	if len(made) != 1 || made[0].Cents != 300 || made[0].Guest != "login:eve" || made[0].Note != "play:game" {
+		t.Fatalf("charge after 90 min: %+v", made)
+	}
+	s.mu.Lock()
+	again := s.chargePlay("pc", "login:rafe", at(20, 30))
+	s.mu.Unlock()
+	if len(again) != 0 {
+		t.Fatalf("charged twice: %+v", again)
+	}
+	// The owner's own time is never charged.
+	for _, c := range s.net.Credits {
+		if c.Kind == "charge" && c.Guest == "login:rafe" {
+			t.Fatalf("charged the owner: %+v", c)
+		}
 	}
 }

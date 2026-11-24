@@ -4,9 +4,10 @@
 // A wall reading is best (smart plug, IPMI, UPS). Without one, the machine
 // estimates: CPU package power (RAPL) plus GPU power, plus a base load for
 // everything those don't see (PSU losses, disks, fans, board), learned
-// once from a wall reading or set by the owner. No cloud service is ever
-// involved, and the price comes from the owner — never from IP
-// geolocation.
+// once from a wall reading or set by the owner. No cloud service is
+// involved in measuring. The price is the owner's; price.go can suggest
+// one for the country the owner's own IP address is in, looked up on the
+// owner's device and never shown to anyone else.
 package energy
 
 import (

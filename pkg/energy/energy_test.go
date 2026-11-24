@@ -179,3 +179,45 @@ func TestLearnsBaseFromTheWall(t *testing.T) {
 		t.Fatalf("estimate with learned base: %v (%s)", l.LastWatts, l.LastSource)
 	}
 }
+
+func TestGamingWatts(t *testing.T) {
+	root := t.TempDir()
+	for f, v := range map[string]string{
+		"class/drm/card1/device/hwmon/hwmon3/power1_cap":            "220000000",
+		"class/powercap/intel-rapl:0/constraint_0_power_limit_uw":   "88000000",
+		"class/powercap/intel-rapl:0:0/constraint_0_power_limit_uw": "50000000", // a subdomain: not counted again
+	} {
+		os.MkdirAll(filepath.Join(root, filepath.Dir(f)), 0o755)
+		os.WriteFile(filepath.Join(root, f), []byte(v+"\n"), 0o644)
+	}
+	w, parts := GamingWatts(context.Background(), root, func(context.Context) (string, error) { return "", fmt.Errorf("none") })
+	if w != 220+88+60 || len(parts) != 3 {
+		t.Fatalf("%v W %v", w, parts)
+	}
+}
+
+func TestHouseholdPrice(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/country":
+			w.Write([]byte(`{"ip":"192.0.2.1","country":"gr"}`))
+		case r.URL.Query().Get("geo") == "EL":
+			w.Write([]byte(`{"value":{"0":0.2312},"dimension":{"time":{"category":{"index":{"2026-S1":0}}}}}`))
+		default:
+			w.Write([]byte(`{"value":{}}`))
+		}
+	}))
+	defer srv.Close()
+	CountryURL, EurostatURL = srv.URL+"/country", srv.URL+"/data"
+	dir := t.TempDir()
+	p, err := SuggestPrice(context.Background(), nil, dir)
+	if err != nil || p.Country != "GR" || p.PerKWh != 0.2312 || p.Period != "2026-S1" {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if info, err := os.Stat(filepath.Join(dir, "price.json")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("cache: %v %v", info, err)
+	}
+	if _, err := HouseholdPrice(context.Background(), nil, "US"); err == nil {
+		t.Fatal("no price published for US, but got one")
+	}
+}

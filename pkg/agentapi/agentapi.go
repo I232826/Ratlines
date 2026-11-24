@@ -181,6 +181,10 @@ type Server struct {
 	OnionConnect func(spec string) error
 	// ZK is the zero-knowledge cloud (nil: started without -zk-nodes).
 	ZK ZKControl
+	// Advice suggests what a machine costs to run while someone plays on
+	// it (GET /energy/advice): the owner's local electricity price and the
+	// machine's draw. Only the owner's own socket sees it.
+	Advice func(ctx context.Context) any
 }
 
 // GuardiansControl is recovery by guardians: whom this owner chose, whose
@@ -1028,6 +1032,14 @@ func (s *Server) Handler() http.Handler {
 		s.Autopanic.Cancel()
 		writeJSON(w, http.StatusOK, struct{}{})
 	})
+	mux.HandleFunc("GET /energy/advice", func(w http.ResponseWriter, r *http.Request) {
+		if s.Advice == nil {
+			http.Error(w, "not available here", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Advice(r.Context()))
+	})
+
 	mux.HandleFunc("GET /devices", func(w http.ResponseWriter, r *http.Request) {
 		n := s.Node.Network()
 		self := s.Node.Status().Name

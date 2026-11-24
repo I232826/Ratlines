@@ -36,6 +36,7 @@ import "C"
 import (
 	"encoding/json"
 	"sync"
+	_ "time/tzdata" // lending hours are in the owner's zone, also where the system has no zone files
 	"unsafe"
 
 	"ratlines/pkg/mobile"
