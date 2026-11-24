@@ -507,8 +507,12 @@ func (s *Server) gatewaysResource(device string) bool {
 // offers are refused whole (the old ones stay). Callers hold s.mu. It
 // reports whether anything changed.
 func (s *Server) mergeOffers(device string, o Offers) bool {
-	if len(o.Netshares) > 64 || len(o.Grants) > 256 {
+	if len(o.Netshares) > 64 || len(o.Grants) > 256 || len(o.Resources) > 4 {
 		return false
+	}
+	for i := range o.Resources {
+		// A machine shares only itself.
+		o.Resources[i].Device, o.Resources[i].OfferedBy = device, device
 	}
 	for i := range o.Netshares {
 		o.Netshares[i].OfferedBy = device
@@ -520,7 +524,13 @@ func (s *Server) mergeOffers(device string, o Offers) bool {
 		return false
 	}
 	np := s.net.Policy
-	np.Netshares, np.Grants = nil, nil
+	np.Netshares, np.Grants, np.Resources = nil, nil, nil
+	for _, r := range s.net.Policy.Resources {
+		if r.OfferedBy != device {
+			np.Resources = append(np.Resources, r)
+		}
+	}
+	np.Resources = append(np.Resources, o.Resources...)
 	for _, sh := range s.net.Policy.Netshares {
 		if sh.OfferedBy != device {
 			np.Netshares = append(np.Netshares, sh)
@@ -536,8 +546,8 @@ func (s *Server) mergeOffers(device string, o Offers) bool {
 	if np.Validate() != nil {
 		return false
 	}
-	old, _ := json.Marshal(struct{ A, B any }{s.net.Policy.Netshares, s.net.Policy.Grants})
-	now, _ := json.Marshal(struct{ A, B any }{np.Netshares, np.Grants})
+	old, _ := json.Marshal(struct{ A, B, C any }{s.net.Policy.Netshares, s.net.Policy.Grants, s.net.Policy.Resources})
+	now, _ := json.Marshal(struct{ A, B, C any }{np.Netshares, np.Grants, np.Resources})
 	if string(old) == string(now) {
 		return false
 	}

@@ -107,11 +107,11 @@ echo "=== nodes"
 # The laptop is where the desktop app (and its player) runs; it may be the
 # exit for its own jobs and play sessions.
 start laptop --sysctl net.ipv4.ip_forward=1 -v "$DEV/run:/run/ratlines" -- -control-socket /run/ratlines/agent.sock -control-owner "$(id -u)" -allow-exit \
-  -zk-nodes http://10.44.0.11:7070,http://10.44.0.12:7070 -zk-k 1 -zk-m 1
+  -zk-nodes http://10.44.0.11:7070,http://10.44.0.12:7070 -zk-k 1 -zk-m 1 -sandbox-user ratlines-guest
 mkdir -p "$DEV/srv"
 # srv measures its upkeep (a stand-in meter: always 150 W at the wall).
 echo '{"price_per_kwh":0.38,"meter":{"kind":"command","command":["echo","150"]},"wear":{"price":600,"years":4},"split":"even"}' > "$DEV/srv/energy.json"
-start srv --sysctl net.ipv4.ip_forward=1 -- -allow-exit -energy /state/energy.json
+start srv --sysctl net.ipv4.ip_forward=1 -- -allow-exit -energy /state/energy.json -sandbox-user ratlines-guest
 start phone
 start store1 -- -storage-dir /state/blobs -storage-listen 10.44.0.11:7070
 start store2 -- -storage-dir /state/blobs -storage-listen 10.44.0.12:7070

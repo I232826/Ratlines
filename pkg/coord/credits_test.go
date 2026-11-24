@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"ratlines/pkg/energy"
+	"ratlines/pkg/roles"
 )
 
 func TestPrepaidCredits(t *testing.T) {
@@ -60,4 +61,30 @@ func made0(t *testing.T, an *authNet) string {
 	}
 	t.Fatal("no charge")
 	return ""
+}
+
+func TestMachineSharesItself(t *testing.T) {
+	s := NewServer(testNetwork(), "", "")
+	spec := &roles.PlaySpec{Image: "localhost/ratlines-play:0"}
+	res := roles.Resource{Name: "pc-play", Device: "srv", Play: spec, Classes: []roles.Class{{Name: "owner", For: []string{roles.HostOwner}}, {Name: "guests", For: []string{"*"}}}}
+	s.mu.Lock()
+	changed := s.mergeOffers("pc", Offers{Resources: []roles.Resource{res}})
+	s.mu.Unlock()
+	r, ok := s.net.Policy.Resource("pc-play")
+	if !changed || !ok || r.Device != "pc" || r.OfferedBy != "pc" {
+		t.Fatalf("a machine shares only itself: %v %+v", changed, r)
+	}
+	// Another machine's announcement leaves it alone; its own can take it away.
+	s.mu.Lock()
+	s.mergeOffers("srv", Offers{})
+	s.mu.Unlock()
+	if _, ok := s.net.Policy.Resource("pc-play"); !ok {
+		t.Fatal("removed by another machine")
+	}
+	s.mu.Lock()
+	s.mergeOffers("pc", Offers{})
+	s.mu.Unlock()
+	if _, ok := s.net.Policy.Resource("pc-play"); ok {
+		t.Fatal("still shared after its machine stopped")
+	}
 }

@@ -703,6 +703,16 @@ pay a host ahead, and use draws it down.
 
 ## Exclusive resources: a shared gaming PC
 
+**Sharing your gaming PC** is your decision, made on the PC itself: in
+the desktop app's Sharing page (Gaming), or `PUT /offers/play` on its
+agent. Choose who may play (everyone in the network, or people you
+pick), the picture, hours per person a week, and whether others may
+play only while you offer it. You always come first on your own
+machine. The machine announces it like its other offers; nobody else —
+no coordinator, no admin — can change it. The machine's agent needs a
+sandbox user (`-sandbox-user`) and the play image.
+
+
 Some hardware only one person can use at a time. A **resource** in the
 policy names the machine, the netshares that reach it (for a gaming PC,
 Sunshine's ports on the PC itself) and who may book it, by priority class:

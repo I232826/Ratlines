@@ -62,6 +62,8 @@ type Announcement struct {
 type Offers struct {
 	Netshares []roles.Netshare `json:"netshares"`
 	Grants    []roles.Grant    `json:"grants"`
+	// Resources are this machine itself, shared by its owner (a gaming PC).
+	Resources []roles.Resource `json:"resources,omitempty"`
 	// Handouts are this machine's own, never announced: job exits for its
 	// owner's sandboxes on other hosts (COMPUTE.md).
 	Handouts []roles.Handout `json:"-"`

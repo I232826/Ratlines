@@ -27,7 +27,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
 try:  # play sessions need GStreamer; everything else works without it
     gi.require_version("Gst", "1.0")
@@ -1342,6 +1342,7 @@ class SharingPage(Page):
             return
         names = v.get("names") or {}
         grants = v.get("grants") or []
+        self.show_gaming(v, names)
 
         def grant_rows(share):
             out = []
@@ -1435,6 +1436,86 @@ class SharingPage(Page):
         self.show_ai()
         self.show_credits(names)
         self.show_onion()
+
+    QUALITIES = [("1080p, 60 fps", 1920, 1080, 60, 20000), ("1080p, 120 fps", 1920, 1080, 120, 30000),
+                 ("1440p, 60 fps", 2560, 1440, 60, 30000), ("4K, 30 fps", 3840, 2160, 30, 40000)]
+
+    def show_gaming(self, v, names):
+        """This machine shared for gaming: its owner decides, here."""
+        self.body.append(label("Gaming", ("section",)))
+        if not v.get("can_play"):
+            self.body.append(label("This machine doesn't run play sessions yet: its agent needs a sandbox user "
+                                   "(-sandbox-user) and the play image (play/Containerfile).", ("dim",), wrap=True))
+            return
+        play = v.get("play")
+        cur = (play or {}).get("play") or {}
+        self.body.append(label(("Others can book this machine and play on it, in a sandbox, with their own Steam. "
+                                "You always come first on it.") if play else
+                               "Let others play on this machine when you don't: they book it, play in a sandbox with their "
+                               "own Steam and saves, and you always come first.", ("dim",), wrap=True))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        name = Adw.EntryRow(title="Name")
+        name.set_text((play or {}).get("name") or ((self.win.status or {}).get("name", "") + "-play"))
+        lst.append(name)
+        qual = Adw.ComboRow(title="Picture", model=Gtk.StringList.new([q[0] for q in self.QUALITIES]))
+        for i, q in enumerate(self.QUALITIES):
+            if (cur.get("width"), cur.get("height"), cur.get("fps")) == (q[1], q[2], q[3]):
+                qual.set_selected(i)
+        lst.append(qual)
+        everyone = Adw.SwitchRow(title="Everyone in the network", subtitle="Otherwise only the people you pick below")
+        everyone.set_active("*" in ((play or {}).get("for") or ["*"]))
+        lst.append(everyone)
+        only_offered = Adw.SwitchRow(title="Only while I offer it", subtitle="Others play only when you switched it on, never while you're at it")
+        only_offered.set_active(bool((play or {}).get("only_when_offered", True)))
+        lst.append(only_offered)
+        hours = Adw.SpinRow.new_with_range(0, 168, 1)
+        hours.set_title("Hours per person a week")
+        hours.set_subtitle("0: no limit")
+        hours.set_value((play or {}).get("weekly_hours") or 0)
+        lst.append(hours)
+        perf = Adw.SwitchRow(title="Full GPU clocks while someone plays", subtitle="Sharper and smoother; costs you more power")
+        perf.set_active(bool(cur.get("performance")))
+        lst.append(perf)
+        self.body.append(lst)
+
+        people = sorted((o, n) for o, n in names.items() if o.startswith(("login:", "user:")) and o != v.get("me"))
+        chosen = set((play or {}).get("for") or [])
+        checks = []
+        if people:
+            pick = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            pick.add_css_class("boxed-list")
+            for o, n in people:
+                row = Adw.ActionRow(title=GLib.markup_escape_text(n))
+                chk = Gtk.CheckButton(active=o in chosen, valign=Gtk.Align.CENTER)
+                row.add_prefix(chk)
+                row.set_activatable_widget(chk)
+                checks.append((o, chk))
+                pick.append(row)
+            everyone.bind_property("active", pick, "sensitive", GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.INVERT_BOOLEAN)
+            self.body.append(pick)
+
+        def save(*_):
+            q = self.QUALITIES[qual.get_selected()]
+            who = ["*"] if everyone.get_active() else [o for o, c in checks if c.get_active()]
+            if not who:
+                self.win.toast("Pick who may play")
+                return
+            spec = dict(cur)
+            spec.update({"width": q[1], "height": q[2], "fps": q[3], "bitrate": q[4], "performance": perf.get_active()})
+            body = {"name": name.get_text().strip(), "for": who, "only_when_offered": only_offered.get_active(),
+                    "weekly_hours": hours.get_value(), "play": spec}
+            self.act("PUT", "/offers/play", body, ok="Shared for gaming" if not play else "Updated")
+
+        row = Gtk.Box(spacing=8)
+        b = pill_button("Update" if play else "Share it for gaming", primary=True)
+        b.connect("clicked", save)
+        row.append(b)
+        if play:
+            stop = pill_button("Stop sharing", danger=True)
+            stop.connect("clicked", lambda *_: self.act("PUT", "/offers/play", None, ok="No longer shared"))
+            row.append(stop)
+        self.body.append(row)
 
     def show_onion(self):
         o = getattr(self, "onion", None) or {}

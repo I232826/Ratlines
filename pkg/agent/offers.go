@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -40,6 +41,9 @@ type Offers struct {
 	// NoCredit are owners without prepaid credit with this machine (nil:
 	// credits are off); every grant stops serving them.
 	NoCredit func() map[string]bool
+	// CanPlay: this machine runs play sessions (the agent has a sandbox
+	// user), so its owner can share it for gaming.
+	CanPlay bool
 
 	mu    sync.Mutex
 	state offersFile
@@ -54,6 +58,8 @@ type offersFile struct {
 	JobExits []roles.Handout `json:"job_exits,omitempty"`
 	// Compute is what this machine offers for others' jobs (nil: none).
 	Compute *ComputeOffer `json:"compute,omitempty"`
+	// Play: this machine shared for gaming by its owner (nil: not shared).
+	Play *PlayOffer `json:"play,omitempty"`
 	// Usage: day ("2006-01-02") → grantee → bytes.
 	Usage map[string]map[string]int64 `json:"usage"`
 }
@@ -132,6 +138,9 @@ func (o *Offers) current(now time.Time) *coord.Offers {
 			sort.Strings(g.Exhausted)
 		}
 		out.Grants = append(out.Grants, g)
+	}
+	if p := o.state.Play; p != nil {
+		out.Resources = append(out.Resources, p.Resource(self))
 	}
 	return out
 }
@@ -224,6 +233,10 @@ type OfferView struct {
 	Netshares []roles.Netshare `json:"netshares"`
 	Grants    []GrantView      `json:"grants"`
 	Compute   *ComputeOffer    `json:"compute,omitempty"`
+	Play      *PlayOffer       `json:"play,omitempty"`
+	CanPlay   bool             `json:"can_play"`
+	// Me is this machine's owner (who always comes first on it).
+	Me string `json:"me,omitempty"`
 	// Names maps grantees' owner IDs to how people see them.
 	Names map[string]string `json:"names"`
 }
@@ -245,7 +258,10 @@ func (o *Offers) View() OfferView {
 		m := d.Member()
 		members[roles.MemberKey(m)] = m
 	}
-	v := OfferView{Netshares: []roles.Netshare{}, Grants: []GrantView{}, Compute: o.state.Compute, Names: OwnerNames(o.n)}
+	v := OfferView{Netshares: []roles.Netshare{}, Grants: []GrantView{}, Compute: o.state.Compute, Play: o.state.Play, CanPlay: o.CanPlay, Names: OwnerNames(o.n)}
+	if me, ok := o.n.Network().Device(o.n.Status().Name); ok {
+		v.Me = me.Owner
+	}
 	for _, sh := range cur.Netshares {
 		if sh.Name != jobExitShare(o.n.Status().Name) { // internal: jobs' exits
 			v.Netshares = append(v.Netshares, sh)
@@ -599,6 +615,17 @@ func JobNetFrom(je JobExit) (mesh.JobNet, error) {
 	return jn, nil
 }
 
+func (a offersAPI) SetPlay(raw json.RawMessage) error {
+	var p *PlayOffer
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return a.o.SetPlay(nil) // stop sharing
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return fmt.Errorf("%w: %v", ErrBadOffer, err)
+	}
+	return a.o.SetPlay(p)
+}
+
 func (a offersAPI) SetCompute(raw json.RawMessage) error {
 	var c *ComputeOffer
 	if err := json.Unmarshal(raw, &c); err != nil {
@@ -619,4 +646,56 @@ func (o *Offers) GrantedFor(share string, m roles.Member) bool {
 		}
 	}
 	return false
+}
+
+// PlayOffer is this machine shared for gaming, as its owner set it up on
+// the machine: nobody else decides about it.
+type PlayOffer struct {
+	Name string `json:"name"`
+	// For: who may book it besides the owner (owner IDs, roles, "*").
+	For []string `json:"for"`
+	// OnlyWhenOffered: others may play only while the owner switched
+	// "offer" on, and never while someone is at the machine.
+	OnlyWhenOffered bool `json:"only_when_offered,omitempty"`
+	// WeeklyHours caps what one person may book a week (0: no cap).
+	WeeklyHours       float64        `json:"weekly_hours,omitempty"`
+	MaxSessionMinutes int            `json:"max_session_minutes,omitempty"`
+	Play              roles.PlaySpec `json:"play"`
+}
+
+// Resource is the offer as the network books it: the owner first, then
+// whoever they chose.
+func (p PlayOffer) Resource(self string) roles.Resource {
+	spec := p.Play
+	return roles.Resource{Name: p.Name, Device: self, Volunteer: p.OnlyWhenOffered, MaxSessionMinutes: p.MaxSessionMinutes,
+		Play: &spec, Classes: []roles.Class{
+			{Name: "owner", For: []string{roles.HostOwner}},
+			{Name: "guests", For: p.For, WeeklyHours: p.WeeklyHours},
+		}}
+}
+
+// SetPlay shares this machine for gaming (nil stops sharing it).
+func (o *Offers) SetPlay(p *PlayOffer) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if p != nil {
+		if !o.CanPlay {
+			return fmt.Errorf("%w: this machine doesn't run play sessions (start its agent with -sandbox-user and load the play image)", ErrBadOffer)
+		}
+		if p.Name == "" {
+			p.Name = o.n.Status().Name + "-play"
+		}
+		if len(p.For) == 0 {
+			return fmt.Errorf("%w: who may play on it?", ErrBadOffer)
+		}
+		if p.Play.Image == "" {
+			p.Play.Image = "localhost/ratlines-play:0"
+		}
+		pol := roles.Policy{Roles: o.n.Network().Policy.Roles, Resources: []roles.Resource{p.Resource(o.n.Status().Name)}}
+		if err := pol.Validate(); err != nil {
+			return fmt.Errorf("%w: %v", ErrBadOffer, err)
+		}
+	}
+	o.state.Play = p
+	return o.saveAndSync()
 }

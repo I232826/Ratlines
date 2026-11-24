@@ -41,6 +41,9 @@ type Resource struct {
 	// Play makes it a cloud-gaming machine: whoever holds it gets a play
 	// session (COMPUTE.md) in a container on it.
 	Play *PlaySpec `json:"play,omitempty"`
+	// OfferedBy is set when the machine itself announced the resource:
+	// its owner shared it from the machine, and only the machine changes it.
+	OfferedBy string `json:"offered_by,omitempty"`
 }
 
 // PlaySpec is how a resource's play sessions run.
