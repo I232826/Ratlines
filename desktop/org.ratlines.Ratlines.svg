@@ -1,5 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="#141414"/>
-  <g fill="#F2ECDF"><circle cx="104.00" cy="64.00" r="4.2"/><circle cx="102.64" cy="74.35" r="4.2"/><circle cx="98.64" cy="84.00" r="4.2"/><circle cx="92.28" cy="92.28" r="4.2"/><circle cx="84.00" cy="98.64" r="4.2"/><circle cx="74.35" cy="102.64" r="4.2"/><circle cx="64.00" cy="104.00" r="4.2"/><circle cx="53.65" cy="102.64" r="4.2"/><circle cx="44.00" cy="98.64" r="4.2"/><circle cx="35.72" cy="92.28" r="4.2"/><circle cx="29.36" cy="84.00" r="4.2"/><circle cx="25.36" cy="74.35" r="4.2"/><circle cx="24.00" cy="64.00" r="4.2"/><circle cx="25.36" cy="53.65" r="4.2"/><circle cx="29.36" cy="44.00" r="4.2"/><circle cx="35.72" cy="35.72" r="4.2"/><circle cx="44.00" cy="29.36" r="4.2"/><circle cx="53.65" cy="25.36" r="4.2"/><circle cx="64.00" cy="24.00" r="4.2"/><circle cx="74.35" cy="25.36" r="4.2"/><circle cx="84.00" cy="29.36" r="4.2"/><circle cx="92.28" cy="35.72" r="4.2"/><circle cx="98.64" cy="44.00" r="4.2"/><circle cx="102.64" cy="53.65" r="4.2"/></g>
-  <circle cx="64" cy="64" r="13" fill="#EA5A48"/>
-</svg>
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ratlines App-Icon Variante B" style="display:block"><rect width="1024" height="1024" fill="#151413"/><g transform="translate(512 512) scale(1.08) translate(-516 -578)">
+<g stroke="#F2ECDF" stroke-width="16" stroke-linecap="round" fill="none">
+<path d="M300 668 L215 705 L160 640 L205 575 L160 510"/></g>
+<g fill="#F2ECDF"><circle cx="215" cy="705" r="21"/><circle cx="160" cy="640" r="21"/><circle cx="205" cy="575" r="21"/></g>
+<circle cx="160" cy="510" r="24" fill="#151413" stroke="#F2ECDF" stroke-width="14"/>
+<path fill="#F2ECDF" d="M290 640 C290 520 400 430 540 430 C610 430 660 450 700 480 C770 515 840 560 885 605 C897 616 893 628 880 631 C820 642 770 652 730 662 C680 690 620 700 560 700 L340 700 C310 700 290 675 290 640 Z"/>
+<rect x="385" y="690" width="44" height="34" rx="14" fill="#F2ECDF"/><rect x="620" y="690" width="44" height="34" rx="14" fill="#F2ECDF"/>
+<path d="M598 424 C585 520 590 610 612 706" stroke="#151413" stroke-width="14" fill="none"/>
+<circle cx="682" cy="478" r="40" fill="#F2ECDF" stroke="#151413" stroke-width="14"/>
+<circle cx="782" cy="552" r="12" fill="#151413"/>
+<path fill="#151413" d="M525 572 m-30 0 a30 30 0 1 1 60 0 a30 30 0 0 1 -14 25 l12 64 h-56 l12 -64 a30 30 0 0 1 -14 -25 z"/>
+</g></svg>
