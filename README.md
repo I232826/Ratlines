@@ -717,12 +717,16 @@ of each machine shared with you, with everyone's bookings (yours, the
 owner's, others'). Click a free time to book it, your own booking to
 cancel it.
 
+**No gaps while nobody else wants it:** a session simply goes on at its
+end (another turn, or the longest session) as long as nobody else is in
+line and no one else's booking follows; idle sessions still end.
+
 **Taking turns:** the owner can share a machine in turns (say 2 hours).
-Nobody but the owner holds it longer than a turn in one go; people get
-in line, and when the machine is free the first in line gets the next
-turn automatically. After your turn you can get back in line for
-another; your own bookings stay a turn apart, so others get theirs in
-between.
+While others wait, nobody but the owner holds it longer than a turn in
+one go: people get in line, and when the machine is free the first in
+line gets the next turn automatically. After your turn you can get back
+in line for another; while others wait, your own bookings stay a turn
+apart, so they get theirs in between.
 
 
 Some hardware only one person can use at a time. A **resource** in the

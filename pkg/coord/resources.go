@@ -114,6 +114,9 @@ func (s *Server) refreshHolds(now time.Time) bool {
 	}
 	s.net.Bookings = keep
 	for _, r := range s.net.Policy.Resources {
+		if s.extendIfUnwanted(r, now) {
+			changed = true
+		}
 		if s.serveLine(r, now) {
 			changed = true
 		}
@@ -466,10 +469,11 @@ func (s *Server) book(p *principal, resource string, from time.Time, minutes int
 			return roles.Booking{}, http.StatusBadRequest, "a turn is at most " + turn.String()
 		}
 		until := from.Add(length)
+		othersWait := slices.ContainsFunc(s.net.Line, func(e LineEntry) bool { return e.Resource == res.Name && e.Owner != owner })
 		for _, b := range s.net.Bookings {
-			if b.Resource == res.Name && b.Owner == owner && b.Ended == nil &&
+			if othersWait && b.Resource == res.Name && b.Owner == owner && b.Ended == nil &&
 				b.Until.Add(turn).After(from) && until.Add(turn).After(b.From) {
-				return roles.Booking{}, http.StatusConflict, "your turns stay one turn apart, so others get theirs in between (or get in line)"
+				return roles.Booking{}, http.StatusConflict, "others are waiting: your turns stay one turn apart, so they get theirs in between"
 			}
 		}
 	}
@@ -666,6 +670,51 @@ func (s *Server) serveLine(r roles.Resource, now time.Time) bool {
 		s.net.Line = slices.Delete(s.net.Line, i, i+1)
 		s.net.Bookings = append(s.net.Bookings, roles.Booking{ID: newBookingID(), Resource: r.Name, Owner: e.Owner, Class: e.Class,
 			From: now, Until: next, Created: now})
+		return true
+	}
+	return false
+}
+
+// extendWindow is how close to its end a session is extended.
+const extendWindow = 2 * time.Minute
+
+// extendIfUnwanted keeps a session going while nobody else wants the
+// machine: shortly before it ends, if nobody else waits in line and no
+// one else's booking follows, it gets another block (a turn, or the
+// longest session), cut short by the next booking. Callers hold s.mu.
+func (s *Server) extendIfUnwanted(r roles.Resource, now time.Time) bool {
+	block := r.MaxSession()
+	if r.TurnMinutes > 0 {
+		block = time.Duration(r.TurnMinutes) * time.Minute
+	}
+	for i, b := range s.net.Bookings {
+		if b.Resource != r.Name || !b.Active(now) || b.Until.Sub(now) > extendWindow {
+			continue
+		}
+		if slices.ContainsFunc(s.net.Line, func(e LineEntry) bool { return e.Resource == r.Name && e.Owner != b.Owner }) {
+			return false // someone else waits: the turn ends
+		}
+		until := b.Until.Add(block)
+		for _, o := range s.net.Bookings {
+			if o.Resource == r.Name && o.ID != b.ID && o.Ended == nil && o.Until.After(b.Until) && o.From.Before(until) {
+				if o.Owner != b.Owner && !o.From.After(b.Until) {
+					return false // someone else's booking starts right then
+				}
+				if o.Owner != b.Owner {
+					until = o.From
+				}
+			}
+		}
+		ci := classIndex(r, b.Class)
+		if ci >= 0 {
+			if c := r.Classes[ci]; c.WeeklyHours > 0 && s.bookedHours(r, b.Owner, c.Name, now)+until.Sub(b.Until).Hours() > c.WeeklyHours+1e-9 {
+				return false // the week's hours are used up
+			}
+		}
+		if until.Sub(b.Until) < time.Minute {
+			return false
+		}
+		s.net.Bookings[i].Until = until
 		return true
 	}
 	return false

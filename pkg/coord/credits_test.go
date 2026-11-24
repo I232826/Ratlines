@@ -118,11 +118,49 @@ func TestTakingTurns(t *testing.T) {
 	if h, _ := s.net.Policy.HoldOf("game"); h.Owner != "login:rafe" || h.Since.Before(later.Add(-time.Second)) {
 		t.Fatalf("second turn: %+v", h)
 	}
-	// A booking right after one's own turn is refused: others get theirs in between.
+	// While someone else waits, a booking right after one's own turn is refused.
+	s.mu.Lock()
+	s.net.Line = append(s.net.Line, LineEntry{Resource: "game", Owner: "login:eve", Class: "guests", Since: later})
+	s.mu.Unlock()
 	if _, st, _ := s.book(&principal{device: "pc"}, "game", later.Add(125*time.Minute), 60, later); st != 409 {
 		t.Fatalf("back to back: %d", st)
 	}
 	if _, st, msg := s.book(&principal{device: "pc"}, "game", later.Add(245*time.Minute), 60, later); st != 200 {
 		t.Fatalf("a turn later: %d %s", st, msg)
+	}
+}
+
+func TestNoGapsWhileNobodyElseWants(t *testing.T) {
+	an, _, _ := lostNet(t)
+	s := an.srv
+	s.mu.Lock()
+	s.mergeOffers("eve-pc", Offers{Resources: []roles.Resource{{Name: "game", Play: &roles.PlaySpec{Image: "i"}, TurnMinutes: 120, IdleReleaseMinutes: -1,
+		Classes: []roles.Class{{Name: "owner", For: []string{roles.HostOwner}}, {Name: "guests", For: []string{"*"}}}}}})
+	s.mu.Unlock()
+	wantStatus(t, "rafe gets in line", an.as("pc", "POST", "/v1/bookings", map[string]any{"resource": "game", "line": true}), 200)
+	start := time.Now()
+	// Nobody else wants it: near the end of each turn it simply goes on.
+	for _, at := range []time.Duration{119, 239, 359} {
+		s.RefreshHolds(start.Add(at * time.Minute))
+		if h, _ := s.net.Policy.HoldOf("game"); h.Owner != "login:rafe" || !h.Until.After(start.Add((at+60)*time.Minute)) {
+			t.Fatalf("at %d min: %+v", at, h)
+		}
+	}
+	// Back-to-back bookings are fine while nobody else waits.
+	if _, st, msg := s.book(&principal{device: "laptop"}, "game", start.Add(500*time.Minute), 60, start.Add(400*time.Minute)); st != 200 {
+		t.Fatalf("back to back with nobody waiting: %d %s", st, msg)
+	}
+	// Someone gets in line: the current turn ends at its end, not later.
+	s.mu.Lock()
+	s.net.Line = append(s.net.Line, LineEntry{Resource: "game", Owner: "login:eve", Class: "guests", Since: start})
+	s.mu.Unlock()
+	h, _ := s.net.Policy.HoldOf("game")
+	s.RefreshHolds(h.Until.Add(-time.Minute))
+	if h2, _ := s.net.Policy.HoldOf("game"); !h2.Until.Equal(h.Until) {
+		t.Fatalf("extended although eve waits: %v → %v", h.Until, h2.Until)
+	}
+	s.RefreshHolds(h.Until.Add(time.Second))
+	if h3, _ := s.net.Policy.HoldOf("game"); h3.Owner != "login:eve" {
+		t.Fatalf("eve's turn: %+v", h3)
 	}
 }
