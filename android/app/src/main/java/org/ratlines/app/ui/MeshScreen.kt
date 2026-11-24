@@ -31,7 +31,7 @@ fun MeshScreen(vm: RatVM, onConnect: () -> Unit) {
     LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SwarmMark(36.dp)
+                AppMark(36.dp)
                 Column(Modifier.weight(1f)) {
                     Text("ratlines", fontFamily = Fonts.Display, fontWeight = FontWeight.Bold, fontSize = 24.sp)
                     Eyebrow("safe not secret")

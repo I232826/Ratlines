@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Ratlines icon: a cream rat with a keyhole on dark ground (desktop/org.ratlines.Ratlines.svg). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#151413" android:pathData="M10.5,0h27.0a10.5,10.5 0 0,1 10.5,10.5v27.0a10.5,10.5 0 0,1 -10.5,10.5h-27.0a10.5,10.5 0 0,1 -10.5,-10.5v-27.0a10.5,10.5 0 0,1 10.5,-10.5z"/>
+    <group android:translateX="24.0" android:translateY="24.0" android:scaleX="0.0459375" android:scaleY="0.0459375">
+    <group android:translateX="-516" android:translateY="-578">
+        <path android:pathData="M300,668 L215,705 L160,640 L205,575 L160,510" android:strokeColor="#F2ECDF" android:strokeWidth="16" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+        <path android:pathData="M194,705a21,21 0 1,0 42,0a21,21 0 1,0 -42,0zM139,640a21,21 0 1,0 42,0a21,21 0 1,0 -42,0zM184,575a21,21 0 1,0 42,0a21,21 0 1,0 -42,0z" android:fillColor="#F2ECDF"/>
+        <path android:pathData="M136,510a24,24 0 1,0 48,0a24,24 0 1,0 -48,0z" android:fillColor="#151413" android:strokeColor="#F2ECDF" android:strokeWidth="14"/>
+        <path android:pathData="M290 640 C290 520 400 430 540 430 C610 430 660 450 700 480 C770 515 840 560 885 605 C897 616 893 628 880 631 C820 642 770 652 730 662 C680 690 620 700 560 700 L340 700 C310 700 290 675 290 640 Z" android:fillColor="#F2ECDF"/>
+        <path android:pathData="M399,690h16a14,14 0 0,1 14,14v6a14,14 0 0,1 -14,14h-16a14,14 0 0,1 -14,-14v-6a14,14 0 0,1 14,-14zM634,690h16a14,14 0 0,1 14,14v6a14,14 0 0,1 -14,14h-16a14,14 0 0,1 -14,-14v-6a14,14 0 0,1 14,-14z" android:fillColor="#F2ECDF"/>
+        <path android:pathData="M598 424 C585 520 590 610 612 706" android:strokeColor="#151413" android:strokeWidth="14"/>
+        <path android:pathData="M642,478a40,40 0 1,0 80,0a40,40 0 1,0 -80,0z" android:fillColor="#F2ECDF" android:strokeColor="#151413" android:strokeWidth="14"/>
+        <path android:pathData="M770,552a12,12 0 1,0 24,0a12,12 0 1,0 -24,0z" android:fillColor="#151413"/>
+        <path android:pathData="M525 572 m-30 0 a30 30 0 1 1 60 0 a30 30 0 0 1 -14 25 l12 64 h-56 l12 -64 a30 30 0 0 1 -14 -25 z" android:fillColor="#151413"/>
+    </group>
+    </group>
+</vector>

@@ -1,7 +1,6 @@
 package org.ratlines.app.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -24,28 +23,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
+import org.ratlines.app.R
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.cos
-import kotlin.math.sin
 
-/** The Burrowkin swarm ring: a dotted circle around a red centre. */
+/** The Ratlines icon: the rat with a keyhole, in its rounded square. */
 @Composable
-fun SwarmMark(size: Dp = 34.dp) {
-    val p = LocalPalette.current
-    Canvas(Modifier.size(size)) {
-        val r = this.size.minDimension / 2 - 3.dp.toPx()
-        val dot = (this.size.minDimension / 22).coerceAtLeast(1.4.dp.toPx())
-        for (i in 0 until 24) {
-            val a = 2 * Math.PI * i / 24
-            drawCircle(p.text, dot, Offset(center.x + r * cos(a).toFloat(), center.y + r * sin(a).toFloat()))
-        }
-        drawCircle(p.red, this.size.minDimension / 9, center)
-    }
+fun AppMark(size: Dp = 34.dp) {
+    Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(size))
 }
 
 @Composable

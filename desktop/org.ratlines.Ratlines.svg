@@ -1,4 +1,4 @@
-<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ratlines App-Icon Variante B" style="display:block"><rect width="1024" height="1024" fill="#151413"/><g transform="translate(512 512) scale(1.08) translate(-516 -578)">
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ratlines App-Icon Variante B" style="display:block"><rect x="32" y="32" width="960" height="960" rx="216" fill="#151413"/><g transform="translate(512 512) scale(1.0) translate(-516 -578)">
 <g stroke="#F2ECDF" stroke-width="16" stroke-linecap="round" fill="none">
 <path d="M300 668 L215 705 L160 640 L205 575 L160 510"/></g>
 <g fill="#F2ECDF"><circle cx="215" cy="705" r="21"/><circle cx="160" cy="640" r="21"/><circle cx="205" cy="575" r="21"/></g>

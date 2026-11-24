@@ -16,7 +16,7 @@ import org.ratlines.app.RatVM
 @Composable
 fun LockedScreen(vm: RatVM) {
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        SwarmMark(40.dp)
+        AppMark(40.dp)
         Text("This phone's keys can't be opened", style = MaterialTheme.typography.headlineMedium)
         Dim("They're sealed with a key in this phone's secure hardware, and that key is gone — for example because the app's data was copied from another phone, or its keystore was reset. Nobody can use them now.")
         Dim("Start over to get new keys, then join the network again. If the old identity might still be in use somewhere, revoke it from an admin device.")

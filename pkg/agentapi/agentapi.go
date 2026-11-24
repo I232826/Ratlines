@@ -32,7 +32,9 @@ import (
 	"time"
 
 	"ratlines/pkg/cert"
+	"ratlines/pkg/coord"
 	"ratlines/pkg/node"
+	"ratlines/pkg/roles"
 )
 
 // Room is a chat room, the same shape in both modes.
@@ -65,6 +67,42 @@ type Device struct {
 	Quarantined bool     `json:"quarantined,omitempty"`
 	// Owner is "username #1234-5678" (empty if the certificate names none).
 	Owner string `json:"owner,omitempty"`
+	// Mine: the same owner as this device.
+	Mine bool `json:"mine,omitempty"`
+	// Gives is what this device may use on it: "play", "compute",
+	// "storage", "services".
+	Gives []string `json:"gives,omitempty"`
+}
+
+// gives is what me may use on device d.
+func gives(n coord.Network, d coord.Device, me coord.Device) []string {
+	if d.Name == me.Name {
+		return nil
+	}
+	now := time.Now()
+	m := me.Member()
+	var out []string
+	for _, r := range n.Policy.Resources {
+		if r.Device == d.Name && r.Play != nil && (r.ClassOf(m, d.Owner) >= 0 || (me.Owner != "" && me.Owner == d.Owner)) {
+			out = append(out, "play")
+			break
+		}
+	}
+	for _, kind := range []struct{ share, name string }{{roles.ComputeShare, "compute"}, {roles.StorageShare, "storage"}} {
+		for _, g := range n.Policy.Grants {
+			if g.Share == kind.share && g.IssuedBy == d.Name && g.Valid(m, now) {
+				out = append(out, kind.name)
+				break
+			}
+		}
+	}
+	for _, sh := range n.Policy.Netshares {
+		if sh.Via == d.Name && n.Policy.ShareUsable(sh, m, d.Owner) {
+			out = append(out, "services")
+			break
+		}
+	}
+	return out
 }
 
 // Chat is the chat backend: the local replica (decentralized) or the
@@ -993,11 +1031,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /devices", func(w http.ResponseWriter, r *http.Request) {
 		n := s.Node.Network()
 		self := s.Node.Status().Name
+		me, _ := n.Device(self)
 		out := []Device{}
 		for _, d := range n.Devices {
 			out = append(out, Device{Name: d.Name, MeshIP: d.MeshIP, Roles: d.Roles, PublicKey: d.PublicKey, Endpoint: d.Endpoint,
 				Self: d.Name == self, Revoked: n.IsRevoked(d.PublicKey), Quarantined: n.IsQuarantined(d.PublicKey),
-				Owner: cert.Owner{ID: d.Owner, Name: d.OwnerName}.String()})
+				Owner: cert.Owner{ID: d.Owner, Name: d.OwnerName}.String(), Mine: d.Name == self || (d.Owner != "" && d.Owner == me.Owner),
+				Gives: gives(n, d, me)})
 		}
 		// A quarantined device that has gone quiet drops out of the
 		// device list; it's still quarantined, so still show it.

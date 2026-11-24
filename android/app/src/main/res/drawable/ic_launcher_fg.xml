@@ -1,5 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Ratlines icon: a cream rat with a keyhole on dark ground (desktop/org.ratlines.Ratlines.svg). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#F2ECDF" android:pathData="M75.50,54.00a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M74.68,60.21a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M72.28,66.00a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M68.47,70.97a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M63.50,74.78a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M57.71,77.18a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M51.50,78.00a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M45.29,77.18a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M39.50,74.78a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M34.53,70.97a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M30.72,66.00a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M28.32,60.21a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M27.50,54.00a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M28.32,47.79a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M30.72,42.00a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M34.53,37.03a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M39.50,33.22a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M45.29,30.82a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M51.50,30.00a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M57.71,30.82a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M63.50,33.22a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M68.47,37.03a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M72.28,42.00a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0M74.68,47.79a2.5,2.5 0 1,0 5.0,0a2.5,2.5 0 1,0 -5.0,0"/>
-    <path android:fillColor="#EA5A48" android:pathData="M46.5,54a7.5,7.5 0 1,0 15.0,0a7.5,7.5 0 1,0 -15.0,0"/>
+    <group android:translateX="54.0" android:translateY="54.0" android:scaleX="0.078" android:scaleY="0.078">
+    <group android:translateX="-516" android:translateY="-578">
+        <path android:pathData="M300,668 L215,705 L160,640 L205,575 L160,510" android:strokeColor="#F2ECDF" android:strokeWidth="16" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+        <path android:pathData="M194,705a21,21 0 1,0 42,0a21,21 0 1,0 -42,0zM139,640a21,21 0 1,0 42,0a21,21 0 1,0 -42,0zM184,575a21,21 0 1,0 42,0a21,21 0 1,0 -42,0z" android:fillColor="#F2ECDF"/>
+        <path android:pathData="M136,510a24,24 0 1,0 48,0a24,24 0 1,0 -48,0z" android:fillColor="#151413" android:strokeColor="#F2ECDF" android:strokeWidth="14"/>
+        <path android:pathData="M290 640 C290 520 400 430 540 430 C610 430 660 450 700 480 C770 515 840 560 885 605 C897 616 893 628 880 631 C820 642 770 652 730 662 C680 690 620 700 560 700 L340 700 C310 700 290 675 290 640 Z" android:fillColor="#F2ECDF"/>
+        <path android:pathData="M399,690h16a14,14 0 0,1 14,14v6a14,14 0 0,1 -14,14h-16a14,14 0 0,1 -14,-14v-6a14,14 0 0,1 14,-14zM634,690h16a14,14 0 0,1 14,14v6a14,14 0 0,1 -14,14h-16a14,14 0 0,1 -14,-14v-6a14,14 0 0,1 14,-14z" android:fillColor="#F2ECDF"/>
+        <path android:pathData="M598 424 C585 520 590 610 612 706" android:strokeColor="#151413" android:strokeWidth="14"/>
+        <path android:pathData="M642,478a40,40 0 1,0 80,0a40,40 0 1,0 -80,0z" android:fillColor="#F2ECDF" android:strokeColor="#151413" android:strokeWidth="14"/>
+        <path android:pathData="M770,552a12,12 0 1,0 24,0a12,12 0 1,0 -24,0z" android:fillColor="#151413"/>
+        <path android:pathData="M525 572 m-30 0 a30 30 0 1 1 60 0 a30 30 0 0 1 -14 25 l12 64 h-56 l12 -64 a30 30 0 0 1 -14 -25 z" android:fillColor="#151413"/>
+    </group>
+    </group>
 </vector>
