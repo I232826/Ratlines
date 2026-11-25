@@ -32,7 +32,14 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	prefix := "10.44.0.0/24"
 	s.mu.RLock()
+	mine, known := 0, false
 	for _, d := range s.net.Devices {
+		if d.Owner == c.Owner && !s.net.IsRevoked(d.PublicKey) {
+			mine++
+		}
+		if d.Name == c.Name {
+			known = true
+		}
 		if d.Owner == c.Owner {
 			if a, err := netip.ParseAddr(d.MeshIP); err == nil {
 				if p, err := a.Prefix(24); err == nil {
@@ -42,6 +49,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mu.RUnlock()
+	if mine >= maxDevicesPerOwner && !known {
+		http.Error(w, "you have as many devices as one person may register yourself; revoke one first", http.StatusForbidden)
+		return
+	}
 	ip, err := s.Register(c.Name, c.PublicKey, c.Roles, "owner:"+c.Owner, prefix)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
@@ -49,3 +60,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSONResp(w, map[string]string{"mesh_ip": ip})
 }
+
+// maxDevicesPerOwner caps the devices one owner registers by themselves
+// (so nobody uses up the network's addresses).
+const maxDevicesPerOwner = 32

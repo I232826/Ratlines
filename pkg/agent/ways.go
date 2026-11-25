@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -149,6 +150,23 @@ func (e *ExitService) may(c *cert.Certificate) bool {
 
 var handoutNameRE = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
 
+// maxWaysPerDevice caps the ways out one device may hold here (one per
+// container of its owner's), so nobody uses up the addresses.
+const maxWaysPerDevice = 16
+
+// JobExitsWithPrefix counts this machine's job exits named so.
+func (o *Offers) JobExitsWithPrefix(prefix string) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := 0
+	for _, h := range o.state.JobExits {
+		if strings.HasPrefix(h.Name, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
 func (e *ExitService) handout(c *cert.Certificate, arg string) (any, int) {
 	name, host, _ := strings.Cut(arg, "@")
 	if e.Offers == nil {
@@ -165,6 +183,9 @@ func (e *ExitService) handout(c *cert.Certificate, arg string) (any, int) {
 		full = full[:64]
 	}
 	e.Offers.RemoveJobExit(full) // a fresh one each time it's asked for
+	if e.Offers.JobExitsWithPrefix("x-"+c.Name+"-") >= maxWaysPerDevice {
+		return fmt.Sprintf("%s has %d ways out here already", c.Name, maxWaysPerDevice), http.StatusTooManyRequests
+	}
 	je, err := e.Offers.AddJobExit(full)
 	if err != nil {
 		return err.Error(), http.StatusConflict

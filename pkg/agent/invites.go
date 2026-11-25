@@ -36,8 +36,10 @@ import (
 type Invites struct {
 	// claiming: invites this device is answering right now (by code ID).
 	claiming map[string]bool
-	// claimedBy: invites another of the owner's devices is answering.
+	// claimedBy: invites another of the owner's devices is answering, and
+	// since when (a claim that led nowhere lapses after two minutes).
 	claimedBy map[string]string
+	claimedAt map[string]time.Time
 
 	N        *node.Node
 	Src      *coord.HTTPSource // with a coordinator: the meeting point
@@ -124,7 +126,7 @@ func (iv *Invites) answer(req p2p.InviteRequest) p2p.InviteAnswer {
 		case !hmac.Equal([]byte(req.Join.MAC), []byte(code.JoinMAC(req.Join))):
 			return p2p.InviteAnswer{Error: "that's not the invite's secret"}
 		}
-		if by := iv.claimedBy[req.ID]; by != "" {
+		if by := iv.claimedBy[req.ID]; by != "" && time.Since(iv.claimedAt[req.ID]) < 2*time.Minute {
 			return p2p.InviteAnswer{Error: "that invite was used already"}
 		}
 		o, err := cert.LoadOwnerIdentity(iv.StateDir)
@@ -394,7 +396,7 @@ func (iv *Invites) claim(id string) bool {
 	cancel()
 	iv.mu.Lock()
 	delete(iv.claiming, id)
-	return ok && iv.claimedBy[id] == ""
+	return ok && (iv.claimedBy[id] == "" || time.Since(iv.claimedAt[id]) >= 2*time.Minute)
 }
 
 // claimed answers another of the owner's devices asking to answer an
@@ -411,12 +413,12 @@ func (iv *Invites) claimed(device, id string) any {
 	if iv.claiming[id] && iv.N != nil && iv.N.Status().Name < device {
 		return map[string]bool{"ok": false}
 	}
-	if by := iv.claimedBy[id]; by != "" && by != device {
+	if by := iv.claimedBy[id]; by != "" && by != device && time.Since(iv.claimedAt[id]) < 2*time.Minute {
 		return map[string]bool{"ok": false}
 	}
 	if iv.claimedBy == nil {
-		iv.claimedBy = map[string]string{}
+		iv.claimedBy, iv.claimedAt = map[string]string{}, map[string]time.Time{}
 	}
-	iv.claimedBy[id] = device
+	iv.claimedBy[id], iv.claimedAt[id] = device, time.Now()
 	return map[string]bool{"ok": true}
 }
