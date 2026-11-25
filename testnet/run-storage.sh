@@ -25,7 +25,7 @@ FAIL=0
 cleanup() {
   echo
   echo "--- cleaning up ---"
-  for c in coord $NODES; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
+  for c in coord $NODES alice-pc alice-phone; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
   docker network rm "$NET" >/dev/null 2>&1 || true
   docker run --rm -v "$WORK:/w" alpine:3.20 sh -c 'rm -rf /w/*' >/dev/null 2>&1
   rm -rf "$WORK"
@@ -134,6 +134,31 @@ P1=$(alices_piece)
 [ -n "$P1" ] && ok "srv knows whose pieces are whose" || bad "no owner recorded for alice's pieces"
 check "bob can't delete alice's piece" yes sh -c "[ \"\$(docker exec $P-bob curl -s -m 3 -o /dev/null -w '%{http_code}' -X DELETE http://10.44.0.1:7174/blobs/$P1)\" = 403 ]"
 check "her file is still whole" yes same alice secret.txt
+
+echo
+echo "=== alice loses her phone: her cloud gets a new key ==="
+docker exec -e RATLINES_PASSPHRASE= "$P-alice" ratlines-agent -state-dir /state -backup /state/id.backup >/dev/null 2>&1
+check "she saves her identity" yes docker exec "$P-alice" test -s /state/id.backup
+for d in alice-pc alice-phone; do
+  mkdir -p "$WORK/$d"
+  docker cp "$P-alice:/state/id.backup" "$WORK/$d.backup" >/dev/null
+  docker run --rm -v "$WORK:/w" alpine:3.20 cp "/w/$d.backup" "/w/$d/id.backup"
+  docker run --rm --network "$NET" -e RATLINES_PASSPHRASE= -v "$WORK/$d:/state" "$IMAGE" ratlines-agent -state-dir /state -restore-backup /state/id.backup -name "$d" >/dev/null 2>&1
+  docker run -d --name "$P-$d" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/$d:/state" "$IMAGE" \
+    ratlines-agent -name "$d" -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 -advertise "$P-$d:51820" -sync-interval 3s -relay=false >/dev/null
+done
+key() { docker run --rm -v "$WORK/$1:/state" "$IMAGE" sh -c 'od -An -tx1 /state/cloud.key | tr -d " \n"'; }
+lists() { docker exec "$P-$1" curl -sf --unix-socket /state/agent.sock http://agent/zk/files | grep -q secret.txt; }
+eventually "her PC (restored) opens her cloud" 90 lists alice-pc
+eventually "her phone (restored) too" 90 lists alice-phone
+OLD=$(key alice)
+check "she reports the phone lost" yes api alice POST /lost '{"device":"alice-phone"}'
+newkey() { [ "$(key alice)" != "$OLD" ]; }
+eventually "her laptop made a new cloud key" 30 newkey
+pcnew() { [ "$(key alice-pc)" = "$(key alice)" ]; }
+eventually "her PC fetched it from the laptop" 90 pcnew
+eventually "and still opens her cloud" 60 lists alice-pc
+check "the lost phone only has the old key" yes bash -c "[ '$(key alice-phone)' = '$OLD' ]"
 
 echo
 echo "=== withdrawing ==="

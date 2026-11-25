@@ -184,6 +184,9 @@ type Server struct {
 	// Identity is the owner's identity this device carries (pkg/vault):
 	// whether it has one, and its backup.
 	Identity IdentityControl
+	// DeviceGone is told when a device was reported lost or revoked from
+	// here (a new cloud key, when it was one of the owner's).
+	DeviceGone func(device, owner string)
 	// Invites: friends invited from this device (nil: needs a coordinator
 	// and the identity).
 	Invites InvitesControl
@@ -289,6 +292,9 @@ type IdentityControl interface {
 	// Backup is the identity as a file, locked with passphrase if one
 	// is given.
 	Backup(passphrase string) ([]byte, error)
+	// NewCloudKey gives the private cloud a new key (the owner's other
+	// devices fetch it).
+	NewCloudKey(ctx context.Context) error
 }
 
 // JobsControl runs this owner's jobs on other hosts.
@@ -657,7 +663,11 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
+		owner := s.ownerOf(req.Device)
 		v, err := s.Lost.Report(r.Context(), req.Device, req.Reason, req.ReportTo, req.ReportDNS)
+		if err == nil && s.DeviceGone != nil {
+			go s.DeviceGone(req.Device, owner)
+		}
 		reply(w, v, err)
 	})
 	mux.HandleFunc("POST /lost/resolve", func(w http.ResponseWriter, r *http.Request) {
@@ -1140,6 +1150,17 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, s.Identity.View())
 	})
+	mux.HandleFunc("POST /identity/new-cloud-key", func(w http.ResponseWriter, r *http.Request) {
+		if s.Identity == nil {
+			http.Error(w, "not available here", http.StatusNotFound)
+			return
+		}
+		if err := s.Identity.NewCloudKey(r.Context()); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /identity/backup", func(w http.ResponseWriter, r *http.Request) {
 		if s.Identity == nil {
 			http.Error(w, "not available here", http.StatusNotFound)
@@ -1239,7 +1260,14 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.HandleFunc("POST /devices/{name}/quarantine", safety(func(ctx context.Context, n string) error { return s.Safety.Quarantine(ctx, n) }))
 	mux.HandleFunc("POST /devices/{name}/restore", safety(func(ctx context.Context, n string) error { return s.Safety.Restore(ctx, n) }))
-	mux.HandleFunc("POST /devices/{name}/revoke", safety(func(ctx context.Context, n string) error { return s.Safety.Revoke(ctx, n) }))
+	mux.HandleFunc("POST /devices/{name}/revoke", safety(func(ctx context.Context, n string) error {
+		owner := s.ownerOf(n)
+		err := s.Safety.Revoke(ctx, n)
+		if err == nil && s.DeviceGone != nil {
+			go s.DeviceGone(n, owner)
+		}
+		return err
+	}))
 	mux.HandleFunc("POST /panic", func(w http.ResponseWriter, r *http.Request) {
 		if s.Safety == nil {
 			http.Error(w, "not available in this mode", http.StatusNotImplemented)
@@ -1368,4 +1396,13 @@ func trimSpace(s string) string {
 		s = s[:len(s)-1]
 	}
 	return s
+}
+
+// ownerOf is a device's owner in this device's view ("" if unknown).
+func (s *Server) ownerOf(device string) string {
+	if s.Node == nil {
+		return ""
+	}
+	d, _ := s.Node.Network().Device(device)
+	return d.Owner
 }

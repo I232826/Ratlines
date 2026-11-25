@@ -532,7 +532,8 @@ func main() {
 	api.Netshares = func() any { return agent.Netshares(n, *useExit) }
 	// Storage nodes may be hidden services ("http://<address>.onion").
 	api.Advice = func(ctx context.Context) any { return energyAdvice(ctx, dir) }
-	api.Identity = identityAPI{dir: dir, network: networkInfo(*server, *p2pConf)}
+	var cloudKeys *agent.CloudKeys
+	api.Identity = identityAPI{dir: dir, network: networkInfo(*server, *p2pConf), keys: &cloudKeys}
 	api.ZK = agent.NewZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second), func() []string { return agent.StorageNodes(n) })
 	resources = agent.NewResources(ctx, n, src, dir)
 	api.Resources = resources
@@ -632,6 +633,20 @@ func main() {
 			go settings.Run(ctx)
 			api.Settings = settings
 			(&agent.ExitService{Offers: offers, Siblings: sib}).Start()
+			// A new cloud key when one of the owner's devices is gone.
+			zkapi, _ := api.ZK.(*agent.ZKAPI)
+			cloudKeys = &agent.CloudKeys{Dir: dir, Siblings: sib, ZK: zkapi, Logger: logger}
+			cloudKeys.Start(ctx)
+			me := peer.DeviceCert().Owner
+			api.DeviceGone = func(device, owner string) {
+				if owner != "" && owner == me {
+					if err := cloudKeys.Rotate(context.Background()); err != nil {
+						logger.Warn("new cloud key", "err", err)
+					} else {
+						logger.Info("your private cloud has a new key", "because", device)
+					}
+				}
+			}
 			ways = &agent.Ways{N: n, Settings: settings, Offers: offers, Peer: peer, Logger: logger}
 			api.ExitCandidates = ways.Candidates
 		}

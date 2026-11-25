@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"ratlines/pkg/agent"
 	"ratlines/pkg/agentapi"
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
@@ -28,6 +29,14 @@ import (
 type identityAPI struct {
 	dir     string
 	network json.RawMessage // how to reach the network again
+	keys    **agent.CloudKeys
+}
+
+func (a identityAPI) NewCloudKey(ctx context.Context) error {
+	if a.keys == nil || *a.keys == nil {
+		return errors.New("a new cloud key needs your other devices in reach (and a network)")
+	}
+	return (*a.keys).Rotate(ctx)
 }
 
 func (a identityAPI) View() any {

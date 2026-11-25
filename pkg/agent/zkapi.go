@@ -90,3 +90,16 @@ func NewZKAPI(stateDir, nodes string, k, m int, client *http.Client, found func(
 	}
 	return &ZKAPI{s: s, static: ns, found: found}
 }
+
+// SetKey switches to a newer cloud key (another device of the owner made
+// it and re-encrypted the file list).
+func (z ZKAPI) SetKey(k *[32]byte) { z.s.SetKey(k) }
+
+// Rekey re-encrypts the file list with k (this device makes the new key).
+func (z ZKAPI) Rekey(ctx context.Context, k *[32]byte) error {
+	s, err := z.store()
+	if err != nil {
+		return err
+	}
+	return s.Rekey(ctx, k)
+}

@@ -112,51 +112,6 @@ fun OwesCard(vm: RatVM) {
     }
 }
 
-/** Shared machines (exclusive resources): who has one, book, release. */
-@Composable
-fun ResourcesCard(vm: RatVM) {
-    val rs by vm.resources.collectAsState()
-    LaunchedEffect(Unit) {
-        while (true) {
-            vm.loadResources()
-            delay(15_000)
-        }
-    }
-    if (rs.isEmpty()) return
-    BfCard {
-        Text("Shared machines", style = MaterialTheme.typography.titleLarge)
-        Dim("One person at a time. Book a slot; while it's yours, press Play (or connect to the address below).")
-        rs.forEach { r ->
-            val hold = r.optJSONObject("hold")
-            val mine = hold?.optBoolean("mine") == true
-            val state = when {
-                r.optBoolean("present") -> "someone is at it"
-                mine -> "yours until " + hhmm(hold!!.optString("until"))
-                hold != null -> "in use by ${hold.optString("who")} until " + hhmm(hold.optString("until"))
-                !r.optBoolean("offered") -> "not offered right now"
-                else -> "free"
-            }
-            Fact(r.optString("name"), state)
-            r.optJSONObject("play")?.let { pl ->
-                Dim("Play machine: ${pl.optInt("width", 1920)}×${pl.optInt("height", 1080)} at ${pl.optInt("fps", 60)} fps")
-            }
-            if (mine) {
-                r.optJSONArray("share_details").objects().forEach { sh ->
-                    Fact("connect to", sh.optString("address"))
-                }
-            }
-            if (mine && r.optJSONObject("play") != null) {
-                Primary("Play", { vm.play(r.optString("host"), r.optString("name")) })
-            }
-            val myBooking = r.optJSONArray("bookings").objects().firstOrNull { it.optBoolean("mine") }
-            if (myBooking != null) {
-                Secondary("Release", { vm.release(myBooking.optString("id")) }, danger = true)
-            } else if (r.optString("my_class").isNotEmpty()) {
-                Primary("Book 1 hour", { vm.book(r.optString("name"), 60) })
-            }
-        }
-    }
-}
 
 private fun hhmm(ts: String): String = runCatching {
     java.time.OffsetDateTime.parse(ts).atZoneSameInstant(java.time.ZoneId.systemDefault())

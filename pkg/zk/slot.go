@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/crypto/hkdf"
@@ -81,4 +83,44 @@ func (s *Store) findRoot(ctx context.Context) (rootRef, bool) {
 		return rootRef{}, false
 	}
 	return ref, true
+}
+
+// Rekey moves the store to newKey (a new cloud key, after a device that
+// had the old one was lost): the file list is encrypted anew and stored,
+// the old copy deleted, and the old key's slot emptied, so the old key
+// finds nothing any more. The files' own keys are inside the list, so
+// they're protected with it; their pieces stay as they are.
+func (s *Store) Rekey(ctx context.Context, newKey *[32]byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.init(); err != nil {
+		return err
+	}
+	old := s.key
+	oldPriv := s.slotKey()
+	s.key = *newKey
+	s.Key = newKey
+	if err := s.saveManifest(ctx); err != nil {
+		s.key = old
+		return err
+	}
+	// The old slot: a newer, empty record, signed with the old slot key.
+	pub := oldPriv.Public().(ed25519.PublicKey)
+	sl := blobstore.Slot{Seq: uint64(time.Now().UnixNano()), Data: []byte{}}
+	sl.Sig = ed25519.Sign(oldPriv, blobstore.SlotMessage(pub, sl.Seq, sl.Data))
+	body, _ := json.Marshal(sl)
+	for _, node := range s.Nodes {
+		if resp, err := s.req(ctx, http.MethodPut, s.slotURL(node, oldPriv), body); err == nil {
+			resp.Body.Close()
+		}
+	}
+	return nil
+}
+
+// SetKey switches to key; the file list is found again with it.
+func (s *Store) SetKey(key *[32]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Key, s.key, s.man = key, *key, nil
+	os.Remove(filepath.Join(s.Dir, "zk.root")) // the new key's slot says where the list is
 }

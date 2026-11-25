@@ -1306,7 +1306,7 @@ class OfferPanel:
         self.body.append(label("Price", ("section",)))
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
-        charge = Adw.SwitchRow(title="Friends pay for their time", subtitle="From credit they pay you ahead. Off: free.")
+        charge = Adw.SwitchRow(title="People pay for their time", subtitle="From credit they pay you ahead. Off: free.")
         charge.set_active((play.get("price_per_hour") or 0) > 0)
         lst.append(charge)
         watts = Adw.SpinRow.new_with_range(30, 2000, 10)
@@ -1351,7 +1351,7 @@ class OfferPanel:
                                f"Charge at least {money(be)}, and you never lose money on it (that's {int(self.SAFETY * 100)} % "
                                "more than the power, in case the guess is low).")
             price = math.ceil((be + profit.get_value()) * 100 - 1e-6) / 100
-            result.set_label(f"Friends pay {money(price)} an hour")
+            result.set_label(f"People pay {money(price)} an hour")
             note.set_label("It pays for itself, nothing more." if profit.get_value() < 0.005 else
                            f"You make about {money(profit.get_value())} an hour on top of the power.")
 
@@ -2580,7 +2580,7 @@ __PAYLOAD__
 
 
 def build_installer(dest, invite, agent_bin):
-    """A shell script that brings a friend in on a Linux PC: the agent from
+    """A shell script that brings someone in on a Linux PC: the agent from
     this machine, this app, and the invite."""
     import base64
     import io
@@ -2627,7 +2627,7 @@ mkdir -p "$HOME/.local/share/fonts/ratlines"; [ -d "$HERE/fonts" ] && cp "$HERE"
         args = "-coordinator " + v2["c"] if v2.get("c") else "-p2p-config /var/lib/ratlines/p2p.json"
     else:
         args = "-coordinator " + base64.urlsafe_b64decode(code.split(":")[2] + "==").decode()
-    me = (SETTINGS_ME.get("owner_name") or "a friend")
+    me = (SETTINGS_ME.get("owner_name") or "someone")
     head = (INSTALLER.replace("@NAME@", invite["name"]).replace("@FROM@", me).replace("@INVITE@", code)
             .replace("@ARGS@", args).replace("@FILE@", os.path.basename(dest)))
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
@@ -2762,13 +2762,13 @@ class IdentityPage(Page):
             run(lambda: agent("GET", "/owner/settings"), show, lambda *_: None)
         load()
 
-    # ── inviting friends
+    # ── inviting people
 
     def show_invites(self, ident):
         SETTINGS_ME.update(ident)
-        self.body.append(label("Invite a friend", ("section",)))
+        self.body.append(label("Invite people", ("section",)))
         c = card()
-        c.append(label("Make an installer for a friend's Linux PC, or copy the link for their phone. They're in at once: "
+        c.append(label("Make an installer for someone's Linux PC, or copy the link for their phone. They're in at once: "
                        "their own identity, made on their device, let in by any of yours. It works once, within the days you set.", ("dim",), wrap=True))
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
@@ -3329,13 +3329,13 @@ class AdminPage(Page):
 
     def show_profile(self, cur):
         self.body.append(label("Profile", ("section",)))
-        self.body.append(label("Friends: a few people, none of these on. Community: strangers, all on. "
+        self.body.append(label("People you know: a few people, none of these on. Community: strangers, all on. "
                                "Each can be set on its own; certificates-only identity is always on.", ("dim",), wrap=True))
         prof = dict(cur.get("profile") or {})
         feats = cur.get("features") or {}
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
-        preset = Adw.ComboRow(title="Preset", model=Gtk.StringList.new(["friends", "community"]))
+        preset = Adw.ComboRow(title="Preset", model=Gtk.StringList.new(["People you know", "Community"]))
         preset.set_selected(1 if feats.get("preset") == "community" else 0)
         lst.append(preset)
         switches = {}

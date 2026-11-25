@@ -51,7 +51,12 @@ fun MachinesScreen(vm: RatVM) {
     val resources by vm.resources.collectAsState()
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     var more by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { vm.loadMachines() }
+    LaunchedEffect(Unit) {
+        while (true) {
+            vm.loadMachines()
+            kotlinx.coroutines.delay(15_000)
+        }
+    }
     when {
         more == "devices" -> { BackHandler { more = null }; Column { Back("Machines") { more = null }; DevicesScreen(vm) } }
         more == "sharing" -> { BackHandler { more = null }; Column { Back("Machines") { more = null }; ShareScreen(vm) } }

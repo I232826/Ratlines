@@ -56,20 +56,17 @@ fun SetupScreen(vm: RatVM) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AppMark(40.dp)
-            Column {
-                Text("Ratlines", fontFamily = Fonts.Display, fontWeight = FontWeight.Bold, fontSize = 28.sp)
-                Eyebrow("safe not secret")
-            }
+            Text("Ratlines", fontFamily = Fonts.Display, fontWeight = FontWeight.Bold, fontSize = 28.sp)
         }
         Text("Join a network", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
-        Dim("This phone has its own keys already. It joins with a code from one of your devices, a friend's invite, by signing in, or with a certificate.")
+        Dim("This phone has its own keys already. It joins with a code from one of your devices, an invite, by signing in, or with a certificate.")
 
         val invite = code.startsWith("ratlines-invite:")
         BfCard {
-            Text(if (invite) "A friend's invite" else "With a code", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
+            Text(if (invite) "An invite" else "With a code", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
             if (!joining) {
                 Dim(if (invite) "Your own identity is made on this phone; the invite lets you in." else
-                    "On one of your devices, open Identity → Add a device and scan its QR code, or tap an invite link a friend sent you.")
+                    "On one of your devices, open Identity → Add a device and scan its QR code, or tap an invite link someone sent you.")
                 Field(code, { code = it }, "Code (ratlines-pair:… or ratlines-invite:…)", mono = true)
                 Field(name, { name = it }, "This phone's name")
                 Primary("Join", { vm.join(code, name) },

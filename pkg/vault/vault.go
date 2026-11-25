@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -173,6 +175,25 @@ func sealKey(mlkemShared, xShared, kemCT, ephPub, rcptX []byte) ([]byte, error) 
 
 // Seal seals the identity to the device whose public seal key is pub.
 func (b Bundle) Seal(pub string) ([]byte, error) {
+	plain, _ := json.Marshal(b)
+	return SealBytes(plain, pub)
+}
+
+// Open opens an identity sealed to this device.
+func (k *SealKey) Open(sealed []byte) (Bundle, error) {
+	plain, err := k.OpenBytes(sealed)
+	if err != nil {
+		return Bundle{}, err
+	}
+	var b Bundle
+	if err := json.Unmarshal(plain, &b); err != nil {
+		return Bundle{}, err
+	}
+	return b, b.Check()
+}
+
+// SealBytes seals plain to the device whose public seal key is pub.
+func SealBytes(plain []byte, pub string) ([]byte, error) {
 	raw, err := hex.DecodeString(pub)
 	if err != nil || len(raw) != 32+mlkem.EncapsulationKeySize768 {
 		return nil, errors.New("vault: not a device's seal key")
@@ -198,7 +219,6 @@ func (b Bundle) Seal(pub string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	plain, _ := json.Marshal(b)
 	aead, _ := chacha20poly1305.NewX(key)
 	nonce := make([]byte, aead.NonceSize())
 	rand.Read(nonce)
@@ -206,40 +226,63 @@ func (b Bundle) Seal(pub string) ([]byte, error) {
 	return aead.Seal(out, nonce, plain, []byte(sealInfo)), nil
 }
 
-// Open opens an identity sealed to this device.
-func (k *SealKey) Open(sealed []byte) (Bundle, error) {
+// OpenBytes opens what was sealed to this device.
+func (k *SealKey) OpenBytes(sealed []byte) ([]byte, error) {
 	ns := chacha20poly1305.NonceSizeX
 	ctLen := mlkem.CiphertextSize768
 	if len(sealed) < ctLen+32+ns+16 {
-		return Bundle{}, errors.New("vault: sealed identity too short")
+		return nil, errors.New("vault: sealed data too short")
 	}
 	kemCT, ephPub, nonce, body := sealed[:ctLen], sealed[ctLen:ctLen+32], sealed[ctLen+32:ctLen+32+ns], sealed[ctLen+32+ns:]
 	mShared, err := k.kd.Decapsulate(kemCT)
 	if err != nil {
-		return Bundle{}, err
+		return nil, err
 	}
 	ep, err := ecdh.X25519().NewPublicKey(ephPub)
 	if err != nil {
-		return Bundle{}, err
+		return nil, err
 	}
 	xShared, err := k.x.ECDH(ep)
 	if err != nil {
-		return Bundle{}, err
+		return nil, err
 	}
 	key, err := sealKey(mShared, xShared, kemCT, ephPub, k.x.PublicKey().Bytes())
 	if err != nil {
-		return Bundle{}, err
+		return nil, err
 	}
 	aead, _ := chacha20poly1305.NewX(key)
 	plain, err := aead.Open(nil, nonce, body, []byte(sealInfo))
 	if err != nil {
-		return Bundle{}, errors.New("vault: the identity wasn't sealed to this device")
+		return nil, errors.New("vault: it wasn't sealed to this device")
 	}
-	var b Bundle
-	if err := json.Unmarshal(plain, &b); err != nil {
-		return Bundle{}, err
+	return plain, nil
+}
+
+// --- a new cloud key
+
+const cloudVerFile = "cloud.ver"
+
+// CloudVersion is which cloud key this device has (0: the first).
+func CloudVersion(dir string) uint64 {
+	raw, err := os.ReadFile(filepath.Join(dir, cloudVerFile))
+	if err != nil {
+		return 0
 	}
-	return b, b.Check()
+	v, _ := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+	return v
+}
+
+// SetCloudKey replaces the cloud key with a newer one (version above the
+// one here); the old one is gone from this device.
+func SetCloudKey(dir string, key *[32]byte, version uint64) error {
+	if version <= CloudVersion(dir) {
+		return errors.New("vault: not a newer cloud key")
+	}
+	if err := secretfile.Write(filepath.Join(dir, cloudKeyFile), key[:], 0o600); err != nil {
+		return err
+	}
+	os.Remove(filepath.Join(dir, oldZKKey))
+	return os.WriteFile(filepath.Join(dir, cloudVerFile), []byte(strconv.FormatUint(version, 10)), 0o600)
 }
 
 // --- backups
