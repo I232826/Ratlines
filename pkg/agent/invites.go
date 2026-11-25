@@ -34,6 +34,11 @@ import (
 // asking again: the invite was the decision. Each works once and ends
 // after its days. Kept in invites.json.
 type Invites struct {
+	// claiming: invites this device is answering right now (by code ID).
+	claiming map[string]bool
+	// claimedBy: invites another of the owner's devices is answering.
+	claimedBy map[string]string
+
 	N        *node.Node
 	Src      *coord.HTTPSource // with a coordinator: the meeting point
 	P2P      *InviteNet        // without one: friends' devices come over libp2p
@@ -96,6 +101,7 @@ func (iv *Invites) Start(ctx context.Context) {
 	}
 	if iv.Siblings != nil {
 		iv.Siblings.Share("/v1/sibling/invites", func() any { return iv.List() })
+		iv.Siblings.Answer("/v1/sibling/invite-claim/", iv.claimed)
 	}
 	go iv.Run(ctx)
 }
@@ -118,9 +124,21 @@ func (iv *Invites) answer(req p2p.InviteRequest) p2p.InviteAnswer {
 		case !hmac.Equal([]byte(req.Join.MAC), []byte(code.JoinMAC(req.Join))):
 			return p2p.InviteAnswer{Error: "that's not the invite's secret"}
 		}
+		if by := iv.claimedBy[req.ID]; by != "" {
+			return p2p.InviteAnswer{Error: "that invite was used already"}
+		}
 		o, err := cert.LoadOwnerIdentity(iv.StateDir)
 		if err != nil {
 			return p2p.InviteAnswer{Error: p2p.ErrInviteUnknown}
+		}
+		// Ask the owner's other devices first: only one of them answers.
+		if !iv.claim(req.ID) {
+			return p2p.InviteAnswer{Error: "that invite was used already"}
+		}
+		l = iv.load() // as it is now, after asking
+		i = slices.IndexFunc(l, func(m Invite) bool { return m.ID == inv.ID })
+		if i < 0 || l[i].Used != nil {
+			return p2p.InviteAnswer{Error: "that invite was used already"}
 		}
 		oc, err := cert.InviteOwnerCert(inv.Name, req.Join.OwnerKey, inv.Roles, time.Time{}, o.Cert, o.Key)
 		if err != nil {
@@ -347,4 +365,56 @@ func (iv *Invites) freeIP() string {
 		return ""
 	}
 	return free[mrand.IntN(len(free))]
+}
+
+// claim asks every other device of the owner that answers whether this one
+// may answer the invite (code ID). Called with iv.mu held; it lets go
+// while asking.
+func (iv *Invites) claim(id string) bool {
+	if iv.Siblings == nil {
+		return true
+	}
+	if iv.claiming == nil {
+		iv.claiming = map[string]bool{}
+	}
+	iv.claiming[id] = true
+	iv.mu.Unlock()
+	ok := true
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	iv.Siblings.Each(ctx, "/v1/sibling/invite-claim/"+id, func(_ string, raw json.RawMessage) {
+		var v struct {
+			OK bool `json:"ok"`
+		}
+		if json.Unmarshal(raw, &v) == nil && !v.OK {
+			ok = false
+		}
+	})
+	cancel()
+	iv.mu.Lock()
+	delete(iv.claiming, id)
+	return ok && iv.claimedBy[id] == ""
+}
+
+// claimed answers another of the owner's devices asking to answer an
+// invite: yes, unless it was used here, or this device is answering it
+// itself (then the lower device name goes first).
+func (iv *Invites) claimed(device, id string) any {
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	for _, inv := range iv.load() {
+		if code, err := pair.Parse(inv.Code); err == nil && code.ID() == id && inv.Used != nil {
+			return map[string]bool{"ok": false}
+		}
+	}
+	if iv.claiming[id] && iv.N != nil && iv.N.Status().Name < device {
+		return map[string]bool{"ok": false}
+	}
+	if by := iv.claimedBy[id]; by != "" && by != device {
+		return map[string]bool{"ok": false}
+	}
+	if iv.claimedBy == nil {
+		iv.claimedBy = map[string]string{}
+	}
+	iv.claimedBy[id] = device
+	return map[string]bool{"ok": true}
 }

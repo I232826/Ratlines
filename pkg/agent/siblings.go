@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"strings"
+
 	"context"
 	"encoding/json"
 	"fmt"
@@ -33,7 +35,19 @@ type Siblings struct {
 
 	mu       sync.Mutex
 	handlers map[string]func() any
+	asks     map[string]func(device, arg string) any
 	replays  coord.ReplayCache
+}
+
+// Answer serves prefix+arg to the owner's other devices: fn gets which
+// device asks, and arg.
+func (s *Siblings) Answer(prefix string, fn func(device, arg string) any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.asks == nil {
+		s.asks = map[string]func(string, string) any{}
+	}
+	s.asks[prefix] = fn
 }
 
 // Share serves what fn returns at path to the owner's other devices.
@@ -68,13 +82,23 @@ func (s *Siblings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	fn := s.handlers[r.URL.Path]
-	s.mu.Unlock()
-	if fn == nil {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
+	var ask func(string, string) any
+	var arg string
+	for prefix, f := range s.asks {
+		if a, ok := strings.CutPrefix(r.URL.Path, prefix); ok {
+			ask, arg = f, a
+		}
 	}
+	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(fn())
+	switch {
+	case fn != nil:
+		json.NewEncoder(w).Encode(fn())
+	case ask != nil:
+		json.NewEncoder(w).Encode(ask(c.Name, arg))
+	default:
+		http.Error(w, "not found", http.StatusNotFound)
+	}
 }
 
 // Serve listens on the mesh address while there is one.

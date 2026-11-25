@@ -114,6 +114,8 @@ check "the server sees her as mara" yes bash -c "docker exec $P-rafe-srv curl -s
 
 echo
 echo "=== the invite worked once ==="
+docker start "$P-rafe-pc" >/dev/null
+eventually "rafe's PC is back" 60 docker exec "$P-rafe-pc" ping -c1 -W2 10.44.0.3
 docker run --rm --network "$NET" -v "$WORK/eve:/state" "$IMAGE" ratlines-agent -state-dir /state -accept-invite "$CODE" -name eve > "$WORK/eve.out" 2>&1
 grep -q "used already" "$WORK/eve.out" && ok "a second taker is told it's used" || bad "second taker: $(tail -2 "$WORK/eve.out")"
 
