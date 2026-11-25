@@ -21,7 +21,7 @@ NET=ratlines-ct
 WAN=ratlines-ct-wan
 IMAGE=ratlines-test:latest
 P=ratlines-ct
-NODES="hostpc guestpc stranger"
+NODES="hostpc guestpc stranger rafe-srv"
 PASS=0
 FAIL=0
 
@@ -62,8 +62,8 @@ docker network create --subnet 172.31.95.0/24 "$NET" >/dev/null || exit 1
 docker network create --internal --subnet 198.51.101.0/24 "$WAN" >/dev/null || exit 1
 
 agent() { docker run --rm --network none -v "$WORK/$1:/state" "$IMAGE" ratlines-agent -state-dir /state "${@:2}"; }
-declare -A KEY SIG IP=([hostpc]=1 [guestpc]=2 [stranger]=3) ROLE=([hostpc]=server [guestpc]=desktop [stranger]=desktop) \
-  WHO=([hostpc]=mara [guestpc]=rafe [stranger]=bob)
+declare -A KEY SIG IP=([hostpc]=1 [guestpc]=2 [stranger]=3 [rafe-srv]=4) ROLE=([hostpc]=server [guestpc]=desktop [stranger]=desktop [rafe-srv]=server) \
+  WHO=([hostpc]=mara [guestpc]=rafe [stranger]=bob [rafe-srv]=rafe)
 mkdir -p "$WORK/owner"
 OWNER=$(agent owner -gen-signing-key) || exit 1
 for n in $NODES; do
@@ -101,9 +101,12 @@ docker exec "$P-hostpc" adduser -D rlguest
 docker cp "$CTX/fakepodman" "$P-hostpc:/usr/local/bin/fake-podman" >/dev/null
 docker exec "$P-hostpc" sh -c "chown root:root /usr/local/bin/fake-podman && chmod 4755 /usr/local/bin/fake-podman"
 start guestpc --sysctl net.ipv4.ip_forward=1 -- -allow-exit
-start stranger
+start stranger --sysctl net.ipv4.ip_forward=1 -- -allow-exit
+start rafe-srv --sysctl net.ipv4.ip_forward=1 -- -allow-exit
 docker network connect "$WAN" "$P-hostpc"
 docker network connect "$WAN" "$P-guestpc"
+docker network connect "$WAN" "$P-rafe-srv"
+docker network connect "$WAN" "$P-stranger"
 
 for n in guestpc stranger; do docker cp "$CTX/rali" "$P-$n:/usr/local/bin/rali" >/dev/null; done
 rali() { docker exec -e RATLINES_SOCKET=/state/agent.sock "$P-$1" rali "${@:2}"; }
@@ -126,7 +129,7 @@ check "rali box new hostpc web" yes rali guestpc box new hostpc web
 check "it's running" yes is_state web running
 check "a second is over mara's one each" no rali guestpc box new hostpc db
 check "bob can't make one there" no rali stranger box new hostpc evil
-check "its way out is rafe's PC (a handout there)" yes bash -c "[ \$(docker exec $P-guestpc sh -c 'grep -c \"\\\"name\\\": \\\"ctr-\" /state/offers.json') -ge 1 ]"
+check "its way out is rafe's PC (a handout there)" yes bash -c "[ \$(docker exec $P-guestpc sh -c 'grep -c \"\\\"name\\\": \\\"x-\" /state/offers.json') -ge 1 ]"
 
 echo
 echo "=== rali ssh ==="
@@ -139,6 +142,43 @@ NET=$(printf 'wget -qO- -T 5 http://198.51.101.10/ ; exit\n' | docker exec -i -e
 grep -q "the internet" <<<"$NET" && ok "it reaches the internet, through rafe's PC" || bad "internet from the container: $NET"
 
 echo
+echo "=== rafe's way out is his network: his server first, then his PC ==="
+lapi() { docker exec "$P-$1" curl -sf --unix-socket /state/agent.sock -X "$2" -H "Content-Type: application/json" ${4:+--data "$4"} "http://agent$3"; }
+check "he sets it on his PC" yes lapi guestpc PUT /owner/settings '{"exits":["rafe-srv","guestpc"]}'
+synced() { lapi rafe-srv GET /owner/settings | jq -e '.settings.exits == ["rafe-srv","guestpc"]'; }
+eventually "his server has it too" 60 synced
+check "his server is among his possible ways out" yes bash -c "docker exec $P-guestpc curl -sf --unix-socket /state/agent.sock http://agent/owner/settings | jq -e '.exit_candidates[] | select(.name==\"rafe-srv\")'"
+check "mara lets him keep two" yes hapi PUT /offers/containers '{"for":["login:rafe"],"per_person":2,"cpus":1,"memory_mb":512}'
+sleep 6
+check "a container made now" yes rali guestpc box new hostpc api
+via() { lapi guestpc GET /containers | jq -r '.containers[] | select(.name=="api") | .via'; }
+via_is() { [ "$(via)" = "$1" ]; }
+check "goes out through his server" yes via_is rafe-srv
+net_ok() { printf 'wget -qO- -T 5 http://198.51.101.10/ ; exit\n' | docker exec -i -e RATLINES_SOCKET=/state/agent.sock "$P-guestpc" rali ssh api 2>&1 | grep -q "the internet"; }
+eventually "and reaches the internet" 30 net_ok
+docker stop "$P-rafe-srv" >/dev/null
+eventually "the server is off: within a minute, it moves to his PC" 60 via_is guestpc
+eventually "and still reaches the internet" 30 net_ok
+docker start "$P-rafe-srv" >/dev/null
+eventually "the server is back: it moves back" 120 via_is rafe-srv
+eventually "internet through the server again" 30 net_ok
+check "remove it" yes rali guestpc box rm api
+
+echo
+echo "=== someone else's exit: bob shares his with rafe ==="
+check "bob offers his internet" yes lapi stranger POST /offers '{"name":"bob-out","kind":"exit"}'
+check "and grants it to rafe" yes lapi stranger POST /grants '{"share":"bob-out","to":["login:rafe"]}'
+bobcand() { lapi guestpc GET /owner/settings | jq -e '.exit_candidates[] | select(.name=="stranger" and (.mine|not))'; }
+eventually "rafe can pick bob's machine as a way out" 60 bobcand
+check "he does: bob's first" yes lapi guestpc PUT /owner/settings '{"exits":["stranger","guestpc"]}'
+check "a container made now" yes rali guestpc box new hostpc viabob
+vb() { lapi guestpc GET /containers | jq -r '.containers[] | select(.name=="viabob") | .via'; }
+eventually "goes out through bob's machine (once its tunnel is up)" 60 bash -c "[ \"\$(docker exec $P-guestpc curl -sf --unix-socket /state/agent.sock http://agent/containers | jq -r '.containers[] | select(.name==\"viabob\") | .via')\" = stranger ]"
+netbob() { printf 'wget -qO- -T 5 http://198.51.101.10/ ; exit\n' | docker exec -i -e RATLINES_SOCKET=/state/agent.sock "$P-guestpc" rali ssh viabob 2>&1 | grep -q "the internet"; }
+eventually "and reaches the internet" 30 netbob
+check "remove it" yes rali guestpc box rm viabob
+
+echo
 echo "=== stop, start, remove ==="
 check "stop" yes rali guestpc box stop web
 eventually "stopped" 10 is_state web stopped
@@ -147,7 +187,7 @@ eventually "running again" 10 is_state web running
 check "remove" yes rali guestpc box rm web
 gone() { ! rali guestpc box | grep -q "^web "; }
 check "gone" yes gone
-eventually "its way out on rafe's PC is closed" 10 bash -c "[ \$(docker exec $P-guestpc sh -c 'grep -c \"\\\"name\\\": \\\"ctr-\" /state/offers.json || true') = 0 ]"
+eventually "its way out on rafe's PC is closed" 10 bash -c "[ \$(docker exec $P-guestpc sh -c 'grep -c \"\\\"name\\\": \\\"x-\" /state/offers.json || true') = 0 ]"
 
 echo
 echo "=== results: $PASS passed, $FAIL failed ==="

@@ -36,7 +36,19 @@ type Siblings struct {
 	mu       sync.Mutex
 	handlers map[string]func() any
 	asks     map[string]func(device, arg string) any
+	opens    map[string]func(c *cert.Certificate, arg string) (any, int)
 	replays  coord.ReplayCache
+}
+
+// Open serves prefix+arg to any device of the network (not only the
+// owner's): fn decides who may, and answers with a status.
+func (s *Siblings) Open(prefix string, fn func(c *cert.Certificate, arg string) (any, int)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.opens == nil {
+		s.opens = map[string]func(*cert.Certificate, string) (any, int){}
+	}
+	s.opens[prefix] = fn
 }
 
 // Answer serves prefix+arg to the owner's other devices: fn gets which
@@ -76,7 +88,23 @@ func (s *Siblings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	me := s.owner()
 	nw := s.N.Network()
 	d, ok := nw.Device(c.Name)
-	if me == "" || c.Owner != me || !ok || d.PublicKey != c.PublicKey || nw.IsCutOff(d.PublicKey) {
+	if !ok || d.PublicKey != c.PublicKey || nw.IsCutOff(d.PublicKey) {
+		http.Error(w, "not a device of this network", http.StatusForbidden)
+		return
+	}
+	s.mu.Lock()
+	for prefix, f := range s.opens {
+		if arg, ok := strings.CutPrefix(r.URL.Path, prefix); ok {
+			s.mu.Unlock()
+			v, status := f(c, arg)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(v)
+			return
+		}
+	}
+	s.mu.Unlock()
+	if me == "" || c.Owner != me {
 		http.Error(w, "only your own devices", http.StatusForbidden)
 		return
 	}

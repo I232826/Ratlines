@@ -12,15 +12,18 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"ratlines/pkg/mesh"
 	"ratlines/pkg/roles"
 	"ratlines/pkg/rshell"
 	"ratlines/pkg/sandbox"
@@ -114,16 +117,19 @@ type Container struct {
 	MemoryMB int       `json:"memory_mb"`
 	Created  time.Time `json:"created"`
 	Running  bool      `json:"running"`
-	// Internet: its way out (through the holder's device), if it has one.
-	Internet bool     `json:"internet"`
-	Exit     *JobExit `json:"exit,omitempty"`
+	// Internet: its ways out, through the holder's network: one per exit
+	// in their order (each's Name is the device it goes through); Via is
+	// the one in use.
+	Internet bool      `json:"internet"`
+	Exits    []JobExit `json:"exits,omitempty"`
+	Via      string    `json:"via,omitempty"`
 }
 
 // ContainerRequest asks for one.
 type ContainerRequest struct {
-	Name  string   `json:"name"`
-	Image string   `json:"image"`
-	Exit  *JobExit `json:"exit,omitempty"`
+	Name  string    `json:"name"`
+	Image string    `json:"image"`
+	Exits []JobExit `json:"exits,omitempty"`
 }
 
 var containerNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
@@ -133,13 +139,14 @@ type containerStore struct {
 	mu   sync.Mutex
 	m    map[string]*Container
 	nets map[string]func()
+	ns   map[string]string // container → its network namespace
 }
 
 func (h *JobHost) cstore() *containerStore {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.ctrs == nil {
-		h.ctrs = &containerStore{path: filepath.Join(h.StateDir, "containers.json"), m: map[string]*Container{}, nets: map[string]func(){}}
+		h.ctrs = &containerStore{path: filepath.Join(h.StateDir, "containers.json"), m: map[string]*Container{}, nets: map[string]func(){}, ns: map[string]string{}}
 		if raw, err := os.ReadFile(h.ctrs.path); err == nil {
 			json.Unmarshal(raw, &h.ctrs.m)
 		}
@@ -162,26 +169,123 @@ func (h *JobHost) spec(c *Container) (sandbox.Spec, error) {
 		DataDir: data, Persistent: true, Hostname: c.Name, Labels: map[string]string{"owner": hex.EncodeToString(sum[:8]), "container": c.Name}}, nil
 }
 
-// withNet gives spec its way out (the holder's exit) first.
-func (h *JobHost) withNet(ctx context.Context, c *Container, spec *sandbox.Spec) (func(), error) {
-	if c.Exit == nil {
-		return nil, nil
+// online reports whether a way out's device answers this machine now:
+// a tunnel to it, and its siblings' port answering within two seconds
+// (WireGuard alone notices a device gone only minutes later).
+func (h *JobHost) online(je JobExit) bool {
+	st := h.N.Status()
+	if je.Peer == st.PublicKey {
+		return true // this machine itself
 	}
-	jn, err := JobNetFrom(*c.Exit)
+	up := false
+	for _, p := range st.Peers {
+		if p.PublicKey == je.Peer {
+			up = p.Online
+		}
+	}
+	if !up {
+		return false
+	}
+	ap, err := netip.ParseAddrPort(je.Endpoint)
 	if err != nil {
-		return nil, err
+		return up
+	}
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(ap.Addr().String(), strconv.Itoa(SiblingPort)), 2*time.Second)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// best is the first of c's ways out that's online (the first, if none is).
+func (h *JobHost) best(c *Container) int {
+	for i, je := range c.Exits {
+		if h.online(je) {
+			return i
+		}
+	}
+	return 0
+}
+
+func (h *JobHost) attach(ns string, c *Container, i int) error {
+	je := c.Exits[i]
+	jn, err := JobNetFrom(je)
+	if err != nil {
+		return err
+	}
+	jn.Name = "rlc-" + c.ID[1:9]
+	return jn.Attach(ns)
+}
+
+// withNet gives spec its way out first: the best of the holder's.
+func (h *JobHost) withNet(ctx context.Context, c *Container, spec *sandbox.Spec) (func(), error) {
+	if len(c.Exits) == 0 {
+		return nil, nil
 	}
 	ns, rel, err := h.Runner.NetNS(ctx)
 	if err != nil {
 		return nil, err
 	}
-	jn.Name = "rlc-" + c.ID[1:9]
-	if err := jn.Attach(ns); err != nil {
+	i := h.best(c)
+	if err := h.attach(ns, c, i); err != nil {
 		rel()
 		return nil, fmt.Errorf("the container's way out: %v", err)
 	}
-	spec.NetNS, spec.DNS = ns, c.Exit.DNS
+	c.Via = c.Exits[i].Name
+	spec.NetNS, spec.DNS = ns, c.Exits[i].DNS
+	h.cstore().setNS(c.ID, ns)
 	return rel, nil
+}
+
+func (cs *containerStore) setNS(id, ns string) {
+	cs.mu.Lock()
+	cs.ns[id] = ns
+	cs.mu.Unlock()
+}
+
+// watchContainers moves containers to a better way out: when the one in
+// use goes, the next of the holder's that's online; when an earlier one
+// comes back, to it.
+func (h *JobHost) watchContainers(ctx context.Context) {
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cs := h.cstore()
+		cs.mu.Lock()
+		var todo []*Container
+		for id, c := range cs.m {
+			if len(c.Exits) > 1 && cs.ns[id] != "" {
+				todo = append(todo, c)
+			}
+		}
+		cs.mu.Unlock()
+		for _, c := range todo {
+			i := h.best(c)
+			if c.Exits[i].Name == c.Via || !h.online(c.Exits[i]) {
+				continue
+			}
+			cs.mu.Lock()
+			ns := cs.ns[c.ID]
+			cs.mu.Unlock()
+			name := "rlc-" + c.ID[1:9]
+			mesh.DetachJob(ns, name)
+			if err := h.attach(ns, c, i); err != nil {
+				h.Logger.Warn("container's way out", "container", c.Name, "err", err)
+				continue
+			}
+			h.Logger.Info("container's way out moved", "container", c.Name, "from", c.Via, "to", c.Exits[i].Name)
+			cs.mu.Lock()
+			c.Via = c.Exits[i].Name
+			cs.save()
+			cs.mu.Unlock()
+		}
+	}
 }
 
 func (h *JobHost) createContainer(ctx context.Context, m roles.Member, owner string, req ContainerRequest) (*Container, int, error) {
@@ -220,7 +324,7 @@ func (h *JobHost) createContainer(ctx context.Context, m roles.Member, owner str
 	b := make([]byte, 5)
 	rand.Read(b)
 	c := &Container{ID: "c" + hex.EncodeToString(b), Name: req.Name, Host: h.N.Status().Name, Owner: owner, Image: req.Image,
-		CPUs: offer.CPUs, MemoryMB: offer.MemoryMB, Created: time.Now().UTC(), Exit: req.Exit, Internet: req.Exit != nil}
+		CPUs: offer.CPUs, MemoryMB: offer.MemoryMB, Created: time.Now().UTC(), Exits: req.Exits, Internet: len(req.Exits) > 0}
 	spec, err := h.spec(c)
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
@@ -300,7 +404,7 @@ func (h *JobHost) containers(w http.ResponseWriter, r *http.Request, m roles.Mem
 			for _, c := range cs.m {
 				if c.Owner == owner {
 					cc := *c
-					cc.Exit = nil
+					cc.Exits = nil
 					out = append(out, cc)
 				}
 			}
@@ -322,7 +426,7 @@ func (h *JobHost) containers(w http.ResponseWriter, r *http.Request, m roles.Mem
 				return
 			}
 			cc := *c
-			cc.Exit = nil
+			cc.Exits = nil
 			writeJSON(w, cc)
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -353,6 +457,7 @@ func (h *JobHost) containers(w http.ResponseWriter, r *http.Request, m roles.Mem
 			rel()
 		}
 		delete(cs.nets, c.ID)
+		delete(cs.ns, c.ID)
 		delete(cs.m, c.ID)
 		cs.save()
 		cs.mu.Unlock()
@@ -472,27 +577,39 @@ func (c *JobClient) Containers(ctx context.Context) any {
 // device (for now).
 func (c *JobClient) NewContainer(ctx context.Context, host, name, image string, internet bool) (any, error) {
 	req := ContainerRequest{Name: name, Image: image}
-	var exitName string
+	var via []string
 	if internet {
-		if c.Offers == nil {
-			return nil, errors.New("this device can't be a way out (it doesn't forward: -share=false, or not Linux)")
+		if c.Ways == nil {
+			return nil, errors.New("this device can't arrange a way out")
 		}
-		exitName = "ctr-" + name
-		je, err := c.Offers.AddJobExit(exitName)
+		exits, err := c.Ways.For(ctx, wayName(host, name), host)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("no way out for it: %w", err)
 		}
-		req.Exit = &je
-		time.Sleep(2 * time.Second) // the gateway admits the new handout
+		req.Exits = exits
+		for _, e := range exits {
+			via = append(via, e.Name)
+		}
+		time.Sleep(2 * time.Second) // the exits' gateways admit the new handouts
 	}
 	var out Container
 	if err := c.ccall(ctx, http.MethodPost, host, "", req, &out); err != nil {
-		if exitName != "" {
-			c.Offers.RemoveJobExit(exitName)
+		if len(via) > 0 {
+			c.Ways.Release(context.Background(), wayName(host, name), via)
 		}
 		return nil, err
 	}
 	return out, nil
+}
+
+// wayName names a container's ways out, the same on every exit.
+func wayName(host, name string) string {
+	s := strings.ToLower(host + "-" + name)
+	s = regexp.MustCompile(`[^a-z0-9-]`).ReplaceAllString(s, "-")
+	if len(s) > 40 {
+		s = s[:40]
+	}
+	return s
 }
 
 // ContainerAct starts, stops or (action "remove") removes one.
@@ -507,8 +624,12 @@ func (c *JobClient) ContainerAct(ctx context.Context, host, id, action string) e
 			return err
 		}
 		for _, x := range list {
-			if x.ID == id && c.Offers != nil {
-				c.Offers.RemoveJobExit("ctr-" + x.Name)
+			if x.ID == id && c.Ways != nil {
+				exits := c.Ways.Settings.Get().Exits
+				if len(exits) == 0 {
+					exits = []string{c.N.Status().Name}
+				}
+				c.Ways.Release(ctx, wayName(host, x.Name), exits)
 			}
 		}
 		return nil

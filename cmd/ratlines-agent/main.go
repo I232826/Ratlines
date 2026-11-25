@@ -609,6 +609,7 @@ func main() {
 	}
 	// The owner's devices among themselves, and invites (answered by any
 	// of them, with a coordinator or without).
+	var ways *agent.Ways
 	if peer != nil {
 		roots := []string{peer.DeviceCert().Anchor()}
 		if rt != nil {
@@ -626,6 +627,13 @@ func main() {
 			}
 			api.Invites = inv
 			inv.Start(ctx)
+			// The owner's ways out, for all their devices and containers.
+			settings := &agent.Settings{Dir: dir, Siblings: sib}
+			go settings.Run(ctx)
+			api.Settings = settings
+			(&agent.ExitService{Offers: offers, Siblings: sib}).Start()
+			ways = &agent.Ways{N: n, Settings: settings, Offers: offers, Peer: peer, Logger: logger}
+			api.ExitCandidates = ways.Candidates
 		}
 	}
 	// Bookings and credit: with a coordinator there, without one on each
@@ -650,7 +658,7 @@ func main() {
 		}
 	}
 	if peer != nil {
-		jc := &agent.JobClient{N: n, Src: peer, Offers: offers}
+		jc := &agent.JobClient{N: n, Src: peer, Offers: offers, Ways: ways}
 		api.Jobs = jc.API()
 		api.Containers = jc.ContainersAPI()
 		go jc.Sweep(ctx)

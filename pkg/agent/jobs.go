@@ -95,6 +95,7 @@ type JobHost struct {
 // Serve takes jobs on the mesh address until ctx ends.
 func (h *JobHost) Serve(ctx context.Context) {
 	h.jobs, h.nets = map[string]*Job{}, map[string]func(){}
+	go h.watchContainers(ctx)
 	var ip string
 	for ctx.Err() == nil {
 		if ip = h.N.Status().MeshIP; ip != "" {
@@ -357,6 +358,8 @@ func imageAllowed(image string, allowed []string) bool {
 // JobClient runs this owner's jobs on hosts: it opens a job exit through
 // this device for each (when asked) and closes it when the job is gone.
 type JobClient struct {
+	// Ways gets containers their ways out, through the owner's network.
+	Ways   *Ways
 	N      *node.Node
 	Src    coord.Peer
 	Offers *Offers // this device's own offers (job exits); nil: no egress possible

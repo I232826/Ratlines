@@ -1136,7 +1136,7 @@ class OfferPanel:
         co = v.get("containers")
         names = v.get("names") or {}
         self.body.append(label("People keep their own small servers here and get in with rali ssh. Each is locked away "
-                               "from this machine; its internet goes out through their own devices, not yours.", ("dim",), wrap=True))
+                               "from this machine; its internet goes out through their own way out, not yours.", ("dim",), wrap=True))
         self.body.append(label("Each container", ("section",)))
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
@@ -1574,7 +1574,7 @@ class ContainersPanel:
         for c in mine:
             row = Adw.ActionRow(title=GLib.markup_escape_text(c["name"]),
                                 subtitle=GLib.markup_escape_text(f"{'running' if c.get('running') else 'stopped'} · {c['image']}"
-                                                                 + (" · internet through your device" if c.get("internet") else "")))
+                                                                 + (f" · internet via {c['via']}" if c.get("internet") and c.get("via") else "")))
             row.add_prefix(dot("on" if c.get("running") else "idle"))
             cmd = f"rali ssh {c['name']}"
             cp = Gtk.Button(label=cmd, valign=Gtk.Align.CENTER, tooltip_text="Copy the command")
@@ -1600,7 +1600,7 @@ class ContainersPanel:
         form.add_css_class("boxed-list")
         name = Adw.EntryRow(title="Name, e.g. web")
         image = Adw.EntryRow(title="Image (empty: Debian)")
-        internet = Adw.SwitchRow(title="Internet, through this device")
+        internet = Adw.SwitchRow(title="Internet, through your way out", subtitle="Identity → Your way out")
         internet.set_active(True)
         for r in (name, image, internet):
             form.append(r)
@@ -2707,6 +2707,7 @@ class IdentityPage(Page):
                 self.body.append(label("Add a device", ("section",)))
                 self.body.append(self.pair_box)
                 self.show_pair(pv)
+            self.show_ways()
             self.show_backup(ident)
             self.show_invites(ident)
         else:
@@ -2714,6 +2715,52 @@ class IdentityPage(Page):
                                     "or restore a backup on it.", "info"))
         self.show_devices(devs, lost)
         self.show_verification(getattr(self, "ver", None))
+
+    # ── your way out, for all your devices
+
+    def show_ways(self):
+        self.body.append(label("Your way out", ("section",)))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.body.append(box)
+
+        def show(v):
+            clear(box)
+            st = (v or {}).get("settings") or {}
+            cands = (v or {}).get("exit_candidates") or []
+            order = list(st.get("exits") or [])
+            names = [c["name"] for c in cands]
+            rest = [n for n in names if n not in order]
+            box.append(label("Your containers go out to the internet through the first of these that's online, "
+                             "and move to the next when it goes. It's the same on all your devices.", ("dim",), wrap=True))
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
+            who = {c["name"]: ("yours" if c.get("mine") else (c.get("owner") or "someone") + "'s, shared with you") for c in cands}
+
+            def save(new):
+                run(lambda: agent("PUT", "/owner/settings", {"exits": new}), lambda _r: load(), lambda m, _s: self.win.toast(m))
+
+            for i, n in enumerate(order + rest):
+                used = n in order
+                row = Adw.ActionRow(title=GLib.markup_escape_text(n), subtitle=GLib.markup_escape_text(
+                    (f"#{i + 1} · " if used else "") + who.get(n, "not in your view now")))
+                sw = Gtk.Switch(active=used, valign=Gtk.Align.CENTER)
+                sw.connect("notify::active", lambda s_, _p, n=n: save([x for x in order if x != n] + ([n] if s_.get_active() else [])))
+                if used and i > 0:
+                    up = Gtk.Button(icon_name="go-up-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Earlier")
+                    up.add_css_class("flat")
+                    up.connect("clicked", lambda _b, i=i: save(order[:i - 1] + [order[i], order[i - 1]] + order[i + 1:]))
+                    row.add_suffix(up)
+                row.add_suffix(sw)
+                lst.append(row)
+            if not cands and not order:
+                lst.append(Adw.ActionRow(title="None of your devices can be one yet"))
+            box.append(lst)
+            if not order:
+                box.append(label("None picked: a container goes out through the device you made it on.", ("dim",), wrap=True))
+
+        def load():
+            run(lambda: agent("GET", "/owner/settings"), show, lambda *_: None)
+        load()
 
     # ── inviting friends
 

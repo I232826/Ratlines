@@ -190,6 +190,10 @@ type Server struct {
 	// Containers: this owner's containers on others' machines (nil: this
 	// device can't sign requests to them).
 	Containers ContainersControl
+	// Settings are the owner's, for all their devices (their ways out);
+	// ExitCandidates the devices that could be one.
+	Settings       OwnerSettingsControl
+	ExitCandidates func() any
 }
 
 // LostControl is lost mode, the owner's side: report a device lost,
@@ -255,6 +259,12 @@ type OffersControl interface {
 	SetPlay(raw json.RawMessage) error
 	SetStorage(raw json.RawMessage) error
 	SetContainers(raw json.RawMessage) error
+}
+
+// OwnerSettingsControl is the owner's settings for all their devices.
+type OwnerSettingsControl interface {
+	View() any
+	Update(raw json.RawMessage) error
 }
 
 // ContainersControl is this owner's containers on others' machines.
@@ -1099,6 +1109,29 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, s.Offers.View())
+	})
+	mux.HandleFunc("GET /owner/settings", func(w http.ResponseWriter, r *http.Request) {
+		if s.Settings == nil {
+			http.Error(w, "not available here", http.StatusNotFound)
+			return
+		}
+		v := map[string]any{"settings": s.Settings.View()}
+		if s.ExitCandidates != nil {
+			v["exit_candidates"] = s.ExitCandidates()
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("PUT /owner/settings", func(w http.ResponseWriter, r *http.Request) {
+		if s.Settings == nil {
+			http.Error(w, "not available here", http.StatusNotFound)
+			return
+		}
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
+		if err := s.Settings.Update(raw); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Settings.View())
 	})
 	mux.HandleFunc("GET /identity", func(w http.ResponseWriter, r *http.Request) {
 		if s.Identity == nil {

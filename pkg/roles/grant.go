@@ -42,7 +42,7 @@ type Grant struct {
 func (g Grant) Covers(m Member) bool {
 	key := MemberKey(m)
 	for _, t := range g.To {
-		if t == Wildcard || t == key || slices.Contains(m.Roles, t) || (m.Network != "" && t == "network:"+m.Network) {
+		if t == Wildcard || t == key || t == "device:"+m.Name || slices.Contains(m.Roles, t) || (m.Network != "" && t == "network:"+m.Network) {
 			return true
 		}
 	}
@@ -89,6 +89,11 @@ const StorageShare = "@storage"
 // as their share (small servers of the grantees', reached with rali ssh).
 const ContainersShare = "@containers"
 
+// WayShare is what a way-out device grants the machine running a
+// container that goes out through it: only a tunnel between the two, no
+// use of the way out by the machine itself.
+const WayShare = "@way"
+
 // ValidateOffers checks what one machine offers: its shares go through
 // itself, and its grants are for its own shares.
 func ValidateOffers(device string, shares []Netshare, grants []Grant) error {
@@ -105,7 +110,7 @@ func ValidateOffers(device string, shares []Netshare, grants []Grant) error {
 			return fmt.Errorf("roles: grant needs a unique id")
 		}
 		ids[g.ID] = true
-		if !own[g.Share] && g.Share != ComputeShare && g.Share != StorageShare && g.Share != ContainersShare && !strings.HasPrefix(g.Share, OnionSharePrefix) {
+		if !own[g.Share] && g.Share != ComputeShare && g.Share != StorageShare && g.Share != ContainersShare && g.Share != WayShare && !strings.HasPrefix(g.Share, OnionSharePrefix) {
 			return fmt.Errorf("roles: grant %s: %q isn't offered by %s", g.ID, g.Share, device)
 		}
 		if len(g.To) == 0 {
