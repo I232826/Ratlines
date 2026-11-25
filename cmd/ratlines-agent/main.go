@@ -40,6 +40,9 @@ import (
 	"ratlines/pkg/tpmkey"
 )
 
+// Version is set at build time (-ldflags "-X main.Version=…").
+var Version = "0.1.0-dev"
+
 func main() {
 	if filepath.Base(os.Args[0]) == "rali" { // the short command, as a link to this binary
 		rali.Main()
@@ -95,6 +98,7 @@ func main() {
 		foundDev     = flag.String("found", "", "on the device holding your identity: take a device out of lost mode (comma-separated), e.g. after two reported each other")
 		lostReports  = flag.String("lost-reports", "", "show where a lost device reported from (opened with your identity on the main device)")
 		backupTo     = flag.String("backup", "", "save the identity this device carries to this file (e.g. on a USB drive); RATLINES_PASSPHRASE or a prompt locks it")
+		showVersion  = flag.Bool("version", false, "print the version and exit")
 		startNet     = flag.Bool("start-network", false, "make a new network (no coordinator) with this device as its first (with -name and -owner-name)")
 		acceptInvite = flag.String("accept-invite", "", "join with a friend's invite code: this device makes your own identity and gets it certified (with -name)")
 		restoreFrom  = flag.String("restore-backup", "", "bring your identity onto this device from a backup file (with -name)")
@@ -156,6 +160,10 @@ func main() {
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
+	if *showVersion {
+		fmt.Println("ratlines", Version)
+		return
+	}
 	if *genKey {
 		key, err := p2p.GeneratePSK()
 		if err != nil {

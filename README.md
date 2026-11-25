@@ -15,20 +15,34 @@ See [ROLES.md](ROLES.md) for the role configurator reference: every
 switch a custom role can set, and the full settings of all prebuilt
 roles.
 
+## Quick start
+
+On a Linux machine, the first of a new network:
+
+```
+sudo desktop/install-agent.sh --start-network YOURNAME   # the agent and rali, as a service
+desktop/install.sh                                     # the desktop app, as yourself
+```
+
+Then, in the app: **Identity → Invite people** makes an installer for
+someone's Linux PC (or a link for their phone). They run it and they're
+in, with an identity of their own made on their device. Your own other
+devices join by QR code (Identity → Add a device) and carry your
+identity too. **Identity → Backup** saves it to a drive.
+
+**Machines** is everything in the network: on your own machines, lend
+them for gaming (with a price, if you like), offer cloud storage,
+compute or containers, each to the people you pick; on others', play,
+book, get in line, keep containers (`rali ssh NAME`), store files
+(**Files**).
+
 ## Status
 
-Early, but working. A Linux node can join a mesh, receive a role-scoped
-view of its peers, and pass traffic — in either coordination mode:
-
-- **Centralized**: a self-hosted coordinator serves each node its
-  filtered view of the network.
-- **Decentralized**: nodes find each other over libp2p and learn the
-  device list by gossip, with no server at all. Verified to keep working
-  after the bootstrap node is killed.
-
-Both are verified end-to-end against real kernel WireGuard (see
-`testnet/`). OIDC enrollment, messaging, and storage are designed but
-not built.
+Working, tested end to end in `testnet/` (Docker, real kernel
+WireGuard), not yet released. Both coordination modes work for
+everything: a self-hosted coordinator, or none at all (libp2p, gossip,
+and each machine keeping its own calendar). Linux and Android; Windows
+not yet. See **Known gaps**.
 
 ## Layout
 
@@ -752,6 +766,48 @@ Sunshine's ports on the PC itself) and who may book it, by priority class:
 
 `testnet/run-resources.sh` covers this end to end.
 
+## Containers people keep, and rali ssh
+
+A machine's owner offers containers on it (Machines → this device →
+Offer containers): for everyone or the people picked, how many each, CPUs
+and memory each. People keep their own small servers there, locked down
+like jobs (their own user namespace, no capabilities) with a writable,
+kept filesystem, and get in with:
+
+```
+rali box                         # yours, and the machines that let you keep some
+rali box new MACHINE web         # -image IMAGE (default Debian), -no-internet
+rali ssh web                     # a shell in it: through your agent, signed by your device; no keys, no sshd
+rali box stop|start|rm web
+```
+
+`rali` is the agent binary under a short name (the installers link it);
+`rali -anything` is `ratlines-agent -anything`.
+
+## Your way out is your network
+
+Identity → Your way out: which devices are your way out to the internet,
+in order (your own, or others' that share an exit with you). It's the
+same on all your devices. Your containers go out through the first of
+them that's online and move to the next within a minute when it goes,
+so a container you made from your phone keeps its internet through your
+server while the phone is away. Your devices always reach each other.
+
+## Invites
+
+Anyone in the network invites people (Identity → Invite people): an
+installer for a Linux PC, or a link for a phone, valid once, for 1 to 7
+days, with the name and role you pick (at most your own roles). The
+invited device makes its owner's identity itself; any of the inviter's
+devices that's online lets it in, certifying the new owner key with the
+inviter's (the chain still leads to the network's root). Without a
+coordinator, the invite carries how to reach the network.
+
+```
+ratlines-agent -accept-invite CODE -name laptop     # what the installer runs
+ratlines-agent -start-network -name pc -owner-name rafe
+```
+
 ## The Android app
 
 `android/` is Ratlines for Android 10+ (Kotlin, Compose, the Burrowfolk
@@ -1075,6 +1131,18 @@ ratlines-agent ... -beacon-sink :9099 -beacon-dns :53 -beacon-domain lost.exampl
 - **Revocation has no priority path** — tombstones are signed and
   verified, but propagation is at normal gossip speed rather than
   fast-pathed through always-on nodes.
+- **A lost device and the owner key.** Losing one of your devices gives
+  your private cloud a new key at once, but your owner key (which signs
+  your devices and invites) stays the same; replacing it is not built.
+  Files a lost device had already read the list of could still be opened
+  with the file keys it kept.
+- **Containers have only run against a stand-in for Podman** in the test
+  network; play sessions ran on real hardware.
+- **Restoring a backup without a coordinator** picks a mesh address at
+  random in the network's /24; it can clash.
+- **Not yet:** Windows, signed release builds and updates, an outside
+  security review of the identity, invite, storage, container and
+  shell code.
 
 ## License
 
