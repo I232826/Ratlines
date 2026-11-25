@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -67,9 +68,13 @@ func (c *Credits) NoCredit() map[string]bool {
 
 // Run checks every few minutes until ctx ends.
 func (c *Credits) Run(ctx context.Context) {
-	t := time.NewTicker(5 * time.Minute)
+	every := 5 * time.Minute
+	if d, err := time.ParseDuration(os.Getenv("RATLINES_CREDITS_EVERY")); err == nil && d > 0 {
+		every = d // tests
+	}
+	t := time.NewTicker(every)
 	defer t.Stop()
-	time.Sleep(20 * time.Second)
+	time.Sleep(min(20*time.Second, every))
 	for {
 		c.step(ctx)
 		select {
