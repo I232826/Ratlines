@@ -2386,6 +2386,125 @@ class PlayerWindow(Adw.Window):
 
 
 
+INSTALLER = r"""#!/bin/sh
+# Ratlines: an invite for @NAME@ from @FROM@.
+# Run it on your Linux PC:   sh @FILE@
+# It installs Ratlines, makes your own identity on this PC (its keys never
+# leave it), lets you in with the invite, and starts everything.
+set -e
+INVITE='@INVITE@'
+COORD='@COORD@'
+DEVICE="${1:-$(hostname -s 2>/dev/null || hostname)}"
+if [ "$(id -u)" != 0 ]; then
+  echo "Ratlines needs to install a system service: asking for your password."
+  exec sudo sh "$0" "$@"
+fi
+USER_NAME="${SUDO_USER:-$(logname 2>/dev/null || echo root)}"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+sed -n '/^__PAYLOAD__$/,$p' "$0" | tail -n +2 | base64 -d | tar xz -C "$TMP"
+install -m755 "$TMP/ratlines-agent" /usr/local/bin/ratlines-agent
+mkdir -p /var/lib/ratlines && chmod 700 /var/lib/ratlines
+if [ ! -s /var/lib/ratlines/device.cert ]; then
+  /usr/local/bin/ratlines-agent -state-dir /var/lib/ratlines -accept-invite "$INVITE" -name "$DEVICE"
+fi
+cat > /etc/systemd/system/ratlines-agent.service <<UNIT
+[Unit]
+Description=Ratlines agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/ratlines-agent -name $DEVICE -state-dir /var/lib/ratlines -coordinator $COORD -control-socket /run/ratlines/agent.sock -control-owner $USER_NAME
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now ratlines-agent
+if [ "$USER_NAME" != root ] && [ -f "$TMP/desktop/install.sh" ]; then
+  chown -R "$USER_NAME" "$TMP/desktop"
+  sudo -u "$USER_NAME" -H sh "$TMP/desktop/install.sh" || echo "The app needs Python with GTK 4 and libadwaita; Ratlines itself is running."
+fi
+echo
+echo "Done: you're in. Open \"Ratlines\" from your apps."
+exit 0
+__PAYLOAD__
+"""
+
+
+def build_installer(dest, invite, agent_bin):
+    """A shell script that brings a friend in on a Linux PC: the agent from
+    this machine, this app, and the invite."""
+    import base64
+    import io
+    import tarfile
+    here = os.path.dirname(os.path.realpath(__file__))
+    data_home = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+    parts = {"desktop/ratlines-app": os.path.realpath(__file__)}
+    for name, cands in (("desktop/install.sh", [os.path.join(here, "install.sh")]),
+                        ("desktop/org.ratlines.Ratlines.desktop", [os.path.join(here, "org.ratlines.Ratlines.desktop"),
+                                                                    os.path.join(data_home, "applications/org.ratlines.Ratlines.desktop")]),
+                        ("desktop/org.ratlines.Ratlines.svg", [os.path.join(here, "org.ratlines.Ratlines.svg"),
+                                                                os.path.join(data_home, "icons/hicolor/scalable/apps/org.ratlines.Ratlines.svg")])):
+        for c in cands:
+            if os.path.exists(c):
+                parts[name] = c
+                break
+    fonts = next((d for d in (os.path.join(here, "fonts"), os.path.join(data_home, "fonts/ratlines")) if os.path.isdir(d)), None)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        ti = tarfile.TarInfo("ratlines-agent")
+        ti.size, ti.mode = len(agent_bin), 0o755
+        tar.addfile(ti, io.BytesIO(agent_bin))
+        for arc, path in parts.items():
+            tar.add(path, arcname=arc)
+        if fonts:
+            for f in sorted(os.listdir(fonts)):
+                tar.add(os.path.join(fonts, f), arcname="desktop/fonts/" + f)
+        if "desktop/install.sh" not in parts:  # installed app without its checkout: a minimal installer
+            sh = b"""#!/bin/sh
+set -e
+HERE=$(cd "$(dirname "$0")" && pwd)
+install -Dm755 "$HERE/ratlines-app" "$HOME/.local/bin/ratlines-app"
+[ -f "$HERE/org.ratlines.Ratlines.desktop" ] && install -Dm644 "$HERE/org.ratlines.Ratlines.desktop" "$HOME/.local/share/applications/org.ratlines.Ratlines.desktop"
+[ -f "$HERE/org.ratlines.Ratlines.svg" ] && install -Dm644 "$HERE/org.ratlines.Ratlines.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/org.ratlines.Ratlines.svg"
+mkdir -p "$HOME/.local/share/fonts/ratlines"; [ -d "$HERE/fonts" ] && cp "$HERE"/fonts/* "$HOME/.local/share/fonts/ratlines/" || true
+"""
+            ti = tarfile.TarInfo("desktop/install.sh")
+            ti.size, ti.mode = len(sh), 0o755
+            tar.addfile(ti, io.BytesIO(sh))
+    code = invite["code"]
+    coord = base64.urlsafe_b64decode(code.split(":")[2] + "==").decode()
+    me = (SETTINGS_ME.get("owner_name") or "a friend")
+    head = (INSTALLER.replace("@NAME@", invite["name"]).replace("@FROM@", me).replace("@INVITE@", code)
+            .replace("@COORD@", coord).replace("@FILE@", os.path.basename(dest)))
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
+    with os.fdopen(fd, "wb") as f:
+        f.write(head.encode())
+        f.write(base64.encodebytes(buf.getvalue()))
+    return dest
+
+
+SETTINGS_ME = {}
+
+
+def agent_raw(path):
+    """GET path from the agent, as bytes (the agent binary for installers)."""
+    conn = UnixHTTPConnection(SETTINGS.socket_path())
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status >= 300:
+            raise ApiError(raw.decode(errors="replace").strip() or resp.reason, resp.status)
+        return raw, resp.getheader("X-Arch") or ""
+    finally:
+        conn.close()
+
+
 class IdentityPage(Page):
     """Your identity: certificates only. Every device of yours carries it;
     adding a device by QR code hands it over, and a backup keeps it on a
@@ -2440,11 +2559,84 @@ class IdentityPage(Page):
                 self.body.append(self.pair_box)
                 self.show_pair(pv)
             self.show_backup(ident)
+            self.show_invites(ident)
         else:
             self.body.append(notice("This device doesn't carry your identity: add it from one of your devices that does, "
                                     "or restore a backup on it.", "info"))
         self.show_devices(devs, lost)
         self.show_verification(getattr(self, "ver", None))
+
+    # ── inviting friends
+
+    def show_invites(self, ident):
+        SETTINGS_ME.update(ident)
+        self.body.append(label("Invite a friend", ("section",)))
+        c = card()
+        c.append(label("Make an installer for a friend's Linux PC. They run it, and they're in: their own identity, "
+                       "made on their PC, let in by yours. It works once, within the days you set.", ("dim",), wrap=True))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        name = Adw.EntryRow(title="Their name")
+        lst.append(name)
+        mine = ident.get("roles") or []
+        role = Adw.ComboRow(title="What they get", model=Gtk.StringList.new(mine or ["(none)"]))
+        if "desktop" in mine:
+            role.set_selected(mine.index("desktop"))
+        lst.append(role)
+        days = Adw.SpinRow.new_with_range(1, 7, 1)
+        days.set_title("Valid for (days)")
+        days.set_value(3)
+        lst.append(days)
+        c.append(lst)
+        b = pill_button("Make installer…", primary=True)
+        b.set_halign(Gtk.Align.START)
+        c.append(b)
+        self.body.append(c)
+
+        def make(*_):
+            who = name.get_text().strip()
+            if not who or not mine:
+                self.win.toast("Who's it for?")
+                return
+            dlg = Gtk.FileDialog(title="Save the installer", initial_name=f"ratlines-invite-{who}.sh")
+
+            def picked(d, res):
+                try:
+                    dest = d.save_finish(res).get_path()
+                except GLib.Error:
+                    return
+
+                def work():
+                    inv = agent("POST", "/invites", {"name": who, "roles": [mine[role.get_selected()]], "days": int(days.get_value())})
+                    binary, arch = agent_raw("/installer/agent")
+                    build_installer(dest, inv, binary)
+                    return arch
+                run(work, lambda arch: (name.set_text(""), self.win.toast(f"Installer saved ({arch or 'this kind of PC'})"), self.refresh()),
+                    lambda m, _s: self.win.toast(m))
+            dlg.save(self.win, None, picked)
+        b.connect("clicked", make)
+
+        def listed(invs):
+            if not invs:
+                return
+            il = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            il.add_css_class("boxed-list")
+            for inv in reversed(invs):
+                if inv.get("used"):
+                    state = f"in, on {inv.get('device')}"
+                elif time.time() > _parse_time(inv["expires"]):
+                    state = "expired"
+                else:
+                    state = "waiting · until " + hhmm(inv["expires"])
+                row = Adw.ActionRow(title=GLib.markup_escape_text(inv["name"]), subtitle=GLib.markup_escape_text(state))
+                if not inv.get("used"):
+                    x = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Take it back")
+                    x.add_css_class("flat")
+                    x.connect("clicked", lambda _b, i=inv: self.act("DELETE", "/invites/" + i["id"], ok="Invite taken back"))
+                    row.add_suffix(x)
+                il.append(row)
+            self.body.insert_child_after(il, c)
+        run(lambda: agent("GET", "/invites") or [], listed, lambda *_: None)
 
     # ── backup
 

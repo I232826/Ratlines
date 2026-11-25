@@ -71,6 +71,9 @@ for n in $NODES; do
     -for-owner "login:$n" -for-owner-name "$n" > "$WORK/$n/device.cert" || exit 1
   DEVS="$DEVS{\"name\": \"$n\", \"public_key\": \"${KEY[$n]}\", \"mesh_ip\": \"10.44.0.${IP[$n]}\", \"roles\": [\"member\"]},"
 done
+# The client carries its owner's identity: its private cloud opens with it.
+CK=$(agent client -gen-owner-key) || exit 1
+agent anchor -sign-owner-cert -for-key "$CK" -for-owner login:client -for-owner-name client -for-roles member > "$WORK/client/owner.cert" || exit 1
 cat > "$WORK/network.json" <<JSON
 {"policy": {"roles": [{"name": "member", "rules": []}], "profile": {"preset": "friends", "onion": true}},
  "devices": [${DEVS%,}]}

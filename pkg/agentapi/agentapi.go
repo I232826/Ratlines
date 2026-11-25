@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/user"
 	"ratlines/pkg/verify"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -183,6 +184,9 @@ type Server struct {
 	// Identity is the owner's identity this device carries (pkg/vault):
 	// whether it has one, and its backup.
 	Identity IdentityControl
+	// Invites: friends invited from this device (nil: needs a coordinator
+	// and the identity).
+	Invites InvitesControl
 }
 
 // LostControl is lost mode, the owner's side: report a device lost,
@@ -247,6 +251,13 @@ type OffersControl interface {
 	SetCompute(raw json.RawMessage) error
 	SetPlay(raw json.RawMessage) error
 	SetStorage(raw json.RawMessage) error
+}
+
+// InvitesControl is inviting friends.
+type InvitesControl interface {
+	List() any
+	Create(ctx context.Context, name string, roles []string, days int) (any, error)
+	Cancel(id string) error
 }
 
 // IdentityControl is the identity on this device.
@@ -928,6 +939,59 @@ func (s *Server) Handler() http.Handler {
 		}
 		s.Autopanic.Cancel()
 		writeJSON(w, http.StatusOK, struct{}{})
+	})
+	invOr := func(w http.ResponseWriter) bool {
+		if s.Invites == nil {
+			http.Error(w, "inviting needs a coordinator, and your identity on this device", http.StatusNotFound)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /invites", func(w http.ResponseWriter, r *http.Request) {
+		if invOr(w) {
+			writeJSON(w, http.StatusOK, s.Invites.List())
+		}
+	})
+	mux.HandleFunc("POST /invites", func(w http.ResponseWriter, r *http.Request) {
+		if !invOr(w) {
+			return
+		}
+		var req struct {
+			Name  string   `json:"name"`
+			Roles []string `json:"roles"`
+			Days  int      `json:"days"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		v, err := s.Invites.Create(r.Context(), req.Name, req.Roles, req.Days)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("DELETE /invites/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !invOr(w) {
+			return
+		}
+		if err := s.Invites.Cancel(r.PathValue("id")); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// The agent itself, for an installer that brings a friend in.
+	mux.HandleFunc("GET /installer/agent", func(w http.ResponseWriter, r *http.Request) {
+		exe, err := os.Executable()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-Arch", runtime.GOOS+"/"+runtime.GOARCH)
+		http.ServeFile(w, r, exe)
 	})
 	mux.HandleFunc("GET /identity", func(w http.ResponseWriter, r *http.Request) {
 		if s.Identity == nil {

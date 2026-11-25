@@ -90,6 +90,7 @@ func main() {
 		foundDev     = flag.String("found", "", "on the device holding your identity: take a device out of lost mode (comma-separated), e.g. after two reported each other")
 		lostReports  = flag.String("lost-reports", "", "show where a lost device reported from (opened with your identity on the main device)")
 		backupTo     = flag.String("backup", "", "save the identity this device carries to this file (e.g. on a USB drive); RATLINES_PASSPHRASE or a prompt locks it")
+		acceptInvite = flag.String("accept-invite", "", "join with a friend's invite code: this device makes your own identity and gets it certified (with -name)")
 		restoreFrom  = flag.String("restore-backup", "", "bring your identity onto this device from a backup file (with -name)")
 		pairRoles    = flag.String("pair-roles", "", "with -pair or -join: roles for the device, comma-separated (default: what it asks for)")
 		jobExit      = flag.String("job-exit", "", "open a way out through this device for one of your jobs on another host: prints its config (needs -allow-exit on the running agent)")
@@ -187,6 +188,13 @@ func main() {
 
 	if *backupTo != "" {
 		if err := runBackup(controlSocket(dir, *ctlSocket), *backupTo); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *acceptInvite != "" {
+		if err := runAcceptInvite(*acceptInvite, *name, dir); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -535,6 +543,9 @@ func main() {
 	}
 	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
 		api.Pair = (&agent.Pairing{Src: hs, StateDir: dir}).API()
+		invites := &agent.Invites{Src: hs, StateDir: dir, Logger: logger}
+		api.Invites = invites
+		go invites.Run(ctx)
 		lc := &agent.LostControl{Src: hs, StateDir: dir}
 		api.Lost = lc.API()
 		api.Verify = (&agent.Verify{N: n, L: lc, StateDir: dir}).API()

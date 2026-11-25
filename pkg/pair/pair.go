@@ -28,12 +28,18 @@ import (
 	"ratlines/pkg/vault"
 )
 
-const prefix = "ratlines-pair:v1:"
+const (
+	prefix       = "ratlines-pair:v1:"
+	invitePrefix = "ratlines-invite:v1:"
+)
 
-// Code is what the QR code holds.
+// Code is what the QR code holds. An invite's code (a friend's first
+// device, with an identity of their own) looks different, so neither is
+// mistaken for the other.
 type Code struct {
 	Coordinator string
 	Secret      []byte
+	Invite      bool
 }
 
 // NewCode makes a fresh code for coordinator.
@@ -45,14 +51,22 @@ func NewCode(coordinator string) Code {
 
 func (c Code) String() string {
 	b := base64.RawURLEncoding
-	return prefix + b.EncodeToString([]byte(c.Coordinator)) + ":" + b.EncodeToString(c.Secret)
+	p := prefix
+	if c.Invite {
+		p = invitePrefix
+	}
+	return p + b.EncodeToString([]byte(c.Coordinator)) + ":" + b.EncodeToString(c.Secret)
 }
 
 // Parse reads a code.
 func Parse(s string) (Code, error) {
 	rest, ok := strings.CutPrefix(strings.TrimSpace(s), prefix)
+	invite := false
 	if !ok {
-		return Code{}, errors.New("pair: that's not a Ratlines pairing code")
+		if rest, ok = strings.CutPrefix(strings.TrimSpace(s), invitePrefix); !ok {
+			return Code{}, errors.New("pair: that's not a Ratlines pairing code")
+		}
+		invite = true
 	}
 	a, b, ok := strings.Cut(rest, ":")
 	if !ok {
@@ -63,7 +77,7 @@ func Parse(s string) (Code, error) {
 	if err1 != nil || err2 != nil || len(sec) != 32 || !strings.HasPrefix(string(u), "http") {
 		return Code{}, errors.New("pair: malformed code")
 	}
-	return Code{Coordinator: string(u), Secret: sec}, nil
+	return Code{Coordinator: string(u), Secret: sec, Invite: invite}, nil
 }
 
 // ID is the slot at the coordinator: the secret's hash.
@@ -77,7 +91,7 @@ func (c Code) mac(parts ...string) string {
 
 // JoinMAC authenticates a join request.
 func (c Code) JoinMAC(j coord.PairJoin) string {
-	return c.mac("join", j.Name, j.WireGuardKey, j.SigningKey, strings.Join(j.Roles, ","), j.SealKey)
+	return c.mac("join", j.Name, j.WireGuardKey, j.SigningKey, strings.Join(j.Roles, ","), j.SealKey, j.OwnerKey)
 }
 
 // ResultMAC authenticates the certificate the main device approved, and
@@ -85,6 +99,12 @@ func (c Code) JoinMAC(j coord.PairJoin) string {
 func (c Code) ResultMAC(certificate cert.Certificate, identity []byte) string {
 	raw, _ := json.Marshal(certificate)
 	return c.mac("result", string(raw), hex.EncodeToString(identity))
+}
+
+// InviteMAC authenticates the owner certificate the inviter's device made.
+func (c Code) InviteMAC(oc cert.OwnerCert) string {
+	raw, _ := json.Marshal(oc)
+	return c.mac("invite", string(raw))
 }
 
 // --- the new device
@@ -142,6 +162,63 @@ func Join(ctx context.Context, code Code, name, wgKey, signingKey, sealKey strin
 	}
 }
 
+// JoinInvite takes an invite with this device's public keys and the
+// friend's own new owner key, and waits for the inviter's device to
+// certify that key. It returns the owner certificate.
+func JoinInvite(ctx context.Context, code Code, name, wgKey, signingKey, ownerKey string) (cert.OwnerCert, error) {
+	if !code.Invite {
+		return cert.OwnerCert{}, errors.New("pair: that's a code for adding your own device, not an invite")
+	}
+	j := coord.PairJoin{Name: name, WireGuardKey: wgKey, SigningKey: signingKey, OwnerKey: ownerKey}
+	j.MAC = code.JoinMAC(j)
+	body, _ := json.Marshal(j)
+	base := code.Coordinator + "/v1/pair/" + code.ID()
+	resp, err := httpDo(ctx, http.MethodPost, base+"/join", body)
+	if err != nil {
+		return cert.OwnerCert{}, err
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return cert.OwnerCert{}, errors.New("pair: that invite has expired or was used")
+	}
+	if resp.StatusCode != http.StatusAccepted {
+		return cert.OwnerCert{}, fmt.Errorf("pair: %s", resp.Status)
+	}
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return cert.OwnerCert{}, ctx.Err()
+		case <-t.C:
+		}
+		resp, err := httpDo(ctx, http.MethodGet, base+"/result", nil)
+		if err != nil {
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		resp.Body.Close()
+		switch resp.StatusCode {
+		case http.StatusAccepted:
+			continue
+		case http.StatusOK:
+		default:
+			return cert.OwnerCert{}, fmt.Errorf("pair: %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+		}
+		var res coord.PairResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return cert.OwnerCert{}, err
+		}
+		if res.OwnerCert == nil || !hmac.Equal([]byte(res.MAC), []byte(code.InviteMAC(*res.OwnerCert))) {
+			return cert.OwnerCert{}, errors.New("pair: the answer isn't from the device that made the invite")
+		}
+		if res.OwnerCert.Key != ownerKey {
+			return cert.OwnerCert{}, errors.New("pair: the certificate is for another key")
+		}
+		return *res.OwnerCert, nil
+	}
+}
+
 var client = &http.Client{Timeout: 15 * time.Second}
 
 func httpDo(ctx context.Context, method, url string, body []byte) (*http.Response, error) {
@@ -181,6 +258,44 @@ func (m Main) Open(ctx context.Context) (Code, error) {
 		return Code{}, fmt.Errorf("pair: %s", strings.TrimSpace(string(msg)))
 	}
 	return code, nil
+}
+
+// OpenInvite opens (or opens again) an invite's slot for days.
+func (m Main) OpenInvite(ctx context.Context, code Code, days int) error {
+	body, _ := json.Marshal(map[string]any{"id": code.ID(), "days": days})
+	resp, err := m.Src.Request(ctx, http.MethodPost, "/v1/pair", body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("invite: %s", strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
+// ApproveInvite certifies the friend's own owner key with this owner's,
+// as name, with roles, and hands the certificate over.
+func (m Main) ApproveInvite(ctx context.Context, code Code, j coord.PairJoin, name string, roles []string) (cert.OwnerCert, error) {
+	if j.OwnerKey == "" {
+		return cert.OwnerCert{}, errors.New("invite: the friend's device sent no key of its own")
+	}
+	oc, err := cert.InviteOwnerCert(name, j.OwnerKey, roles, time.Time{}, m.Owner.Cert, m.Owner.Key)
+	if err != nil {
+		return oc, err
+	}
+	body, _ := json.Marshal(map[string]any{"owner_cert": oc, "mac": code.InviteMAC(oc)})
+	resp, err := m.Src.Request(ctx, http.MethodPost, "/v1/pair/"+code.ID()+"/approve", body)
+	if err != nil {
+		return oc, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return oc, fmt.Errorf("invite: %s", strings.TrimSpace(string(raw)))
+	}
+	return oc, nil
 }
 
 // Pending is the join request on code, if a device has scanned it and its

@@ -18,6 +18,7 @@ import (
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/identity"
+	"ratlines/pkg/pair"
 	"ratlines/pkg/vault"
 )
 
@@ -32,7 +33,7 @@ func (a identityAPI) View() any {
 	if err != nil {
 		return map[string]any{"carries": false}
 	}
-	return map[string]any{"carries": true, "owner": oi.Cert.Owner, "owner_name": oi.Cert.OwnerName}
+	return map[string]any{"carries": true, "owner": oi.Cert.Owner, "owner_name": oi.Cert.OwnerName, "roles": oi.Cert.Roles}
 }
 
 func (a identityAPI) Backup(passphrase string) ([]byte, error) {
@@ -179,5 +180,76 @@ func runRestore(path, name, stateDir string) error {
 	default:
 		fmt.Printf("Restored %s's identity as %q. The backup doesn't say which network: start the agent with -coordinator or -p2p-config.\n", who, name)
 	}
+	return nil
+}
+
+// runAcceptInvite brings this device in with a friend's invite: it makes
+// its owner's own identity here (the keys never leave it), waits for the
+// inviting device to certify the owner key, signs its own certificate and
+// registers.
+func runAcceptInvite(codeText, name, stateDir string) error {
+	if name == "" {
+		return errors.New("-accept-invite needs -name (what this device should be called)")
+	}
+	code, err := pair.Parse(codeText)
+	if err != nil {
+		return err
+	}
+	if !code.Invite {
+		return errors.New("that's a code for adding one of your own devices: use -join")
+	}
+	if _, err := cert.LoadOwnerKey(stateDir); err == nil {
+		return errors.New("this device already carries an identity")
+	}
+	ownerKey, err := cert.NewOwnerKey(stateDir)
+	if err != nil {
+		return err
+	}
+	id, err := identity.LoadOrCreate(stateDir)
+	if err != nil {
+		return err
+	}
+	signer, err := cert.LoadOrCreateSigningIdentity(stateDir)
+	if err != nil {
+		return err
+	}
+	fmt.Println("Waiting for your friend's device to let you in…")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	oc, err := pair.JoinInvite(ctx, code, name, id.PublicKey.String(), signer.PublicKeyHex(), ownerKey.PublicKeyHex())
+	if err != nil {
+		return err
+	}
+	if err := cert.SaveOwnerCert(stateDir, oc); err != nil {
+		return err
+	}
+	if _, err := vault.CloudKey(stateDir); err != nil {
+		return err
+	}
+	c, err := cert.SignDeviceCert(name, id.PublicKey.String(), signer.PublicKeyHex(), oc.Roles, time.Time{}, oc, ownerKey)
+	if err != nil {
+		return err
+	}
+	raw, _ := json.MarshalIndent(c, "", "  ")
+	if err := os.WriteFile(filepath.Join(stateDir, "device.cert"), raw, 0o600); err != nil {
+		return err
+	}
+	src := coord.NewHTTPSource(code.Coordinator, name, "")
+	src.SetDeviceAuth(c, signer)
+	resp, err := src.Request(ctx, http.MethodPost, "/v1/register", nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("the coordinator refused this device: %s", strings.TrimSpace(string(msg)))
+	}
+	var out struct {
+		MeshIP string `json:"mesh_ip"`
+	}
+	json.Unmarshal(msg, &out)
+	fmt.Printf("You're in as %s (%s), this device %q at %s. Start the agent with:\n\n    ratlines-agent -name %s -coordinator %s\n\n",
+		oc.OwnerName, cert.OwnerNumber(oc.Owner), name, out.MeshIP, name, code.Coordinator)
 	return nil
 }

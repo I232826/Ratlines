@@ -27,6 +27,13 @@ import (
 //	GET  /v1/pair/{id}            main device (signed): the join request, if any
 //	POST /v1/pair/{id}/approve    main device (signed): {cert, mac}
 //	GET  /v1/pair/{id}/result     new device: {cert, mesh_ip, mac}
+//
+// An invite (a friend's first device, with an identity of their own) uses
+// the same slots, open for days: the friend's device sends its own new
+// owner key too, and the inviter's device answers with an owner
+// certificate for it (cert.InviteOwnerCert) instead of a device
+// certificate. The friend's device signs its own and registers
+// (POST /v1/register).
 
 // PairJoin is what a new device asks for.
 type PairJoin struct {
@@ -37,7 +44,9 @@ type PairJoin struct {
 	// SealKey is the device's key for receiving its owner's identity
 	// (pkg/vault), so it carries it too.
 	SealKey string `json:"seal_key,omitempty"`
-	MAC     string `json:"mac"` // HMAC with the QR secret (pkg/pair)
+	// OwnerKey: an invited friend's own new owner key (public).
+	OwnerKey string `json:"owner_key,omitempty"`
+	MAC      string `json:"mac"` // HMAC with the QR secret (pkg/pair)
 }
 
 // PairResult is what the new device gets back.
@@ -47,7 +56,10 @@ type PairResult struct {
 	// Identity is the owner's identity sealed to the new device: only it
 	// can open it, the coordinator just passes it on.
 	Identity []byte `json:"identity,omitempty"`
-	MAC      string `json:"mac"` // HMAC with the QR secret, by the main device
+	// OwnerCert answers an invite: the friend's owner key, certified by
+	// the inviter's.
+	OwnerCert *cert.OwnerCert `json:"owner_cert,omitempty"`
+	MAC       string          `json:"mac"` // HMAC with the QR secret, by the main device
 }
 
 type pairSlot struct {
@@ -55,6 +67,7 @@ type pairSlot struct {
 	opener  string // the opener's device name
 	meshIP  string // the opener's mesh address (new devices get one nearby)
 	created time.Time
+	ttl     time.Duration // pairTTL, or an invite's days
 	join    *PairJoin
 	result  *PairResult
 }
@@ -72,7 +85,7 @@ func (ps *pairSlots) get(id string) *pairSlot {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	for k, s := range ps.m {
-		if time.Since(s.created) > pairTTL {
+		if time.Since(s.created) > max(s.ttl, pairTTL) {
 			delete(ps.m, k)
 		}
 	}
@@ -167,9 +180,10 @@ func (s *Server) pairOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Days int    `json:"days"` // an invite: open this long (at most 7)
 	}
-	if json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req) != nil || !pairIDRE.MatchString(req.ID) {
+	if json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req) != nil || !pairIDRE.MatchString(req.ID) || req.Days < 0 || req.Days > 7 {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -189,19 +203,33 @@ func (s *Server) pairOpen(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many pairings in progress", http.StatusServiceUnavailable)
 		return
 	}
-	s.pairs.m[req.ID] = &pairSlot{owner: d.Owner, opener: d.Name, meshIP: d.MeshIP, created: time.Now()}
+	if old, ok := s.pairs.m[req.ID]; ok && old.owner != d.Owner {
+		s.pairs.mu.Unlock()
+		http.Error(w, "taken", http.StatusConflict)
+		return
+	} else if ok {
+		s.pairs.mu.Unlock() // the same owner opening it again: keep it
+		w.WriteHeader(http.StatusCreated)
+		return
+	}
+	s.pairs.m[req.ID] = &pairSlot{owner: d.Owner, opener: d.Name, meshIP: d.MeshIP, created: time.Now(), ttl: time.Duration(req.Days) * 24 * time.Hour}
 	s.pairs.mu.Unlock()
 	w.WriteHeader(http.StatusCreated)
 }
 
 func (s *Server) pairApprove(w http.ResponseWriter, r *http.Request, id string, slot *pairSlot) {
 	var req struct {
-		Cert     cert.Certificate `json:"cert"`
-		Identity []byte           `json:"identity"`
-		MAC      string           `json:"mac"`
+		Cert      cert.Certificate `json:"cert"`
+		Identity  []byte           `json:"identity"`
+		OwnerCert *cert.OwnerCert  `json:"owner_cert"`
+		MAC       string           `json:"mac"`
 	}
-	if json.NewDecoder(io.LimitReader(r.Body, 32768)).Decode(&req) != nil || req.MAC == "" || len(req.Identity) > 8192 {
+	if json.NewDecoder(io.LimitReader(r.Body, 65536)).Decode(&req) != nil || req.MAC == "" || len(req.Identity) > 8192 {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if req.OwnerCert != nil {
+		s.inviteApprove(w, id, slot, *req.OwnerCert, req.MAC)
 		return
 	}
 	s.pairs.mu.Lock()
@@ -244,4 +272,34 @@ func (s *Server) pairApprove(w http.ResponseWriter, r *http.Request, id string, 
 	s.pairs.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"mesh_ip": ip, "id": id})
+}
+
+// inviteApprove hands a friend their owner certificate: checked here
+// against the network's anchors, signed by the owner who opened the
+// invite, for the key the friend's device sent.
+func (s *Server) inviteApprove(w http.ResponseWriter, id string, slot *pairSlot, oc cert.OwnerCert, mac string) {
+	s.pairs.mu.Lock()
+	j := slot.join
+	s.pairs.mu.Unlock()
+	if j == nil || j.OwnerKey == "" {
+		http.Error(w, "nobody has taken the invite yet", http.StatusConflict)
+		return
+	}
+	if s.anchors == nil {
+		http.Error(w, "this coordinator checks no certificates", http.StatusNotImplemented)
+		return
+	}
+	if err := oc.Verify(*s.anchors); err != nil {
+		http.Error(w, "owner certificate: "+err.Error(), http.StatusForbidden)
+		return
+	}
+	if oc.Via == nil || oc.Via.Owner != slot.owner || oc.Key != j.OwnerKey {
+		http.Error(w, "the certificate must be the inviter's, for the friend's key", http.StatusForbidden)
+		return
+	}
+	s.pairs.mu.Lock()
+	slot.result = &PairResult{OwnerCert: &oc, MAC: mac}
+	s.pairs.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"id": id})
 }

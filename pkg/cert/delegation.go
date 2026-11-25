@@ -25,8 +25,64 @@ type OwnerCert struct {
 	Roles     []string `json:"roles"` // roles the owner may give its devices
 	IssuedAt  int64    `json:"issued_at"`
 	ExpiresAt int64    `json:"expires_at"` // 0: no expiry
-	Issuer    string   `json:"issuer"`     // the trust anchor (hex)
-	Signature string   `json:"signature"`
+	Issuer    string   `json:"issuer"`     // the trust anchor, or the inviter's owner key (hex)
+	// Via is the inviting owner's own certificate, when an owner invited
+	// this one (InviteOwnerCert): the chain leads back to an anchor
+	// through them, and gives no role they don't have.
+	Via       *OwnerCert `json:"via,omitempty"`
+	Signature string     `json:"signature"`
+}
+
+// maxInviteChain is how many invites deep an owner may be.
+const maxInviteChain = 8
+
+// InviteOwnerCert certifies a friend's owner key with the inviter's: the
+// friend made the key on their own device; only its public half comes
+// here. The friend's owner ID is derived from their key, so it is theirs
+// alone; roles are at most the inviter's.
+func InviteOwnerCert(name, friendKey string, roles []string, expiresAt time.Time, inviter OwnerCert, inviterKey *SigningIdentity) (OwnerCert, error) {
+	if inviterKey.PublicKeyHex() != inviter.Key {
+		return OwnerCert{}, fmt.Errorf("cert: that's not the key the inviter's certificate names")
+	}
+	pub, err := ParsePublicKey(friendKey)
+	if err != nil {
+		return OwnerCert{}, fmt.Errorf("cert: friend's key: %w", err)
+	}
+	if len(roles) == 0 {
+		return OwnerCert{}, fmt.Errorf("cert: which roles?")
+	}
+	for _, r := range roles {
+		if !slices.Contains(inviter.Roles, r) {
+			return OwnerCert{}, fmt.Errorf("cert: you can't give role %q: you don't have it", r)
+		}
+	}
+	if err := ValidOwnerName(name); err != nil {
+		return OwnerCert{}, err
+	}
+	via := inviter
+	oc := OwnerCert{Owner: UserOwnerID(&SigningIdentity{Public: pub}), OwnerName: name, Key: friendKey, Roles: roles,
+		IssuedAt: time.Now().UTC().Unix(), Issuer: inviter.Key, Via: &via}
+	if !expiresAt.IsZero() {
+		oc.ExpiresAt = expiresAt.Unix()
+	}
+	if inviter.ExpiresAt != 0 && (oc.ExpiresAt == 0 || oc.ExpiresAt > inviter.ExpiresAt) {
+		oc.ExpiresAt = inviter.ExpiresAt // no longer than the inviter's own
+	}
+	p, err := oc.payload()
+	if err != nil {
+		return OwnerCert{}, err
+	}
+	oc.Signature = hex.EncodeToString(ed25519.Sign(inviterKey.Private, p))
+	return oc, nil
+}
+
+// Root is the trust anchor the owner certificate leads back to.
+func (oc OwnerCert) Root() string {
+	for c := &oc; ; c = c.Via {
+		if c.Via == nil {
+			return c.Issuer
+		}
+	}
 }
 
 func (oc OwnerCert) payload() ([]byte, error) {
@@ -56,11 +112,45 @@ func SignOwnerCert(owner Owner, ownerKey string, roles []string, expiresAt time.
 	return oc, nil
 }
 
-// Verify checks the owner certificate against the trust anchors.
+// Verify checks the owner certificate against the trust anchors: signed
+// by one, or by an inviting owner whose own certificate checks out.
 func (oc OwnerCert) Verify(ta TrustAnchors) error {
-	key, ok := ta.keys[oc.Issuer]
-	if !ok {
-		return fmt.Errorf("cert: owner certificate's issuer %s is not a trust anchor", oc.Issuer)
+	return oc.verify(ta, 0)
+}
+
+func (oc OwnerCert) verify(ta TrustAnchors, depth int) error {
+	var key ed25519.PublicKey
+	if oc.Via != nil {
+		if depth >= maxInviteChain {
+			return fmt.Errorf("cert: invited too many times over")
+		}
+		if err := oc.Via.verify(ta, depth+1); err != nil {
+			return fmt.Errorf("cert: the inviter's certificate: %w", err)
+		}
+		if oc.Issuer != oc.Via.Key {
+			return fmt.Errorf("cert: owner certificate not signed by its inviter")
+		}
+		for _, r := range oc.Roles {
+			if !slices.Contains(oc.Via.Roles, r) {
+				return fmt.Errorf("cert: role %q is beyond what the inviter has", r)
+			}
+		}
+		pub, err := ParsePublicKey(oc.Key)
+		if err != nil || oc.Owner != UserOwnerID(&SigningIdentity{Public: pub}) {
+			return fmt.Errorf("cert: an invited owner's ID must come from their own key")
+		}
+		if oc.Via.ExpiresAt != 0 && (oc.ExpiresAt == 0 || oc.ExpiresAt > oc.Via.ExpiresAt) {
+			return fmt.Errorf("cert: outlives the inviter's certificate")
+		}
+		if key, err = ParsePublicKey(oc.Via.Key); err != nil {
+			return err
+		}
+	} else {
+		k, ok := ta.keys[oc.Issuer]
+		if !ok {
+			return fmt.Errorf("cert: owner certificate's issuer %s is not a trust anchor", oc.Issuer)
+		}
+		key = k
 	}
 	sig, err := hex.DecodeString(oc.Signature)
 	if err != nil {
