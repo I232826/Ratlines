@@ -217,7 +217,9 @@ func (iv *Invites) create(ctx context.Context, name string, roles []string, days
 		code = pair.NewCode("")
 		code.Invite = true
 		policy, _ := json.Marshal(iv.P2P.Config.Policy)
-		boot := append(iv.P2P.Gossip.OwnerAddrs(m.Owner.Cert.Owner), iv.P2P.Config.Bootstrap...)
+		boot := slices.DeleteFunc(append(iv.P2P.Gossip.OwnerAddrs(m.Owner.Cert.Owner), iv.P2P.Config.Bootstrap...), func(a string) bool {
+			return strings.HasPrefix(a, "/ip4/127.") || strings.HasPrefix(a, "/ip6/::1/") // useless to anyone else
+		})
 		code.P2P = &pair.P2PNetwork{NetworkKey: iv.P2P.Config.NetworkKey, Bootstrap: slices.Compact(boot), Anchors: iv.P2P.Config.TrustAnchors, Policy: policy}
 	} else {
 		if iv.Src == nil {

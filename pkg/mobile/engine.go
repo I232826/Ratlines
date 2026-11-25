@@ -698,7 +698,9 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 			api.Containers = s.jobs.ContainersAPI()
 		}
 		// The private cloud, opened with the identity this phone carries.
-		api.ZK = agent.NewZKAPI(e.dir, "", 0, 0, nil, func() []string { return agent.StorageNodes(s.node) })
+		zkAPI := agent.NewZKAPI(e.dir, "", 0, 0, nil, func() []string { return agent.StorageNodes(s.node) })
+		api.ZK = zkAPI
+		go zkAPI.Keep(s.ctx, e.logger)
 		s.zk = api.ZK
 	}
 	if hs, ok := s.src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {

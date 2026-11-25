@@ -119,7 +119,13 @@ func (g *Gossip) OwnerAddrs(owner string) []string {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	var out []string
+	if g.deviceCert.Owner == owner { // this device itself, first
+		out = append(out, g.node.Addrs()...)
+	}
 	for name, rec := range g.records {
+		if name == g.self.Name {
+			continue
+		}
 		if g.certOwners[name].ID == owner && !g.revoked.IsRevoked(rec.PublicKey) {
 			out = append(out, rec.P2PAddrs...)
 		}

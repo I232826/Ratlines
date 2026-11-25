@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
+	mrand "math/rand/v2"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"ratlines/pkg/vault"
 	"ratlines/pkg/zk"
@@ -102,4 +105,37 @@ func (z ZKAPI) Rekey(ctx context.Context, k *[32]byte) error {
 		return err
 	}
 	return s.Rekey(ctx, k)
+}
+
+// Keep checks the private cloud now and then: a few minutes after start,
+// then every day (at a time of its own, so the owner's devices don't all
+// at once). The storage machines must prove they still hold every piece;
+// lost ones are rebuilt on others.
+func (z ZKAPI) Keep(ctx context.Context, logger *slog.Logger) {
+	wait := 10*time.Minute + time.Duration(mrand.Int64N(int64(20*time.Minute)))
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = 24*time.Hour + time.Duration(mrand.Int64N(int64(2*time.Hour)))
+		s, err := z.store()
+		if err != nil {
+			continue // no identity here, or no storage yet
+		}
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
+		rep, err := s.Check(cctx)
+		cancel()
+		switch {
+		case err != nil:
+			logger.Warn("cloud check", "err", err)
+		case len(rep.Lost) > 0:
+			logger.Error("cloud check: pieces lost for good", "lost", rep.Lost)
+		case len(rep.Failed) > 0:
+			logger.Info("cloud check: rebuilt lost pieces", "pieces", rep.Pieces, "rebuilt", rep.Repaired)
+		default:
+			logger.Info("cloud check: every piece where it should be", "pieces", rep.Pieces)
+		}
+	}
 }

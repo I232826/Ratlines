@@ -295,6 +295,7 @@ func runAcceptInvite(codeText, name, stateDir string) error {
 		MeshIP string `json:"mesh_ip"`
 	}
 	json.Unmarshal(msg, &out)
+	os.WriteFile(filepath.Join(stateDir, "coordinator"), []byte(code.Coordinator+"\n"), 0o600) // for installers
 	fmt.Printf("You're in as %s (%s), this device %q at %s. Start the agent with:\n\n    ratlines-agent -name %s -coordinator %s\n\n",
 		oc.OwnerName, cert.OwnerNumber(oc.Owner), name, out.MeshIP, name, code.Coordinator)
 	return nil

@@ -95,6 +95,7 @@ func main() {
 		foundDev     = flag.String("found", "", "on the device holding your identity: take a device out of lost mode (comma-separated), e.g. after two reported each other")
 		lostReports  = flag.String("lost-reports", "", "show where a lost device reported from (opened with your identity on the main device)")
 		backupTo     = flag.String("backup", "", "save the identity this device carries to this file (e.g. on a USB drive); RATLINES_PASSPHRASE or a prompt locks it")
+		startNet     = flag.Bool("start-network", false, "make a new network (no coordinator) with this device as its first (with -name and -owner-name)")
 		acceptInvite = flag.String("accept-invite", "", "join with a friend's invite code: this device makes your own identity and gets it certified (with -name)")
 		restoreFrom  = flag.String("restore-backup", "", "bring your identity onto this device from a backup file (with -name)")
 		pairRoles    = flag.String("pair-roles", "", "with -pair or -join: roles for the device, comma-separated (default: what it asks for)")
@@ -148,7 +149,7 @@ func main() {
 		forOwner      = flag.String("for-owner", "", "owner ID to put in the certificate (with -sign-cert): \"user:<key>\" from -gen-user-key")
 		forOwnerName  = flag.String("for-owner-name", "", "the owner's username (with -sign-cert); a pseudonym, not a real name")
 		genUserKey    = flag.Bool("gen-user-key", false, "print this person's owner ID and user number (creating a user key in the state dir if needed)")
-		ownerName     = flag.String("owner-name", "", "with -enroll: the username to show as this device's owner (a pseudonym)")
+		ownerName     = flag.String("owner-name", "", "with -start-network or -enroll: your name in the network (a pseudonym)")
 		renewCert     = flag.String("renew-cert", "", "path to an existing device cert to renew (owner operation)")
 	)
 	flag.Parse()
@@ -193,6 +194,13 @@ func main() {
 
 	if *backupTo != "" {
 		if err := runBackup(controlSocket(dir, *ctlSocket), *backupTo); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *startNet {
+		if err := runStartNetwork(*name, *ownerName, dir); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -534,7 +542,9 @@ func main() {
 	api.Advice = func(ctx context.Context) any { return energyAdvice(ctx, dir) }
 	var cloudKeys *agent.CloudKeys
 	api.Identity = identityAPI{dir: dir, network: networkInfo(*server, *p2pConf), keys: &cloudKeys}
-	api.ZK = agent.NewZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second), func() []string { return agent.StorageNodes(n) })
+	zkAPI := agent.NewZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second), func() []string { return agent.StorageNodes(n) })
+	api.ZK = zkAPI
+	go zkAPI.Keep(ctx, logger)
 	resources = agent.NewResources(ctx, n, src, dir)
 	api.Resources = resources
 	if gw, ok := gateway.(*mesh.Gateway); ok {
