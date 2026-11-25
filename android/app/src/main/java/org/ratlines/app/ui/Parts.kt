@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.Image
 import org.ratlines.app.R
@@ -43,17 +44,17 @@ fun BfCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() ->
     val p = LocalPalette.current
     Column(
         modifier.fillMaxWidth()
-            .background(p.card, RoundedCornerShape(20.dp))
-            .border(1.5.dp, p.line, RoundedCornerShape(20.dp))
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .background(p.card, RoundedCornerShape(24.dp))
+            .border(1.dp, p.line, RoundedCornerShape(24.dp))
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content,
     )
 }
 
 @Composable
 fun Eyebrow(text: String) {
-    Text(text.uppercase(), fontFamily = Fonts.Mono, fontSize = 10.5.sp, letterSpacing = 1.sp, color = LocalPalette.current.muted)
+    Text(text.uppercase(), fontFamily = Fonts.Body, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, letterSpacing = 1.sp, color = LocalPalette.current.muted)
 }
 
 @Composable
@@ -64,7 +65,7 @@ fun Dim(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun Dot(on: Boolean?, modifier: Modifier = Modifier) {
     val p = LocalPalette.current
-    val c = when (on) { true -> p.text; false -> p.red; null -> p.muted }
+    val c = when (on) { true -> p.green; false -> p.red; null -> p.muted }
     Box(modifier.size(9.dp).background(c, CircleShape))
 }
 
@@ -72,8 +73,9 @@ fun Dot(on: Boolean?, modifier: Modifier = Modifier) {
 fun Chip(text: String, danger: Boolean = false) {
     val p = LocalPalette.current
     Text(
-        text, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = if (danger) p.red else p.text,
-        modifier = Modifier.border(1.5.dp, if (danger) p.red else p.line, CircleShape).padding(horizontal = 10.dp, vertical = 2.dp),
+        text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (danger) p.red else p.body,
+        modifier = Modifier.background(if (danger) p.bg else p.well, CircleShape).border(1.dp, if (danger) p.red else p.line, CircleShape)
+            .padding(horizontal = 11.dp, vertical = 4.dp),
     )
 }
 
@@ -83,8 +85,8 @@ fun Primary(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, en
     Button(
         onClick, modifier, enabled = enabled, shape = CircleShape,
         colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
-    ) { Text(text, fontWeight = FontWeight.SemiBold) }
+        contentPadding = PaddingValues(horizontal = 26.dp, vertical = 15.dp),
+    ) { Text(text, fontFamily = Fonts.Display, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
 }
 
 @Composable
@@ -92,9 +94,9 @@ fun Secondary(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
     val p = LocalPalette.current
     OutlinedButton(
         onClick, modifier, enabled = enabled, shape = CircleShape,
-        border = BorderStroke(1.5.dp, if (danger) p.red else p.text),
+        border = BorderStroke(1.dp, if (danger) p.red else Color(0xFF4A453F)),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = if (danger) p.red else p.text),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 13.dp),
     ) { Text(text, fontWeight = FontWeight.SemiBold) }
 }
 
@@ -105,7 +107,7 @@ fun Field(value: String, onChange: (String) -> Unit, label: String, modifier: Mo
         value, onChange, modifier.fillMaxWidth(), label = { Text(label) }, singleLine = singleLine, minLines = minLines,
         shape = RoundedCornerShape(14.dp),
         textStyle = androidx.compose.ui.text.TextStyle(fontFamily = if (mono) Fonts.Mono else Fonts.Body, fontSize = if (mono) 12.sp else 15.sp, color = p.text),
-        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = p.text, unfocusedBorderColor = p.line, focusedLabelColor = p.text, cursorColor = p.text),
+        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = p.accent, unfocusedBorderColor = p.line, focusedLabelColor = p.accent, cursorColor = p.accent),
     )
 }
 
@@ -121,7 +123,7 @@ fun Fact(label: String, value: String) {
 fun Notice(text: String) {
     val p = LocalPalette.current
     Text(text, color = p.red, fontSize = 13.sp,
-        modifier = Modifier.fillMaxWidth().border(1.5.dp, p.red, RoundedCornerShape(14.dp)).padding(12.dp))
+        modifier = Modifier.fillMaxWidth().border(1.dp, p.red, RoundedCornerShape(18.dp)).padding(14.dp))
 }
 
 fun size(b: Long): String = when {

@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
                                     else -> SettingsScreen(vm)
                                 }
                             }
-                            NavigationBar(containerColor = p.card) {
+                            NavigationBar(containerColor = p.bg) {
                                 listOf(
                                     Triple("Mesh", Icons.Default.Hub, 0), Triple("Devices", Icons.Default.Devices, 1),
                                     Triple("Sharing", Icons.Default.Share, 2),
@@ -135,7 +135,7 @@ class MainActivity : ComponentActivity() {
                                     NavigationBarItem(
                                         selected = tab == i, onClick = { tab = i }, icon = { Icon(icon, label) }, label = { Text(label) },
                                         colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = p.onAccent, indicatorColor = p.accent,
+                                            selectedIconColor = p.text, indicatorColor = p.well,
                                             unselectedIconColor = p.muted, unselectedTextColor = p.muted, selectedTextColor = p.text,
                                         ),
                                     )

@@ -57,7 +57,7 @@ fun SetupScreen(vm: RatVM) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             AppMark(40.dp)
             Column {
-                Text("ratlines", fontFamily = Fonts.Display, fontWeight = FontWeight.Bold, fontSize = 28.sp)
+                Text("Ratlines", fontFamily = Fonts.Display, fontWeight = FontWeight.Bold, fontSize = 28.sp)
                 Eyebrow("safe not secret")
             }
         }

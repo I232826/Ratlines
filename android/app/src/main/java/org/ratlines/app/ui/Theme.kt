@@ -18,13 +18,14 @@ import androidx.compose.ui.text.font.FontWeight
 import org.ratlines.app.R
 
 /**
- * Burrowfolk: cream by day, ink by night, following the phone. No amber;
- * the one filled accent is ink on cream (cream on ink), red stays rare —
- * off, offline, danger — and cards are outlined in warm grey.
+ * The showcase look: a dark warm ground, cream text, one coral accent for
+ * the thing you came to do, green for free and connected, amber for in
+ * use, red only for danger. Rounded cards with a hairline border.
  */
 data class Palette(
     val bg: Color, val card: Color, val well: Color, val line: Color,
     val text: Color, val muted: Color, val accent: Color, val onAccent: Color, val red: Color,
+    val body: Color = Color(0xFFCFC8BC), val green: Color = Color(0xFF7FB8A4), val amber: Color = Color(0xFFE3B24F),
 )
 
 val CreamDay = Palette(
@@ -32,8 +33,8 @@ val CreamDay = Palette(
     text = Color(0xFF141414), muted = Color(0xFF5C564C), accent = Color(0xFF141414), onAccent = Color(0xFFF2ECDF), red = Color(0xFFC8321F),
 )
 val InkNight = Palette(
-    bg = Color(0xFF141414), card = Color(0xFF1C1B19), well = Color(0xFF2A2825), line = Color(0xFF34312C),
-    text = Color(0xFFF2ECDF), muted = Color(0xFFA8A196), accent = Color(0xFFF2ECDF), onAccent = Color(0xFF141414), red = Color(0xFFEA5A48),
+    bg = Color(0xFF151413), card = Color(0xFF201E1C), well = Color(0xFF2A2724), line = Color(0xFF3A3632),
+    text = Color(0xFFF2ECDF), muted = Color(0xFFA8A196), accent = Color(0xFFE8654A), onAccent = Color(0xFF151413), red = Color(0xFFEA5A48),
 )
 
 val LocalPalette = staticCompositionLocalOf { InkNight }
@@ -70,8 +71,9 @@ private val typography = Typography(
 
 @Composable
 fun RatlinesTheme(content: @Composable () -> Unit) {
-    val p = if (isSystemInDarkTheme()) InkNight else CreamDay
-    val dark = p == InkNight
+    // Always the dark showcase look.
+    val p = InkNight
+    val dark = true
     val scheme = (if (dark) darkColorScheme(
         primary = p.accent, onPrimary = p.onAccent, background = p.bg, onBackground = p.text, surface = p.card, onSurface = p.text,
         surfaceVariant = p.well, onSurfaceVariant = p.muted, outline = p.line, error = p.red, surfaceContainer = p.card,

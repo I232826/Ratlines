@@ -49,7 +49,7 @@ def config_dir():
 
 
 class Settings:
-    DEFAULTS = {"socket": "", "cloud_url": "", "appearance": 0}
+    DEFAULTS = {"socket": "", "cloud_url": "", "appearance": 2}  # dark, the showcase look
 
     def __init__(self):
         self.path = os.path.join(config_dir(), "app.json")
@@ -1781,13 +1781,18 @@ class PlayPanel:
         elif not r.get("offered") and r.get("volunteer"):
             state = "Its owner isn't offering it right now."
         else:
-            state = "It's free."
+            state = "Free now."
         c.append(label(state, ("card-title",), wrap=True))
         price = r.get("price_per_hour") or 0
         if price and r.get("my_class") not in (None, "", "owner"):
             left = r.get("my_credit_left")
-            c.append(label(f"{price:.2f} {r.get('currency') or 'EUR'} an hour, from what you paid {self.owner or r['host'] + "'s owner"} ahead"
-                           + (f" — enough for about {max(0, left) / 100 / price:.1f} h more." if left is not None else "."), wrap=True))
+            who = self.owner or r['host'] + "'s owner"
+            cost = f"{price:.2f} {r.get('currency') or 'EUR'} an hour"
+            if left is not None and left < price * 100 / 12:  # not even five minutes
+                c.append(label(f"{cost}. Pay {who} ahead to play.", wrap=True))
+            else:
+                c.append(label(f"{cost}, from what you paid {who} ahead"
+                               + (f": enough for about {left / 100 / price:.1f} h." if left is not None else "."), wrap=True))
         if r.get("open"):
             w = r["open"][0]
             names = {1: "Mo", 2: "Tu", 3: "We", 4: "Th", 5: "Fr", 6: "Sa", 0: "Su"}
@@ -1843,9 +1848,12 @@ class PlayPanel:
 
         def colors():
             dark = Adw.StyleManager.get_default().get_dark()
-            return {"bg": (0.14, 0.14, 0.12) if dark else (0.99, 0.98, 0.95), "line": (0.3, 0.3, 0.27) if dark else (0.85, 0.82, 0.75),
-                    "text": (0.91, 0.89, 0.85) if dark else (0.14, 0.14, 0.12), "mine": (0.83, 0.79, 0.66) if dark else (0.29, 0.27, 0.21),
-                    "other": (0.45, 0.44, 0.40) if dark else (0.72, 0.69, 0.62), "owner": (0.75, 0.35, 0.30), "now": (0.85, 0.25, 0.2)}
+            hexc = lambda h: tuple(int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+            if dark:
+                return {"bg": hexc("#201E1C"), "line": hexc("#3A3632"), "text": hexc("#F2ECDF"), "mine": hexc("#F2ECDF"),
+                        "mine_text": hexc("#151413"), "other": hexc("#4A453F"), "owner": hexc("#E3B24F"), "now": hexc("#E8654A")}
+            return {"bg": hexc("#F8F4EB"), "line": hexc("#D6CCBA"), "text": hexc("#151413"), "mine": hexc("#151413"),
+                    "mine_text": hexc("#F2ECDF"), "other": hexc("#C9BFAC"), "owner": hexc("#9C6B0E"), "now": hexc("#C9502F")}
 
         def draw(_a, cr, w, h):
             col = colors()
@@ -1880,7 +1888,7 @@ class PlayPanel:
                     cr.rectangle(gutter + d * dw + 3, y1 + 1, dw - 6, max(y2 - y1 - 2, 3))
                     cr.fill()
                     if y2 - y1 > 14:
-                        cr.set_source_rgb(*(col["bg"] if key == "mine" else col["text"]))
+                        cr.set_source_rgb(*(col["mine_text"] if key == "mine" else col["text"]))
                         cr.move_to(gutter + d * dw + 7, y1 + 13)
                         cr.show_text(("you" if b.get("mine") else b.get("who", "")).split(" #")[0][:14])
                     f = seg
@@ -3388,9 +3396,8 @@ class Window(Adw.ApplicationWindow):
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         brand = Gtk.Box(spacing=10, margin_top=18, margin_start=18, margin_end=12, margin_bottom=4)
         brand.append(Gtk.Image(icon_name=APP_ID, pixel_size=32))
-        brand.append(label("ratlines", ("wordmark",)))
+        brand.append(label("Ratlines", ("wordmark",)))
         side.append(brand)
-        side.append(label("SAFE NOT SECRET", ("tagline",)))
         self.pill = Gtk.Box(spacing=8, margin_start=16, margin_end=16, margin_top=10, margin_bottom=10)
         self.pill.add_css_class("conn-pill")
         self.pill_dot = dot("idle")
@@ -3514,70 +3521,78 @@ class Window(Adw.ApplicationWindow):
 # ── Burrowfolk look ──────────────────────────────────────────────────────
 
 BURROWFOLK = {
-    # name: (cream · daylight, ink · basement)
-    "window-bg-color": ("#F2ECDF", "#141414"), "window-fg-color": ("#141414", "#F2ECDF"),
-    "view-bg-color": ("#F2ECDF", "#141414"), "view-fg-color": ("#141414", "#F2ECDF"),
-    "headerbar-bg-color": ("#F2ECDF", "#141414"), "headerbar-fg-color": ("#141414", "#F2ECDF"),
-    "headerbar-backdrop-color": ("#F2ECDF", "#141414"), "headerbar-shade-color": ("transparent", "transparent"),
-    "sidebar-bg-color": ("#ECE5D5", "#1C1B19"), "sidebar-fg-color": ("#141414", "#F2ECDF"),
-    "sidebar-backdrop-color": ("#ECE5D5", "#1C1B19"), "sidebar-border-color": ("#D6CCBA", "#34312C"),
-    "card-bg-color": ("#F8F4EB", "#1C1B19"), "card-fg-color": ("#141414", "#F2ECDF"), "card-shade-color": ("transparent", "transparent"),
-    "dialog-bg-color": ("#F8F4EB", "#1C1B19"), "dialog-fg-color": ("#141414", "#F2ECDF"),
-    "popover-bg-color": ("#F8F4EB", "#1C1B19"), "popover-fg-color": ("#141414", "#F2ECDF"),
-    "accent-bg-color": ("#141414", "#F2ECDF"), "accent-fg-color": ("#F2ECDF", "#141414"), "accent-color": ("#141414", "#F2ECDF"),
-    "destructive-bg-color": ("#C8321F", "#EA5A48"), "destructive-fg-color": ("#F2ECDF", "#141414"), "destructive-color": ("#C8321F", "#EA5A48"),
-    "success-color": ("#141414", "#F2ECDF"), "warning-color": ("#C8321F", "#EA5A48"), "error-color": ("#C8321F", "#EA5A48"),
-    "border-color": ("#D6CCBA", "#34312C"),
+    # name: (cream · daylight, the showcase's dark · default)
+    "window-bg-color": ("#F2ECDF", "#151413"), "window-fg-color": ("#141414", "#F2ECDF"),
+    "view-bg-color": ("#F2ECDF", "#151413"), "view-fg-color": ("#141414", "#F2ECDF"),
+    "headerbar-bg-color": ("#F2ECDF", "#151413"), "headerbar-fg-color": ("#141414", "#F2ECDF"),
+    "headerbar-backdrop-color": ("#F2ECDF", "#151413"), "headerbar-shade-color": ("transparent", "transparent"),
+    "sidebar-bg-color": ("#ECE5D5", "#1B1A18"), "sidebar-fg-color": ("#141414", "#F2ECDF"),
+    "sidebar-backdrop-color": ("#ECE5D5", "#1B1A18"), "sidebar-border-color": ("#D6CCBA", "#2A2724"),
+    "card-bg-color": ("#F8F4EB", "#201E1C"), "card-fg-color": ("#141414", "#F2ECDF"), "card-shade-color": ("transparent", "transparent"),
+    "dialog-bg-color": ("#F8F4EB", "#201E1C"), "dialog-fg-color": ("#141414", "#F2ECDF"),
+    "popover-bg-color": ("#F8F4EB", "#201E1C"), "popover-fg-color": ("#141414", "#F2ECDF"),
+    "accent-bg-color": ("#C9502F", "#E8654A"), "accent-fg-color": ("#FFFFFF", "#151413"), "accent-color": ("#B8472A", "#E8654A"),
+    "destructive-bg-color": ("#C8321F", "#EA5A48"), "destructive-fg-color": ("#F2ECDF", "#151413"), "destructive-color": ("#C8321F", "#EA5A48"),
+    "success-color": ("#3E7F68", "#7FB8A4"), "warning-color": ("#9C6B0E", "#E3B24F"), "error-color": ("#C8321F", "#EA5A48"),
+    "border-color": ("#D6CCBA", "#3A3632"),
 }
 # Ours, beyond libadwaita's names.
-EXTRA = {"bf-muted": ("#5C564C", "#A8A196"), "bf-well": ("#E6DECD", "#2A2825"), "bf-red": ("#C8321F", "#EA5A48")}
+EXTRA = {"bf-muted": ("#5C564C", "#A8A196"), "bf-well": ("#E6DECD", "#2A2724"), "bf-red": ("#C8321F", "#EA5A48"),
+         "bf-body": ("#3A362F", "#CFC8BC"), "bf-line2": ("#C9BFAC", "#4A453F"), "bf-green": ("#3E7F68", "#7FB8A4"),
+         "bf-amber": ("#9C6B0E", "#E3B24F"), "bf-coral": ("#C9502F", "#E8654A"), "bf-on-coral": ("#FFFFFF", "#151413")}
 
 RULES = """
 window, dialog, popover { font-family: "Inter", sans-serif; }
 .page-title, .card-title, .wordmark, .section, .title-1, .title-2, .title-3, .heading, preferencesgroup .heading {
   font-family: "Space Grotesk", sans-serif; font-weight: 700;
 }
-.page-title { font-size: 30px; letter-spacing: -0.02em; }
-.card-title { font-size: 19px; }
-.section { font-size: 16px; margin-top: 8px; }
-.wordmark { font-size: 24px; letter-spacing: -0.04em; }
-.tagline { font-family: "JetBrains Mono", monospace; font-size: 9px; letter-spacing: 0.25em; color: var(--bf-muted); margin-left: 58px; margin-top: -8px; }
-.eyebrow { font-family: "JetBrains Mono", monospace; font-size: 10.5px; letter-spacing: 0.08em; color: var(--bf-muted); }
+.page-title { font-size: 34px; letter-spacing: -0.02em; }
+.card-title { font-size: 21px; }
+.section { font-size: 17px; margin-top: 10px; color: var(--bf-muted); }
+.wordmark { font-size: 21px; letter-spacing: -0.01em; }
+.eyebrow { font-family: "Inter", sans-serif; font-weight: 600; font-size: 11.5px; letter-spacing: 0.08em; color: var(--bf-muted); }
 .dim { color: var(--bf-muted); }
 .small { font-size: 12px; }
 .italic { font-style: italic; }
-.code { font-family: "JetBrains Mono", monospace; font-size: 12px; background: var(--bf-well); padding: 10px 12px; border-radius: 12px; }
-.bf-card { background: var(--card-bg-color); border: 1.5px solid var(--border-color); border-radius: 22px; padding: 18px 20px; }
+.code { font-family: "JetBrains Mono", monospace; font-size: 12px; background: var(--bf-well); padding: 10px 12px; border-radius: 14px; }
+.bf-card { background: var(--card-bg-color); border: 1px solid var(--border-color); border-radius: 24px; padding: 20px 22px; }
 .danger-card { border-color: var(--bf-red); }
-.boxed-list, list.boxed-list-separate > row { box-shadow: 0 0 0 1.5px var(--border-color); border-radius: 18px; }
-.chip { font-size: 11.5px; font-weight: 600; padding: 2px 10px; border-radius: 999px; border: 1.5px solid var(--border-color); }
-.chip-red { color: var(--bf-red); border-color: var(--bf-red); }
-.dot { min-width: 8px; min-height: 8px; border-radius: 999px; }
-.dot.on { background: var(--window-fg-color); }
+.boxed-list, list.boxed-list-separate > row { background: var(--card-bg-color); box-shadow: 0 0 0 1px var(--border-color); border-radius: 22px; }
+.boxed-list > row { padding-top: 4px; padding-bottom: 4px; }
+.chip { font-size: 12px; font-weight: 600; padding: 3px 11px; border-radius: 999px; background: var(--bf-well); color: var(--bf-body); border: 1px solid var(--border-color); }
+.chip-red { color: var(--bf-red); border-color: var(--bf-red); background: transparent; }
+.dot { min-width: 9px; min-height: 9px; border-radius: 999px; }
+.dot.on { background: var(--bf-green); }
 .dot.off { background: var(--bf-red); }
 .dot.idle { background: var(--bf-muted); }
-.conn-pill { border: 1.5px solid var(--border-color); border-radius: 999px; padding: 8px 14px; }
-.notice { padding: 12px 16px; border-radius: 16px; border: 1.5px solid var(--border-color); }
+.conn-pill { background: var(--bf-well); border-radius: 999px; padding: 9px 14px; }
+.notice { padding: 14px 18px; border-radius: 18px; border: 1px solid var(--border-color); background: var(--card-bg-color); }
 .notice.warn { border-color: var(--bf-red); color: var(--bf-red); }
 .bf-card.bf-warn-card { border-color: var(--bf-red); }
-.qr { background: white; border-radius: 12px; padding: 10px; }
+.qr { background: white; border-radius: 14px; padding: 10px; }
 .error-text { color: var(--bf-red); }
-button.pill { border-radius: 999px; padding: 8px 20px; font-weight: 600; min-height: 28px; background: transparent; box-shadow: inset 0 0 0 1.5px var(--window-fg-color); }
-button.pill.bf-primary { background: var(--window-fg-color); color: var(--window-bg-color); box-shadow: none; }
-button.pill.bf-danger { box-shadow: inset 0 0 0 1.5px var(--bf-red); color: var(--bf-red); }
-entry.bf-entry, passwordentry.bf-entry { border-radius: 14px; min-height: 40px; background: var(--card-bg-color); box-shadow: inset 0 0 0 1.5px var(--border-color); }
+button.pill { border-radius: 999px; padding: 10px 22px; font-weight: 600; min-height: 30px; background: transparent; box-shadow: inset 0 0 0 1px var(--bf-line2); }
+button.pill:hover { box-shadow: inset 0 0 0 1px var(--window-fg-color); }
+button.pill.bf-primary { background: var(--bf-coral); color: var(--bf-on-coral); box-shadow: none; font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 15px; padding: 11px 26px; }
+button.pill.bf-primary:hover { filter: brightness(1.08); }
+button.pill.bf-danger { box-shadow: inset 0 0 0 1px var(--bf-red); color: var(--bf-red); }
+entry.bf-entry, passwordentry.bf-entry { border-radius: 14px; min-height: 42px; background: var(--bf-well); box-shadow: inset 0 0 0 1px var(--border-color); }
 .msg-author { font-weight: 700; }
 .msg-me { text-decoration: underline; }
 .msg-body { font-size: 14.5px; }
 headerbar { box-shadow: none; }
-.machine-card { background: var(--card-bg-color); border: 1.5px solid var(--border-color); border-radius: 22px; padding: 18px 20px; }
-.machine-card:hover { box-shadow: inset 0 0 0 1.5px var(--window-fg-color); }
-.chip-free { background: #7FB8A4; color: #141414; border-color: transparent; }
-.chip-busy { background: #E3B24F; color: #141414; border-color: transparent; }
-.chip-on { background: var(--window-fg-color); color: var(--window-bg-color); border-color: transparent; }
+.navigation-sidebar > row { border-radius: 14px; margin: 1px 6px; }
+.navigation-sidebar > row:selected { background: var(--bf-well); color: var(--window-fg-color); }
+.navigation-sidebar > row:selected image { color: var(--bf-coral); }
+.machine-card { background: var(--card-bg-color); border: 1px solid var(--border-color); border-radius: 24px; padding: 20px 22px; }
+.machine-card:hover { border-color: var(--bf-line2); background: var(--bf-well); }
+.chip-free { background: var(--bf-green); color: #151413; border-color: transparent; }
+.chip-busy { background: var(--bf-amber); color: #151413; border-color: transparent; }
+.chip-on { background: var(--bf-coral); color: var(--bf-on-coral); border-color: transparent; }
 .chip-idle { color: var(--bf-muted); }
-.use-list > row { min-height: 64px; }
-.navigation-sidebar > row:selected { background: var(--window-fg-color); color: var(--window-bg-color); border-radius: 14px; }
+.use-list > row { min-height: 68px; }
+scale highlight { background: var(--bf-coral); }
+switch:checked { background: var(--bf-green); }
 """
 
 
