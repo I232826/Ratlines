@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -29,8 +30,14 @@ type OwnerCert struct {
 	// Via is the inviting owner's own certificate, when an owner invited
 	// this one (InviteOwnerCert): the chain leads back to an anchor
 	// through them, and gives no role they don't have.
-	Via       *OwnerCert `json:"via,omitempty"`
-	Signature string     `json:"signature"`
+	Via *OwnerCert `json:"via,omitempty"`
+	// Succeeds is the owner's previous certificate, when this one is for
+	// their new key (after a lost device): same owner, same issuer.
+	Succeeds *OwnerCert `json:"succeeds,omitempty"`
+	// Handover: the previous key's signature handing over to this one
+	// (only its holder can; HandOver).
+	Handover  string `json:"handover,omitempty"`
+	Signature string `json:"signature"`
 }
 
 // maxInviteChain is how many invites deep an owner may be.
@@ -119,6 +126,22 @@ func (oc OwnerCert) Verify(ta TrustAnchors) error {
 }
 
 func (oc OwnerCert) verify(ta TrustAnchors, depth int) error {
+	if oc.Succeeds != nil {
+		p := oc.Succeeds
+		if depth >= maxInviteChain || p.Owner != oc.Owner || p.Key == oc.Key {
+			return fmt.Errorf("cert: not a successor of that certificate")
+		}
+		if (oc.Via == nil) != (p.Via == nil) || (oc.Via != nil && oc.Via.Owner != p.Via.Owner) || (oc.Via == nil && oc.Issuer != p.Issuer) {
+			return fmt.Errorf("cert: a successor comes from the same issuer")
+		}
+		if err := p.verifySucceeded(ta, depth+1); err != nil {
+			return fmt.Errorf("cert: the previous certificate: %w", err)
+		}
+		// Only the old key hands over (whoever issued it).
+		if !handedOver(p.Key, oc.Owner, oc.Key, oc.Handover) {
+			return fmt.Errorf("cert: the previous key didn't hand over to this one")
+		}
+	}
 	var key ed25519.PublicKey
 	if oc.Via != nil {
 		if depth >= maxInviteChain {
@@ -136,8 +159,11 @@ func (oc OwnerCert) verify(ta TrustAnchors, depth int) error {
 			}
 		}
 		pub, err := ParsePublicKey(oc.Key)
-		if err != nil || oc.Owner != UserOwnerID(&SigningIdentity{Public: pub}) {
+		if err != nil || (oc.Owner != UserOwnerID(&SigningIdentity{Public: pub}) && (oc.Succeeds == nil || oc.Succeeds.Owner != oc.Owner)) {
 			return fmt.Errorf("cert: an invited owner's ID must come from their own key")
+		}
+		if err := stillCounts(oc.Via.Key, "owner:"+oc.Owner); err != nil {
+			return err
 		}
 		if oc.Via.ExpiresAt != 0 && (oc.ExpiresAt == 0 || oc.ExpiresAt > oc.Via.ExpiresAt) {
 			return fmt.Errorf("cert: outlives the inviter's certificate")
@@ -227,5 +253,85 @@ func (c Certificate) verifyDelegated(ta TrustAnchors) error {
 	if !ed25519.Verify(key, payload, sig) {
 		return fmt.Errorf("cert: signature verification failed")
 	}
+	return stillCounts(d.Key, "device:"+c.PublicKey)
+}
+
+// verifySucceeded checks a previous certificate: as ever, though its key
+// is retired (it's being succeeded) and it may have expired since.
+func (oc OwnerCert) verifySucceeded(ta TrustAnchors, depth int) error {
+	c := oc
+	c.ExpiresAt = 0
+	if c.Signature == "" {
+		return errors.New("cert: unsigned")
+	}
+	sig, err := hex.DecodeString(oc.Signature)
+	if err != nil {
+		return err
+	}
+	p, err := oc.payload()
+	if err != nil {
+		return err
+	}
+	var key ed25519.PublicKey
+	if oc.Via != nil {
+		if err := oc.Via.verify(ta, depth+1); err != nil {
+			return err
+		}
+		if key, err = ParsePublicKey(oc.Via.Key); err != nil {
+			return err
+		}
+	} else if k, ok := ta.keys[oc.Issuer]; ok {
+		key = k
+	} else {
+		return fmt.Errorf("cert: issuer not trusted")
+	}
+	if !ed25519.Verify(key, p, sig) {
+		return errors.New("cert: signature invalid")
+	}
 	return nil
+}
+
+// SucceedOwnerCert certifies an owner's new key, by the issuer of their
+// previous certificate: the network's anchor (inviter nil), or the owner
+// who invited them (with their certificate and key).
+func SucceedOwnerCert(prev OwnerCert, newKey, handover string, issuer *SigningIdentity, inviter *OwnerCert) (OwnerCert, error) {
+	if _, err := ParsePublicKey(newKey); err != nil {
+		return OwnerCert{}, err
+	}
+	if !handedOver(prev.Key, prev.Owner, newKey, handover) {
+		return OwnerCert{}, errors.New("cert: the previous key didn't hand over to that one")
+	}
+	p := prev
+	oc := OwnerCert{Owner: prev.Owner, OwnerName: prev.OwnerName, Key: newKey, Roles: prev.Roles, IssuedAt: time.Now().UTC().Unix(),
+		ExpiresAt: prev.ExpiresAt, Issuer: issuer.PublicKeyHex(), Succeeds: &p, Handover: handover}
+	if inviter != nil {
+		if inviter.Key != issuer.PublicKeyHex() || prev.Via == nil || inviter.Owner != prev.Via.Owner {
+			return OwnerCert{}, errors.New("cert: only the owner who invited them certifies their new key")
+		}
+		via := *inviter
+		oc.Via = &via
+	} else if prev.Via != nil || prev.Issuer != issuer.PublicKeyHex() {
+		return OwnerCert{}, errors.New("cert: only the anchor that certified them certifies their new key")
+	}
+	pl, err := oc.payload()
+	if err != nil {
+		return OwnerCert{}, err
+	}
+	oc.Signature = hex.EncodeToString(ed25519.Sign(issuer.Private, pl))
+	return oc, nil
+}
+
+func handoverPayload(owner, newKey string) []byte {
+	return []byte("ratlines-owner-handover\x00" + owner + "\x00" + newKey)
+}
+
+// HandOver is old's signature handing owner's identity over to newKey.
+func HandOver(old *SigningIdentity, owner, newKey string) string {
+	return hex.EncodeToString(ed25519.Sign(old.Private, handoverPayload(owner, newKey)))
+}
+
+func handedOver(old, owner, newKey, sig string) bool {
+	k, err := ParsePublicKey(old)
+	b, err2 := hex.DecodeString(sig)
+	return err == nil && err2 == nil && ed25519.Verify(k, handoverPayload(owner, newKey), b)
 }

@@ -83,8 +83,40 @@ func (iv *Invites) load() []Invite {
 }
 
 func (iv *Invites) save(l []Invite) error {
+	var owners []string
+	for _, inv := range l {
+		if inv.Owner != "" {
+			owners = append(owners, inv.Owner)
+		}
+	}
+	iv.noteInvited(owners)
 	raw, _ := json.MarshalIndent(l, "", "  ")
 	return os.WriteFile(iv.path(), raw, 0o600)
+}
+
+// Invited are the people this owner's devices let in, for good (invites
+// themselves are gone after a while): if the owner's key is replaced,
+// they stay in.
+func (iv *Invites) Invited() []string {
+	var out []string
+	if raw, err := os.ReadFile(filepath.Join(iv.StateDir, "invited-owners.json")); err == nil {
+		json.Unmarshal(raw, &out)
+	}
+	return out
+}
+
+func (iv *Invites) noteInvited(owners []string) {
+	have := iv.Invited()
+	n := len(have)
+	for _, o := range owners {
+		if !slices.Contains(have, o) {
+			have = append(have, o)
+		}
+	}
+	if len(have) > n {
+		raw, _ := json.MarshalIndent(have, "", "  ")
+		_ = os.WriteFile(filepath.Join(iv.StateDir, "invited-owners.json"), raw, 0o600)
+	}
 }
 
 func (iv *Invites) main() (pair.Main, error) {
@@ -103,6 +135,7 @@ func (iv *Invites) Start(ctx context.Context) {
 	}
 	if iv.Siblings != nil {
 		iv.Siblings.Share("/v1/sibling/invites", func() any { return iv.List() })
+		iv.Siblings.Share("/v1/sibling/invited-owners", func() any { return iv.Invited() })
 		iv.Siblings.Answer("/v1/sibling/invite-claim/", iv.claimed)
 	}
 	go iv.Run(ctx)

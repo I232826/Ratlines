@@ -100,3 +100,13 @@ func ParsePublicKey(hexKey string) (ed25519.PublicKey, error) {
 func signingKeyPath(dir string) string {
 	return filepath.Join(dir, signingKeyFile)
 }
+
+// SigningIdentityFromSeedHex is the key with that seed (hex).
+func SigningIdentityFromSeedHex(s string) (*SigningIdentity, error) {
+	seed, err := hex.DecodeString(s)
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("cert: not a key")
+	}
+	priv := ed25519.NewKeyFromSeed(seed)
+	return &SigningIdentity{Private: priv, Public: priv.Public().(ed25519.PublicKey)}, nil
+}

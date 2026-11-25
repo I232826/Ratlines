@@ -1,0 +1,322 @@
+package agent
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"time"
+
+	"ratlines/pkg/cert"
+	"ratlines/pkg/coord"
+	"ratlines/pkg/node"
+	"ratlines/pkg/p2p"
+	"ratlines/pkg/vault"
+)
+
+// OwnerKeys replaces the owner's key when a device that carried it is
+// gone (cert/succession.go): this device makes a new one, has it
+// certified by whoever certified the old one (the network's anchor, or
+// the person who invited the owner), retires the old one with a
+// succession that keeps the owner's other devices and the people they
+// invited, and spreads it. The owner's other devices then fetch the new
+// key, sealed to each one's own seal key.
+type OwnerKeys struct {
+	Dir      string
+	N        *node.Node
+	Siblings *Siblings
+	Peer     coord.Peer
+	Src      *coord.HTTPSource // with a coordinator
+	Gossip   *p2p.Gossip       // without one
+	Invites  *Invites
+	Anchors  cert.TrustAnchors
+	Logger   *slog.Logger
+}
+
+type succeedRequest struct {
+	Prev     cert.OwnerCert `json:"prev"`
+	Key      string         `json:"key"`
+	Handover string         `json:"handover"`
+}
+
+type succeedAnswer struct {
+	OwnerCert *cert.OwnerCert `json:"owner_cert,omitempty"`
+	Error     string          `json:"error,omitempty"`
+}
+
+type sealedOwnerKey struct {
+	Version int64  `json:"version"`
+	Sealed  []byte `json:"sealed,omitempty"`
+}
+
+// Start certifies others' new keys where this device can, hands the
+// owner's key to their other devices, and keeps up with successions.
+func (k *OwnerKeys) Start(ctx context.Context) {
+	k.Siblings.Open("/v1/open/succeed/", k.issue)
+	k.Siblings.Answer("/v1/sibling/ownerkey/", k.give)
+	go k.run(ctx)
+}
+
+func (k *OwnerKeys) anchor() *cert.SigningIdentity {
+	a, err := cert.LoadSigningIdentity(filepath.Join(k.Dir, "network-anchor"))
+	if err != nil {
+		return nil
+	}
+	return a
+}
+
+// issue certifies an owner's new key, for a device of theirs, if this
+// device certified the old one: it holds the network's anchor, or the
+// owner's key of the person who invited them.
+func (k *OwnerKeys) issue(c *cert.Certificate, arg string) (any, int) {
+	raw, err := base64.RawURLEncoding.DecodeString(arg)
+	var req succeedRequest
+	if err != nil || json.Unmarshal(raw, &req) != nil {
+		return succeedAnswer{Error: "bad request"}, http.StatusBadRequest
+	}
+	p := req.Prev
+	switch {
+	case c.Owner == "" || c.Owner != p.Owner:
+		return succeedAnswer{Error: "only the owner's own devices ask"}, http.StatusForbidden
+	case cert.Retired(p.Key):
+		return succeedAnswer{Error: "that key was replaced already"}, http.StatusConflict
+	case p.Verify(k.Anchors) != nil:
+		return succeedAnswer{Error: "that certificate doesn't count"}, http.StatusForbidden
+	}
+	var oc cert.OwnerCert
+	if p.Via == nil {
+		a := k.anchor()
+		if a == nil || a.PublicKeyHex() != p.Issuer {
+			return succeedAnswer{Error: "not certified here"}, http.StatusNotFound
+		}
+		oc, err = cert.SucceedOwnerCert(p, req.Key, req.Handover, a, nil)
+	} else {
+		o, lerr := cert.LoadOwnerIdentity(k.Dir)
+		if lerr != nil || o.Cert.Owner != p.Via.Owner || cert.Retired(o.Cert.Key) {
+			return succeedAnswer{Error: "not certified here"}, http.StatusNotFound
+		}
+		oc, err = cert.SucceedOwnerCert(p, req.Key, req.Handover, o.Key, &o.Cert)
+	}
+	if err != nil {
+		return succeedAnswer{Error: err.Error()}, http.StatusBadRequest
+	}
+	k.Logger.Info("certified an owner's new key", "owner", p.OwnerName, "for", c.Name)
+	return succeedAnswer{OwnerCert: &oc}, http.StatusOK
+}
+
+// give hands the owner's key to another of their devices, sealed to the
+// seal key it names.
+func (k *OwnerKeys) give(_ string, pub string) any {
+	o, err := cert.LoadOwnerIdentity(k.Dir)
+	if err != nil || cert.Retired(o.Cert.Key) {
+		return sealedOwnerKey{}
+	}
+	raw, _ := json.Marshal(map[string]any{"key": hex.EncodeToString(o.Key.Private.Seed()), "cert": o.Cert})
+	sealed, err := vault.SealBytes(raw, pub)
+	if err != nil {
+		return sealedOwnerKey{}
+	}
+	return sealedOwnerKey{Version: o.Cert.IssuedAt, Sealed: sealed}
+}
+
+func (k *OwnerKeys) run(ctx context.Context) {
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	for {
+		// With a coordinator, successions come with the network.
+		for _, x := range k.N.Network().Successions {
+			if ok, _ := cert.Accept(x, k.Anchors); ok {
+				k.Logger.Warn("an owner key was retired", "key", x.Old, "owner", x.New.OwnerName)
+			}
+		}
+		if o, err := cert.LoadOwnerIdentity(k.Dir); err == nil && cert.Retired(o.Cert.Key) {
+			k.fetch(ctx, o)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// fetch takes the owner's new key from another of their devices.
+func (k *OwnerKeys) fetch(ctx context.Context, cur *cert.OwnerIdentity) {
+	seal, err := vault.LoadOrCreateSealKey(k.Dir)
+	if err != nil {
+		return
+	}
+	done := false
+	k.Siblings.Each(ctx, "/v1/sibling/ownerkey/"+seal.Public(), func(device string, raw json.RawMessage) {
+		var s sealedOwnerKey
+		if done || json.Unmarshal(raw, &s) != nil || len(s.Sealed) == 0 {
+			return
+		}
+		plain, err := seal.OpenBytes(s.Sealed)
+		if err != nil {
+			return
+		}
+		var v struct {
+			Key  string         `json:"key"`
+			Cert cert.OwnerCert `json:"cert"`
+		}
+		if json.Unmarshal(plain, &v) != nil || !succeeds(v.Cert, cur.Cert.Key) || cert.Retired(v.Cert.Key) || v.Cert.Verify(k.Anchors) != nil {
+			return
+		}
+		nk, err := cert.SigningIdentityFromSeedHex(v.Key)
+		if err != nil || cert.ReplaceOwnerKey(k.Dir, nk, v.Cert) != nil {
+			return
+		}
+		done = true
+		k.Logger.Info("your new owner key, from another of your devices", "from", device)
+	})
+}
+
+// succeeds: oc's line of predecessors reaches key.
+func succeeds(oc cert.OwnerCert, key string) bool {
+	for p := oc.Succeeds; p != nil; p = p.Succeeds {
+		if p.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// Succeed replaces the owner's key, because gone (a device name, or "")
+// is lost or revoked.
+func (k *OwnerKeys) Succeed(ctx context.Context, gone string) error {
+	o, err := cert.LoadOwnerIdentity(k.Dir)
+	if err != nil {
+		return errors.New("this device doesn't carry your identity")
+	}
+	if cert.Retired(o.Cert.Key) {
+		return errors.New("your key was replaced already; this device takes the new one from your others")
+	}
+	nk, err := cert.NewSigningIdentity()
+	if err != nil {
+		return err
+	}
+	nc, err := k.certify(ctx, o.Cert, nk.PublicKeyHex(), cert.HandOver(o.Key, o.Cert.Owner, nk.PublicKeyHex()))
+	if err != nil {
+		return err
+	}
+	x, err := cert.NewSuccession(o.Key, nk, nc, k.keep(ctx, o.Cert.Owner, gone))
+	if err != nil {
+		return err
+	}
+	ok, err := cert.Accept(x, k.Anchors)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("your key was replaced already, from somewhere else")
+	}
+	if err := cert.ReplaceOwnerKey(k.Dir, nk, nc); err != nil {
+		return err
+	}
+	k.spread(ctx, x)
+	k.Logger.Info("your owner key was replaced", "because", gone, "kept", len(x.Keep))
+	return nil
+}
+
+// certify has the new key certified: here, if this device holds the
+// anchor that certified the old one, or else by a device that does.
+func (k *OwnerKeys) certify(ctx context.Context, prev cert.OwnerCert, key, handover string) (cert.OwnerCert, error) {
+	if prev.Via == nil {
+		if a := k.anchor(); a != nil && a.PublicKeyHex() == prev.Issuer {
+			return cert.SucceedOwnerCert(prev, key, handover, a, nil)
+		}
+	}
+	raw, _ := json.Marshal(succeedRequest{Prev: prev, Key: key, Handover: handover})
+	path := "/v1/open/succeed/" + base64.RawURLEncoding.EncodeToString(raw)
+	nw := k.N.Network()
+	self := k.N.Status().Name
+	last := "no device that can certify it answered"
+	for _, d := range nw.Devices {
+		if d.Name == self || d.MeshIP == "" || nw.IsCutOff(d.PublicKey) {
+			continue
+		}
+		if prev.Via != nil && d.Owner != prev.Via.Owner {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		resp, err := k.Peer.PeerRequest(cctx, http.MethodGet, "http://"+net.JoinHostPort(d.MeshIP, strconv.Itoa(SiblingPort))+path, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		var a succeedAnswer
+		json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&a)
+		resp.Body.Close()
+		cancel()
+		if resp.StatusCode == http.StatusOK && a.OwnerCert != nil && a.OwnerCert.Key == key && a.OwnerCert.Succeeds != nil && a.OwnerCert.Succeeds.Key == prev.Key {
+			return *a.OwnerCert, nil
+		}
+		if resp.StatusCode != http.StatusNotFound && a.Error != "" {
+			last = d.Name + ": " + a.Error
+		}
+	}
+	return cert.OwnerCert{}, fmt.Errorf("couldn't have your new key certified (%s)", last)
+}
+
+// keep is what the old key signed that still counts: the owner's devices
+// but gone and those cut off, and everyone their devices invited.
+func (k *OwnerKeys) keep(ctx context.Context, owner, gone string) []string {
+	var out []string
+	nw := k.N.Network()
+	for _, d := range nw.Devices {
+		if d.Owner == owner && d.Name != gone && !nw.IsCutOff(d.PublicKey) {
+			out = append(out, "device:"+d.PublicKey)
+		}
+	}
+	people := map[string]bool{}
+	if k.Invites != nil {
+		for _, o := range k.Invites.Invited() {
+			people[o] = true
+		}
+	}
+	k.Siblings.Each(ctx, "/v1/sibling/invited-owners", func(_ string, raw json.RawMessage) {
+		var l []string
+		json.Unmarshal(raw, &l)
+		for _, o := range l {
+			people[o] = true
+		}
+	})
+	for o := range people {
+		out = append(out, "owner:"+o)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (k *OwnerKeys) spread(ctx context.Context, x cert.Succession) {
+	if k.Gossip != nil {
+		if err := k.Gossip.AddSuccession(x); err != nil {
+			k.Logger.Warn("succession", "err", err)
+		}
+	}
+	if k.Src != nil {
+		body, _ := json.Marshal(x)
+		for i := 0; i < 5; i++ {
+			resp, err := k.Src.Request(ctx, http.MethodPost, "/v1/succession", body)
+			if err == nil {
+				resp.Body.Close()
+				if resp.StatusCode < 300 {
+					return
+				}
+				k.Logger.Warn("succession", "status", resp.Status)
+				return
+			}
+			sleepCtx(ctx, 3*time.Second)
+		}
+	}
+}

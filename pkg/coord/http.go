@@ -461,6 +461,11 @@ func (s *Server) Cert(name string) (*cert.Certificate, bool) {
 // header.
 func (s *Server) SetTrustAnchors(ta cert.TrustAnchors) {
 	s.anchors = &ta
+	s.mu.RLock()
+	for _, x := range s.net.Successions {
+		cert.Accept(x, ta)
+	}
+	s.mu.RUnlock()
 }
 
 // Network returns the current unfiltered state.
@@ -502,6 +507,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/resources", s.handleResources)
 	mux.HandleFunc("/v1/pair", s.handlePair)
 	mux.HandleFunc("/v1/register", s.handleRegister)
+	mux.HandleFunc("/v1/succession", s.handleSuccession)
 	mux.HandleFunc("/v1/pair/", s.handlePair)
 	mux.HandleFunc("/v1/lost", s.handleLost)
 	mux.HandleFunc("/v1/lost/", s.handleLost)

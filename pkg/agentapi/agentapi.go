@@ -295,6 +295,10 @@ type IdentityControl interface {
 	// NewCloudKey gives the private cloud a new key (the owner's other
 	// devices fetch it).
 	NewCloudKey(ctx context.Context) error
+	// NewOwnerKey replaces the owner's key (the old one, and anything
+	// only it signed, stops counting; the owner's other devices fetch the
+	// new one).
+	NewOwnerKey(ctx context.Context) error
 }
 
 // JobsControl runs this owner's jobs on other hosts.
@@ -1156,6 +1160,17 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if err := s.Identity.NewCloudKey(r.Context()); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /identity/new-owner-key", func(w http.ResponseWriter, r *http.Request) {
+		if s.Identity == nil {
+			http.Error(w, "not available here", http.StatusNotFound)
+			return
+		}
+		if err := s.Identity.NewOwnerKey(r.Context()); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}

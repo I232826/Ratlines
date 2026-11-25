@@ -29,7 +29,7 @@ import (
 // If the device is not present in the network state, the result
 // contains no devices at all.
 func FilterFor(n Network, deviceName string) Network {
-	out := Network{Policy: n.Policy, Revoked: n.Revoked}
+	out := Network{Policy: n.Policy, Revoked: n.Revoked, Successions: n.Successions}
 
 	out.Quarantined = n.Quarantined
 	for _, l := range n.Lost {

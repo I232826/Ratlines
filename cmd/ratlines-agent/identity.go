@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +31,23 @@ type identityAPI struct {
 	dir     string
 	network json.RawMessage // how to reach the network again
 	keys    **agent.CloudKeys
+	owner   **agent.OwnerKeys
+	// boot: where the owner's devices are now (without a coordinator),
+	// so a device restored from the backup finds them.
+	boot func(owner string) []string
+}
+
+func (a identityAPI) NewOwnerKey(ctx context.Context) error {
+	if a.owner == nil || *a.owner == nil {
+		return errors.New("a new owner key needs your other devices in reach (and a network)")
+	}
+	if err := (*a.owner).Succeed(ctx, ""); err != nil {
+		return err
+	}
+	if a.keys != nil && *a.keys != nil {
+		return (*a.keys).Rotate(ctx)
+	}
+	return nil
 }
 
 func (a identityAPI) NewCloudKey(ctx context.Context) error {
@@ -44,7 +62,14 @@ func (a identityAPI) View() any {
 	if err != nil {
 		return map[string]any{"carries": false}
 	}
-	return map[string]any{"carries": true, "owner": oi.Cert.Owner, "owner_name": oi.Cert.OwnerName, "roles": oi.Cert.Roles}
+	v := map[string]any{"carries": true, "owner": oi.Cert.Owner, "owner_name": oi.Cert.OwnerName, "roles": oi.Cert.Roles, "key": oi.Cert.Key}
+	if cert.Retired(oi.Cert.Key) {
+		v["key_replaced"] = true // the new one is on its way from another device
+	}
+	if oi.Cert.Succeeds != nil {
+		v["key_since"] = oi.Cert.IssuedAt // backups from before don't count anymore
+	}
+	return v
 }
 
 func (a identityAPI) Backup(passphrase string) ([]byte, error) {
@@ -53,6 +78,19 @@ func (a identityAPI) Backup(passphrase string) ([]byte, error) {
 		return nil, errors.New("this device doesn't carry your identity: make the backup on one that does")
 	}
 	b.Network = a.network
+	if a.boot != nil && len(a.network) > 0 {
+		var nw map[string]map[string]any
+		if json.Unmarshal(a.network, &nw) == nil && nw["p2p"] != nil {
+			have, _ := nw["p2p"]["bootstrap"].([]any)
+			for _, ad := range a.boot(b.OwnerCert.Owner) {
+				if !strings.HasPrefix(ad, "/ip4/127.") && !strings.HasPrefix(ad, "/ip6/::1/") && !slices.Contains(have, any(ad)) {
+					have = append(have, ad)
+				}
+			}
+			nw["p2p"]["bootstrap"] = have
+			b.Network, _ = json.Marshal(nw)
+		}
+	}
 	return b.Backup(passphrase)
 }
 

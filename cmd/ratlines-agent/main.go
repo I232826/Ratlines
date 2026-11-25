@@ -423,6 +423,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// Owner keys retired after lost devices: before any certificate is
+	// checked.
+	cert.LoadSuccessions(filepath.Join(dir, "successions.json"), nil)
 	src, closeSrc, rt, err := agent.BuildSource(ctx, agent.SourceOptions{
 		StatePath:   *statePath,
 		Coordinator: *server,
@@ -549,7 +552,12 @@ func main() {
 	// Storage nodes may be hidden services ("http://<address>.onion").
 	api.Advice = func(ctx context.Context) any { return energyAdvice(ctx, dir) }
 	var cloudKeys *agent.CloudKeys
-	api.Identity = identityAPI{dir: dir, network: networkInfo(*server, *p2pConf), keys: &cloudKeys}
+	var ownerKeys *agent.OwnerKeys
+	idAPI := identityAPI{dir: dir, network: networkInfo(*server, *p2pConf), keys: &cloudKeys, owner: &ownerKeys}
+	if rt != nil && rt.Gossip() != nil {
+		idAPI.boot = rt.Gossip().OwnerAddrs
+	}
+	api.Identity = idAPI
 	zkAPI := agent.NewZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second), func() []string { return agent.StorageNodes(n) })
 	api.ZK = zkAPI
 	go zkAPI.Keep(ctx, logger)
@@ -655,9 +663,22 @@ func main() {
 			zkapi, _ := api.ZK.(*agent.ZKAPI)
 			cloudKeys = &agent.CloudKeys{Dir: dir, Siblings: sib, ZK: zkapi, Logger: logger}
 			cloudKeys.Start(ctx)
+			// A new owner key too: the old one, and what only it signed,
+			// stops counting.
+			ownerKeys = &agent.OwnerKeys{Dir: dir, N: n, Siblings: sib, Peer: peer, Invites: inv, Anchors: anchors, Logger: logger}
+			if hs, ok := src.(*coord.HTTPSource); ok {
+				ownerKeys.Src = hs
+			}
+			if rt != nil {
+				ownerKeys.Gossip = rt.Gossip()
+			}
+			ownerKeys.Start(ctx)
 			me := peer.DeviceCert().Owner
 			api.DeviceGone = func(device, owner string) {
 				if owner != "" && owner == me {
+					if err := ownerKeys.Succeed(context.Background(), device); err != nil {
+						logger.Warn("new owner key", "err", err)
+					}
 					if err := cloudKeys.Rotate(context.Background()); err != nil {
 						logger.Warn("new cloud key", "err", err)
 					} else {

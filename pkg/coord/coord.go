@@ -102,6 +102,9 @@ type Network struct {
 	// devices; each device sees its own owner's (lost mode seals reports
 	// to that key).
 	OwnerCerts []cert.OwnerCert `json:"owner_certs,omitempty"`
+	// Successions retire owner keys from lost devices (cert/succession.go);
+	// everyone sees them.
+	Successions []cert.Succession `json:"successions,omitempty"`
 	// Alerts about lost devices (alerts.go).
 	Alerts []Alert `json:"alerts,omitempty"`
 	// Verification and co-ownership (verify.go).

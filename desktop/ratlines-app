@@ -2892,6 +2892,43 @@ class IdentityPage(Page):
                     lambda m, _s: self.win.toast(m))
             dlg.save(self.win, None, picked)
         b.connect("clicked", save)
+        self.show_keys(ident)
+
+    def show_keys(self, ident):
+        """New keys: the old ones, and what only they signed, stop counting."""
+        c = card()
+        c.append(label("Your keys", ("card-title",)))
+        if ident.get("key_replaced"):
+            c.append(label("Your keys were replaced on another of your devices; this one takes the new ones from it.",
+                           ("dim",), wrap=True))
+        else:
+            since = ident.get("key_since")
+            if since:
+                c.append(label(time.strftime("New since %d %b %Y, %H:%M. Backups from before don't work anymore.",
+                                             time.localtime(since)), ("dim",), wrap=True))
+            c.append(label("When you report a device of yours lost, you get new keys. Your other devices "
+                           "and the people you invited stay in.", ("dim",), wrap=True))
+            b = pill_button("New keys now")
+            b.set_halign(Gtk.Align.START)
+            c.append(b)
+
+            def ask(*_):
+                dlg = Adw.AlertDialog(heading="New keys?",
+                                      body="Your owner key and cloud key are replaced. Your devices take the new ones; "
+                                           "your backups need saving again.")
+                dlg.add_response("keep", "Keep them")
+                dlg.add_response("new", "New keys")
+                dlg.set_response_appearance("new", Adw.ResponseAppearance.DESTRUCTIVE)
+
+                def go(_d, r):
+                    if r == "new":
+                        run(lambda: agent("POST", "/identity/new-owner-key"),
+                            lambda _r: (self.win.toast("New keys. Save a new backup."), self.refresh()),
+                            lambda m, _s: self.win.toast(m))
+                dlg.connect("response", go)
+                dlg.present(self.win)
+            b.connect("clicked", ask)
+        self.body.append(c)
 
     # ── verification and co-ownership
 

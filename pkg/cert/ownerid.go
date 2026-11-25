@@ -108,3 +108,15 @@ func SaveOwnerKey(dir string, k *SigningIdentity) error {
 	}
 	return secretfile.Write(p, []byte(hex.EncodeToString(k.Private.Seed())), 0o600)
 }
+
+// ReplaceOwnerKey puts the owner's new key (after a succession) in place
+// of the one dir holds, with its certificate.
+func ReplaceOwnerKey(dir string, k *SigningIdentity, oc OwnerCert) error {
+	if oc.Key != k.PublicKeyHex() {
+		return errors.New("cert: the certificate is for another key")
+	}
+	if err := secretfile.Write(filepath.Join(dir, ownerKeyFile), []byte(hex.EncodeToString(k.Private.Seed())), 0o600); err != nil {
+		return err
+	}
+	return SaveOwnerCert(dir, oc)
+}

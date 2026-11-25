@@ -51,13 +51,15 @@ const RecordTTL = 3 * republishInterval
 // authorized the device AND that the record was published by that
 // specific device — not replayed by someone else.
 type Record struct {
-	Name        string                 `json:"name"`
-	PublicKey   string                 `json:"public_key"`
-	MeshIP      string                 `json:"mesh_ip"`
-	Endpoint    string                 `json:"endpoint,omitempty"`
-	Roles       []string               `json:"roles"`
-	Tombstones  []revocation.Tombstone `json:"tombstones,omitempty"`
-	AnnouncedAt time.Time              `json:"announced_at"`
+	Name       string                 `json:"name"`
+	PublicKey  string                 `json:"public_key"`
+	MeshIP     string                 `json:"mesh_ip"`
+	Endpoint   string                 `json:"endpoint,omitempty"`
+	Roles      []string               `json:"roles"`
+	Tombstones []revocation.Tombstone `json:"tombstones,omitempty"`
+	// Successions: owner keys retired after a lost device (passed on).
+	Successions []cert.Succession `json:"successions,omitempty"`
+	AnnouncedAt time.Time         `json:"announced_at"`
 	// P2PAddrs are this device's libp2p addresses (with /p2p/ID). Other
 	// nodes remember them and dial them directly, so the network stays
 	// connected when the bootstrap node goes away.
@@ -134,6 +136,9 @@ type Gossip struct {
 	certRoles map[string][]string
 	// certOwners are each device's owner, from its certificate.
 	certOwners map[string]cert.Owner
+	// signerOwners: a device's signing key → its owner (owners revoke
+	// their own devices).
+	signerOwners map[string]string
 	// observingSince is when our current unbroken run of hearing gossip
 	// began. The watchdog only judges others' silence after observing for
 	// longer than the grace itself (a laptop waking after two days must
@@ -209,6 +214,7 @@ func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, g
 		heard:          make(map[string]time.Time),
 		certRoles:      make(map[string][]string),
 		certOwners:     make(map[string]cert.Owner),
+		signerOwners:   make(map[string]string),
 		pushNow:        make(chan struct{}, 1),
 		observingSince: time.Now(),
 	}
@@ -256,6 +262,14 @@ func (g *Gossip) ingest(data []byte, from string, relayed bool) bool {
 	if err := json.Unmarshal(data, &sr); err != nil {
 		g.logger.Warn("ignoring malformed signed record", "from", from, "err", err)
 		return false
+	}
+	// Successions prove themselves; take them in before checking the
+	// record (whose certificate one may retire).
+	var peek struct {
+		Successions []cert.Succession `json:"successions"`
+	}
+	if json.Unmarshal(sr.Record, &peek) == nil && len(peek.Successions) > 0 && len(peek.Successions) <= 64 {
+		g.takeSuccessions(peek.Successions)
 	}
 	if err := sr.VerifyRecord(g.anchors); err != nil {
 		g.logger.Warn("ignoring record with invalid certificate/signature", "from", from, "err", err)
@@ -314,6 +328,9 @@ func (g *Gossip) ingest(data []byte, from string, relayed bool) bool {
 	}
 	g.certRoles[rec.Name] = sr.Cert.Roles
 	g.certOwners[rec.Name] = cert.Owner{ID: sr.Cert.Owner, Name: sr.Cert.OwnerName}
+	if sr.Cert.Owner != "" {
+		g.signerOwners[sr.Cert.SigningKey] = sr.Cert.Owner
+	}
 
 	// If this peer's cert grants revoke capability, trust its signing
 	// key for tombstone verification.
@@ -324,7 +341,11 @@ func (g *Gossip) ingest(data []byte, from string, relayed bool) bool {
 
 	learned := false
 	for _, ts := range rec.Tombstones {
-		if err := ts.Verify(g.anchors, g.revokers); err != nil {
+		revokers := g.revokers
+		if ts.Kind != revocation.KindRestore && g.ownsKeyLocked(g.signerOwners[ts.Issuer], ts.RevokedKey) {
+			revokers = append(slices.Clone(revokers), ts.Issuer) // the owner, about their own device
+		}
+		if err := ts.Verify(g.anchors, revokers); err != nil {
 			g.logger.Warn("ignoring unverified tombstone", "key", ts.RevokedKey, "err", err)
 			continue
 		}
@@ -515,6 +536,7 @@ func (g *Gossip) Publish(ctx context.Context) error {
 	g.mu.Lock()
 	g.self.AnnouncedAt = time.Now().UTC()
 	g.self.Tombstones = g.revoked.All()
+	g.self.Successions = cert.Successions()
 	g.self.P2PAddrs = g.node.Addrs()
 	rec := g.self
 	g.records[rec.Name] = rec
@@ -602,7 +624,10 @@ func (g *Gossip) Revoke(publicKey, reason string) error {
 // this device's roles grant revoke or admin (peers would reject the
 // tombstone anyway; this says so up front).
 func (g *Gossip) RevokeChecked(publicKey, reason string) error {
-	if !g.canRevoke() {
+	g.mu.RLock()
+	mine := g.ownsKeyLocked(g.deviceCert.Owner, publicKey)
+	g.mu.RUnlock()
+	if !mine && !g.canRevoke() {
 		return fmt.Errorf("p2p: this device's roles don't grant revoke or admin")
 	}
 	return g.Revoke(publicKey, reason)
@@ -726,7 +751,7 @@ func (g *Gossip) Fetch(_ context.Context) (coord.Network, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 
-	n := coord.Network{Policy: g.policy, Revoked: g.revoked.Keys()}
+	n := coord.Network{Policy: g.policy, Revoked: g.revoked.Keys(), Successions: cert.Successions()}
 	for _, t := range g.revoked.QuarantinedKeys() {
 		q := coord.Quarantine{PublicKey: t.RevokedKey, Since: time.UnixMilli(t.RevokedAt).UTC(), Reason: t.Reason}
 		for _, rec := range g.records {
@@ -849,4 +874,58 @@ func (g *Gossip) addRevoker(signingKey string) {
 func (g *Gossip) Close() error {
 	g.sub.Cancel()
 	return g.topic.Close()
+}
+
+// takeSuccessions records new successions, drops the records of devices
+// whose certificates no longer count, and passes them on.
+func (g *Gossip) takeSuccessions(l []cert.Succession) {
+	learned := false
+	for _, x := range l {
+		if ok, err := cert.Accept(x, g.anchors); ok {
+			learned = true
+			g.logger.Warn("an owner key was retired", "key", x.Old, "successor", x.New.Key)
+		} else if err != nil {
+			g.logger.Warn("ignoring a succession", "err", err)
+		}
+	}
+	if !learned {
+		return
+	}
+	g.mu.Lock()
+	for name, raw := range g.signed {
+		var sr cert.SignedRecord
+		if name == g.self.Name || json.Unmarshal(raw, &sr) != nil || sr.VerifyRecord(g.anchors) == nil {
+			continue
+		}
+		g.logger.Warn("a device's certificate no longer counts", "device", name)
+		delete(g.signed, name)
+		delete(g.records, name)
+		g.dirty = true
+	}
+	g.mu.Unlock()
+	g.publishSoon()
+}
+
+// AddSuccession records a succession made here and spreads it.
+func (g *Gossip) AddSuccession(x cert.Succession) error {
+	if err := x.Verify(g.anchors); err != nil && !cert.Retired(x.Old) {
+		return err
+	}
+	g.takeSuccessions([]cert.Succession{x})
+	g.publishSoon()
+	return nil
+}
+
+// ownsKeyLocked: owner owns the device with WireGuard key wg. Callers
+// hold g.mu.
+func (g *Gossip) ownsKeyLocked(owner, wg string) bool {
+	if owner == "" {
+		return false
+	}
+	for name, rec := range g.records {
+		if rec.PublicKey == wg {
+			return g.certOwners[name].ID == owner
+		}
+	}
+	return false
 }
