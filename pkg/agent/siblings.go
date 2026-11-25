@@ -1,0 +1,124 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"ratlines/pkg/cert"
+	"ratlines/pkg/coord"
+	"ratlines/pkg/node"
+)
+
+// SiblingPort is where an owner's devices talk among themselves, on their
+// mesh addresses: what one of them knows that all of them should (invites,
+// and the owner's settings for all their devices).
+const SiblingPort = 7176
+
+// Siblings is this device among its owner's other devices. It answers
+// only them: signed requests from a device of the same owner, certified
+// by the network.
+type Siblings struct {
+	N       *node.Node
+	Peer    coord.Peer
+	Anchors cert.TrustAnchors
+	Logger  *slog.Logger
+
+	mu       sync.Mutex
+	handlers map[string]func() any
+	replays  coord.ReplayCache
+}
+
+// Share serves what fn returns at path to the owner's other devices.
+func (s *Siblings) Share(path string, fn func() any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.handlers == nil {
+		s.handlers = map[string]func() any{}
+	}
+	s.handlers[path] = fn
+}
+
+func (s *Siblings) owner() string {
+	if s.Peer != nil && s.Peer.DeviceCert() != nil {
+		return s.Peer.DeviceCert().Owner
+	}
+	return ""
+}
+
+func (s *Siblings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c, err := coord.VerifySignedRequest(r, s.Anchors, &s.replays)
+	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	me := s.owner()
+	nw := s.N.Network()
+	d, ok := nw.Device(c.Name)
+	if me == "" || c.Owner != me || !ok || d.PublicKey != c.PublicKey || nw.IsCutOff(d.PublicKey) {
+		http.Error(w, "only your own devices", http.StatusForbidden)
+		return
+	}
+	s.mu.Lock()
+	fn := s.handlers[r.URL.Path]
+	s.mu.Unlock()
+	if fn == nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(fn())
+}
+
+// Serve listens on the mesh address while there is one.
+func (s *Siblings) Serve(ctx context.Context) {
+	for ctx.Err() == nil {
+		ip := s.N.Status().MeshIP
+		if ip == "" {
+			sleepCtx(ctx, 5*time.Second)
+			continue
+		}
+		l, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(SiblingPort)))
+		if err != nil {
+			sleepCtx(ctx, 10*time.Second)
+			continue
+		}
+		hs := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
+		go func() { <-ctx.Done(); hs.Close() }()
+		hs.Serve(l)
+	}
+}
+
+// Each calls fn with what every other device of the owner serves at path
+// (those that answer).
+func (s *Siblings) Each(ctx context.Context, path string, fn func(device string, raw json.RawMessage)) {
+	me, self := s.owner(), s.N.Status().Name
+	if me == "" || s.Peer == nil {
+		return
+	}
+	nw := s.N.Network()
+	for _, d := range nw.Devices {
+		if d.Owner != me || d.Name == self || d.MeshIP == "" || nw.IsCutOff(d.PublicKey) {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		resp, err := s.Peer.PeerRequest(cctx, http.MethodGet, "http://"+net.JoinHostPort(d.MeshIP, strconv.Itoa(SiblingPort))+path, nil)
+		if err == nil {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				fn(d.Name, raw)
+			} else {
+				s.Logger.Debug("sibling", "device", d.Name, "status", fmt.Sprint(resp.StatusCode))
+			}
+		}
+		cancel()
+	}
+}

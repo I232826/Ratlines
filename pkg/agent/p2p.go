@@ -205,6 +205,8 @@ func StartP2P(
 	rt := &P2PRuntime{
 		Peer:    &coord.PeerSigner{Cert: deviceCert, Signer: signer},
 		Anchors: cfg.TrustAnchors,
+		Node:    host,
+		Config:  cfg,
 		gossip:  gossip,
 		bt:      bt,
 		chat:    p2pChat{store: store, sync: chatSync, self: chat.ViewerFor(cfg.Policy, deviceCert.Roles), revoked: gossip.IsCutOff},
@@ -226,9 +228,12 @@ type P2PRuntime struct {
 	Peer *coord.PeerSigner
 	// Anchors are the network's trust anchors (hex).
 	Anchors []string
-	gossip  *p2p.Gossip
-	bt      *p2p.BTSync
-	chat    p2pChat
+	// Node is the libp2p host; Config what it was started with.
+	Node   *p2p.Node
+	Config P2PConfig
+	gossip *p2p.Gossip
+	bt     *p2p.BTSync
+	chat   p2pChat
 }
 
 // Gossip is the decentralized device directory.

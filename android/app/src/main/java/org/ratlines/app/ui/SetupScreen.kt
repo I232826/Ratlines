@@ -62,17 +62,20 @@ fun SetupScreen(vm: RatVM) {
             }
         }
         Text("Join a network", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
-        Dim("This phone has its own keys already. It needs a certificate: from your main device, by signing in, or signed by hand.")
+        Dim("This phone has its own keys already. It joins with a code from one of your devices, a friend's invite, by signing in, or with a certificate.")
 
+        val invite = code.startsWith("ratlines-invite:")
         BfCard {
-            Text("From your main device", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
+            Text(if (invite) "A friend's invite" else "With a code", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
             if (!joining) {
-                Dim("On your main device, open Identity → Add a device. Scan its QR code with this phone's camera (it opens here), or paste the code.")
-                Field(code, { code = it }, "Code (ratlines-pair:…)", mono = true)
+                Dim(if (invite) "Your own identity is made on this phone; the invite lets you in." else
+                    "On one of your devices, open Identity → Add a device and scan its QR code, or tap an invite link a friend sent you.")
+                Field(code, { code = it }, "Code (ratlines-pair:… or ratlines-invite:…)", mono = true)
                 Field(name, { name = it }, "This phone's name")
-                Primary("Join", { vm.join(code, name) }, enabled = !busy && code.startsWith("ratlines-pair:") && name.isNotBlank())
+                Primary("Join", { vm.join(code, name) },
+                    enabled = !busy && (code.startsWith("ratlines-pair:") || invite) && name.isNotBlank())
             } else {
-                Dim("Confirm on your main device…")
+                Dim(if (invite) "Getting you in…" else "Confirm on your other device…")
                 Secondary("Cancel", { vm.joinCancel() })
             }
         }

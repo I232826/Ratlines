@@ -33,13 +33,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- A pairing code from the main device: scanning its QR code
-                 with the camera opens Ratlines with it. -->
+            <!-- A pairing code from another of your devices, or a friend's
+                 invite: scanning the QR code or tapping the link opens
+                 Ratlines with it. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="ratlines-pair" />
+                <data android:scheme="ratlines-invite" />
             </intent-filter>
         </activity>
 

@@ -2393,7 +2393,7 @@ INSTALLER = r"""#!/bin/sh
 # leave it), lets you in with the invite, and starts everything.
 set -e
 INVITE='@INVITE@'
-COORD='@COORD@'
+ARGS='@ARGS@'
 DEVICE="${1:-$(hostname -s 2>/dev/null || hostname)}"
 if [ "$(id -u)" != 0 ]; then
   echo "Ratlines needs to install a system service: asking for your password."
@@ -2415,7 +2415,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/ratlines-agent -name $DEVICE -state-dir /var/lib/ratlines -coordinator $COORD -control-socket /run/ratlines/agent.sock -control-owner $USER_NAME
+ExecStart=/usr/local/bin/ratlines-agent -name $DEVICE -state-dir /var/lib/ratlines $ARGS -control-socket /run/ratlines/agent.sock -control-owner $USER_NAME
 Restart=on-failure
 RestartSec=5
 
@@ -2477,10 +2477,15 @@ mkdir -p "$HOME/.local/share/fonts/ratlines"; [ -d "$HERE/fonts" ] && cp "$HERE"
             ti.size, ti.mode = len(sh), 0o755
             tar.addfile(ti, io.BytesIO(sh))
     code = invite["code"]
-    coord = base64.urlsafe_b64decode(code.split(":")[2] + "==").decode()
+    if code.startswith("ratlines-invite:v2:"):
+        import gzip
+        v2 = json.loads(gzip.decompress(base64.urlsafe_b64decode(code.split(":", 2)[2] + "==")))
+        args = "-coordinator " + v2["c"] if v2.get("c") else "-p2p-config /var/lib/ratlines/p2p.json"
+    else:
+        args = "-coordinator " + base64.urlsafe_b64decode(code.split(":")[2] + "==").decode()
     me = (SETTINGS_ME.get("owner_name") or "a friend")
     head = (INSTALLER.replace("@NAME@", invite["name"]).replace("@FROM@", me).replace("@INVITE@", code)
-            .replace("@COORD@", coord).replace("@FILE@", os.path.basename(dest)))
+            .replace("@ARGS@", args).replace("@FILE@", os.path.basename(dest)))
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
     with os.fdopen(fd, "wb") as f:
         f.write(head.encode())
@@ -2572,8 +2577,8 @@ class IdentityPage(Page):
         SETTINGS_ME.update(ident)
         self.body.append(label("Invite a friend", ("section",)))
         c = card()
-        c.append(label("Make an installer for a friend's Linux PC. They run it, and they're in: their own identity, "
-                       "made on their PC, let in by yours. It works once, within the days you set.", ("dim",), wrap=True))
+        c.append(label("Make an installer for a friend's Linux PC, or copy the link for their phone. They're in at once: "
+                       "their own identity, made on their device, let in by any of yours. It works once, within the days you set.", ("dim",), wrap=True))
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
         name = Adw.EntryRow(title="Their name")
@@ -2589,9 +2594,23 @@ class IdentityPage(Page):
         lst.append(days)
         c.append(lst)
         b = pill_button("Make installer…", primary=True)
-        b.set_halign(Gtk.Align.START)
-        c.append(b)
+        link = pill_button("Link for a phone")
+        brow = Gtk.Box(spacing=8)
+        brow.append(b)
+        brow.append(link)
+        c.append(brow)
         self.body.append(c)
+
+        def make_link(*_):
+            who = name.get_text().strip()
+            if not who or not mine:
+                self.win.toast("Who's it for?")
+                return
+            run(lambda: agent("POST", "/invites", {"name": who, "roles": [mine[role.get_selected()]], "days": int(days.get_value())}),
+                lambda inv: (self.win.get_clipboard().set(inv["code"]), name.set_text(""),
+                             self.win.toast("Link copied: send it to their phone"), self.refresh()),
+                lambda m, _s: self.win.toast(m))
+        link.connect("clicked", make_link)
 
         def make(*_):
             who = name.get_text().strip()
@@ -2629,6 +2648,11 @@ class IdentityPage(Page):
                 else:
                     state = "waiting · until " + hhmm(inv["expires"])
                 row = Adw.ActionRow(title=GLib.markup_escape_text(inv["name"]), subtitle=GLib.markup_escape_text(state))
+                if not inv.get("used") and time.time() < _parse_time(inv["expires"]):
+                    cp = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Copy the link (for a phone)")
+                    cp.add_css_class("flat")
+                    cp.connect("clicked", lambda _b, i=inv: (self.win.get_clipboard().set(i["code"]), self.win.toast("Link copied: send it to their phone")))
+                    row.add_suffix(cp)
                 if not inv.get("used"):
                     x = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Take it back")
                     x.add_css_class("flat")

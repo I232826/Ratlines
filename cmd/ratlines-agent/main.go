@@ -451,7 +451,7 @@ func main() {
 		gw := mesh.NewGateway(*iface)
 		gw.AllowExit = *allowExit
 		gw.ListenPort = listenPort
-		gw.OpenPorts = []int{agent.OnionPort, agent.StoragePort, agent.BookingPort}
+		gw.OpenPorts = []int{agent.OnionPort, agent.StoragePort, agent.BookingPort, agent.SiblingPort}
 		if *sbUser != "" {
 			gw.OpenPorts = append(gw.OpenPorts, agent.JobPort)
 		}
@@ -543,9 +543,6 @@ func main() {
 	}
 	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
 		api.Pair = (&agent.Pairing{Src: hs, StateDir: dir}).API()
-		invites := &agent.Invites{Src: hs, StateDir: dir, Logger: logger}
-		api.Invites = invites
-		go invites.Run(ctx)
 		lc := &agent.LostControl{Src: hs, StateDir: dir}
 		api.Lost = lc.API()
 		api.Verify = (&agent.Verify{N: n, L: lc, StateDir: dir}).API()
@@ -604,6 +601,27 @@ func main() {
 		peer = hs
 	} else if rt != nil && rt.Peer != nil {
 		peer = rt.Peer
+	}
+	// The owner's devices among themselves, and invites (answered by any
+	// of them, with a coordinator or without).
+	if peer != nil {
+		roots := []string{peer.DeviceCert().Anchor()}
+		if rt != nil {
+			roots = append(roots, rt.Anchors...)
+		}
+		if anchors, err := cert.NewTrustAnchors(roots); err == nil {
+			sib := &agent.Siblings{N: n, Peer: peer, Anchors: anchors, Logger: logger}
+			go sib.Serve(ctx)
+			inv := &agent.Invites{N: n, Siblings: sib, StateDir: dir, Logger: logger}
+			if hs, ok := src.(*coord.HTTPSource); ok {
+				inv.Src = hs
+			}
+			if rt != nil {
+				inv.P2P = &agent.InviteNet{Node: rt.Node, Gossip: rt.Gossip(), Config: rt.Config}
+			}
+			api.Invites = inv
+			inv.Start(ctx)
+		}
 	}
 	// Bookings and credit: with a coordinator there, without one on each
 	// machine that shares itself.

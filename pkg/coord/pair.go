@@ -166,11 +166,20 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 // pairOpener checks the request comes from the device that opened slot.
 func (s *Server) pairOpener(w http.ResponseWriter, r *http.Request, slot *pairSlot) bool {
 	p, err := s.principal(r)
-	if err != nil || p.device != slot.opener {
-		http.Error(w, "only the device that showed the code may do that", http.StatusForbidden)
-		return false
+	if err == nil && p.device == slot.opener {
+		return true
 	}
-	return true
+	// An invite is the owner's: any of their devices may answer it.
+	if err == nil && slot.ttl > 0 {
+		s.mu.RLock()
+		d, ok := s.net.Device(p.device)
+		s.mu.RUnlock()
+		if ok && d.Owner == slot.owner {
+			return true
+		}
+	}
+	http.Error(w, "only the device that showed the code may do that", http.StatusForbidden)
+	return false
 }
 
 func (s *Server) pairOpen(w http.ResponseWriter, r *http.Request) {
@@ -298,6 +307,11 @@ func (s *Server) inviteApprove(w http.ResponseWriter, id string, slot *pairSlot,
 		return
 	}
 	s.pairs.mu.Lock()
+	if slot.result != nil {
+		s.pairs.mu.Unlock()
+		http.Error(w, "another of your devices answered already", http.StatusConflict)
+		return
+	}
 	slot.result = &PairResult{OwnerCert: &oc, MAC: mac}
 	s.pairs.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")

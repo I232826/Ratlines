@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
 	"ratlines/pkg/identity"
+	"ratlines/pkg/p2p"
 	"ratlines/pkg/pair"
 	"ratlines/pkg/vault"
 )
@@ -164,11 +166,17 @@ func runRestore(path, name, stateDir string) error {
 		if err := json.Unmarshal(nw.P2P, &cfg); err != nil {
 			return err
 		}
-		// A mesh address of its own: random in the network's /16 (nobody
-		// hands them out without a coordinator).
-		r := make([]byte, 2)
+		// A mesh address of its own: random in the backed-up device's /24
+		// (nobody hands them out without a coordinator).
+		r := make([]byte, 1)
 		rand.Read(r)
-		cfg["mesh_ip"] = fmt.Sprintf("10.44.%d.%d", r[0], 1+int(r[1])%253)
+		prefix := "10.44.0."
+		if old, ok := cfg["mesh_ip"].(string); ok {
+			if i := strings.LastIndex(old, "."); i > 0 {
+				prefix = old[:i+1]
+			}
+		}
+		cfg["mesh_ip"] = fmt.Sprintf("%s%d", prefix, 100+int(r[0])%150)
 		cfg["roles"] = c.Roles
 		delete(cfg, "cert_file")
 		out, _ := json.MarshalIndent(cfg, "", "  ")
@@ -216,8 +224,19 @@ func runAcceptInvite(codeText, name, stateDir string) error {
 	fmt.Println("Waiting for your friend's device to let you in…")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	oc, err := pair.JoinInvite(ctx, code, name, id.PublicKey.String(), signer.PublicKeyHex(), ownerKey.PublicKeyHex())
-	if err != nil {
+	var oc cert.OwnerCert
+	meshIP := ""
+	if code.P2P != nil {
+		node, err := p2p.NewNode(ctx, p2p.Config{StateDir: stateDir, NetworkKey: code.P2P.NetworkKey, Bootstrap: code.P2P.Bootstrap}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			return err
+		}
+		oc, meshIP, err = pair.JoinInviteP2P(ctx, node, code, name, id.PublicKey.String(), signer.PublicKeyHex(), ownerKey.PublicKeyHex())
+		node.Close()
+		if err != nil {
+			return err
+		}
+	} else if oc, err = pair.JoinInvite(ctx, code, name, id.PublicKey.String(), signer.PublicKeyHex(), ownerKey.PublicKeyHex()); err != nil {
 		return err
 	}
 	if err := cert.SaveOwnerCert(stateDir, oc); err != nil {
@@ -233,6 +252,24 @@ func runAcceptInvite(codeText, name, stateDir string) error {
 	raw, _ := json.MarshalIndent(c, "", "  ")
 	if err := os.WriteFile(filepath.Join(stateDir, "device.cert"), raw, 0o600); err != nil {
 		return err
+	}
+	if code.P2P != nil {
+		if meshIP == "" {
+			r := make([]byte, 1)
+			rand.Read(r)
+			meshIP = fmt.Sprintf("10.44.0.%d", 100+int(r[0])%150)
+		}
+		cfg := map[string]any{"network_key": code.P2P.NetworkKey, "bootstrap": code.P2P.Bootstrap,
+			"mesh_ip": meshIP, "roles": c.Roles,
+			"policy": code.P2P.Policy, "trust_anchors": code.P2P.Anchors}
+		out, _ := json.MarshalIndent(cfg, "", "  ")
+		p := filepath.Join(stateDir, "p2p.json")
+		if err := os.WriteFile(p, out, 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("You're in as %s (%s), this device %q at %s. Start the agent with:\n\n    ratlines-agent -name %s -p2p-config %s\n\n",
+			oc.OwnerName, cert.OwnerNumber(oc.Owner), name, cfg["mesh_ip"], name, p)
+		return nil
 	}
 	src := coord.NewHTTPSource(code.Coordinator, name, "")
 	src.SetDeviceAuth(c, signer)

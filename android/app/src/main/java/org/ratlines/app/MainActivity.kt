@@ -63,10 +63,10 @@ class MainActivity : ComponentActivity() {
         maybePairCode(intent)
     }
 
-    /** A pairing code (ratlines-pair:…) from a scanned QR code. */
+    /** A pairing code (ratlines-pair:…) or a friend's invite (ratlines-invite:…), from a QR code or a link. */
     private fun maybePairCode(intent: android.content.Intent?) {
         val data = intent?.data ?: return
-        if (data.scheme == "ratlines-pair") {
+        if (data.scheme == "ratlines-pair" || data.scheme == "ratlines-invite") {
             vm.setPairCode(data.toString())
             intent.data = null
         }

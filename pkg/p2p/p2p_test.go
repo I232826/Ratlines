@@ -12,8 +12,8 @@ import (
 
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
-	"ratlines/pkg/revocation"
 	"ratlines/pkg/energy"
+	"ratlines/pkg/revocation"
 	"ratlines/pkg/roles"
 )
 

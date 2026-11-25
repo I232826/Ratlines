@@ -1,6 +1,13 @@
 package agent
 
 import (
+	mrand "math/rand/v2"
+	"net/netip"
+
+	"crypto/hmac"
+	"ratlines/pkg/node"
+	"strings"
+
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +17,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"ratlines/pkg/p2p"
 	"slices"
 	"sync"
 	"time"
@@ -26,11 +34,22 @@ import (
 // asking again: the invite was the decision. Each works once and ends
 // after its days. Kept in invites.json.
 type Invites struct {
-	Src      *coord.HTTPSource
+	N        *node.Node
+	Src      *coord.HTTPSource // with a coordinator: the meeting point
+	P2P      *InviteNet        // without one: friends' devices come over libp2p
+	Siblings *Siblings         // the owner's other devices know the invites too
 	StateDir string
 	Logger   *slog.Logger
 
 	mu sync.Mutex
+}
+
+// InviteNet is what an invite into a network without a coordinator
+// carries, and where this device answers.
+type InviteNet struct {
+	Node   *p2p.Node
+	Gossip *p2p.Gossip
+	Config P2PConfig
 }
 
 // Invite is one, as kept and shown.
@@ -69,6 +88,76 @@ func (iv *Invites) main() (pair.Main, error) {
 	return pair.Main{Src: iv.Src, Owner: o}, nil
 }
 
+// Start wires the invites up: answering over libp2p without a coordinator,
+// and sharing them with the owner's other devices.
+func (iv *Invites) Start(ctx context.Context) {
+	if iv.P2P != nil {
+		iv.P2P.Node.HandleInvites(iv.answer)
+	}
+	if iv.Siblings != nil {
+		iv.Siblings.Share("/v1/sibling/invites", func() any { return iv.List() })
+	}
+	go iv.Run(ctx)
+}
+
+// answer is a friend's device asking over libp2p.
+func (iv *Invites) answer(req p2p.InviteRequest) p2p.InviteAnswer {
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	l := iv.load()
+	for i, inv := range l {
+		code, err := pair.Parse(inv.Code)
+		if err != nil || code.ID() != req.ID {
+			continue
+		}
+		switch {
+		case inv.Used != nil:
+			return p2p.InviteAnswer{Error: "that invite was used already"}
+		case time.Now().After(inv.Expires):
+			return p2p.InviteAnswer{Error: "that invite has expired"}
+		case !hmac.Equal([]byte(req.Join.MAC), []byte(code.JoinMAC(req.Join))):
+			return p2p.InviteAnswer{Error: "that's not the invite's secret"}
+		}
+		o, err := cert.LoadOwnerIdentity(iv.StateDir)
+		if err != nil {
+			return p2p.InviteAnswer{Error: p2p.ErrInviteUnknown}
+		}
+		oc, err := cert.InviteOwnerCert(inv.Name, req.Join.OwnerKey, inv.Roles, time.Time{}, o.Cert, o.Key)
+		if err != nil {
+			return p2p.InviteAnswer{Error: err.Error()}
+		}
+		t := time.Now().UTC()
+		l[i].Used, l[i].Device, l[i].Owner = &t, req.Join.Name, oc.Owner
+		_ = iv.save(l)
+		iv.Logger.Info("a friend took the invite", "name", inv.Name, "device", req.Join.Name)
+		return p2p.InviteAnswer{OwnerCert: &oc, MAC: code.InviteMAC(oc), MeshIP: iv.freeIP()}
+	}
+	return p2p.InviteAnswer{Error: p2p.ErrInviteUnknown}
+}
+
+// merge takes in what another of the owner's devices knows: invites made
+// there, and which were used.
+func (iv *Invites) merge(theirs []Invite) {
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	l := iv.load()
+	changed := false
+	for _, t := range theirs {
+		i := slices.IndexFunc(l, func(m Invite) bool { return m.ID == t.ID })
+		switch {
+		case i < 0:
+			l = append(l, t)
+			changed = true
+		case l[i].Used == nil && t.Used != nil:
+			l[i].Used, l[i].Device, l[i].Owner = t.Used, t.Device, t.Owner
+			changed = true
+		}
+	}
+	if changed {
+		_ = iv.save(l)
+	}
+}
+
 // List is GET /invites (recent ones; used and expired ones a while longer).
 func (iv *Invites) List() any {
 	iv.mu.Lock()
@@ -105,10 +194,22 @@ func (iv *Invites) create(ctx context.Context, name string, roles []string, days
 			return Invite{}, fmt.Errorf("you can't give %q: you don't have it", r)
 		}
 	}
-	code := pair.NewCode(iv.Src.BaseURL())
-	code.Invite = true
-	if err := m.OpenInvite(ctx, code, days); err != nil {
-		return Invite{}, err
+	var code pair.Code
+	if iv.P2P != nil {
+		code = pair.NewCode("")
+		code.Invite = true
+		policy, _ := json.Marshal(iv.P2P.Config.Policy)
+		boot := append(iv.P2P.Gossip.OwnerAddrs(m.Owner.Cert.Owner), iv.P2P.Config.Bootstrap...)
+		code.P2P = &pair.P2PNetwork{NetworkKey: iv.P2P.Config.NetworkKey, Bootstrap: slices.Compact(boot), Anchors: iv.P2P.Config.TrustAnchors, Policy: policy}
+	} else {
+		if iv.Src == nil {
+			return Invite{}, errors.New("inviting needs the network")
+		}
+		code = pair.NewCode(iv.Src.BaseURL())
+		code.Invite = true
+		if err := m.OpenInvite(ctx, code, days); err != nil {
+			return Invite{}, err
+		}
 	}
 	h := sha256.Sum256([]byte(code.String()))
 	inv := Invite{ID: hex.EncodeToString(h[:6]), Code: code.String(), Name: name, Roles: roles, Expires: time.Now().Add(time.Duration(days) * 24 * time.Hour).UTC()}
@@ -136,13 +237,23 @@ func (iv *Invites) Cancel(id string) error {
 func (iv *Invites) Run(ctx context.Context) {
 	t := time.NewTicker(4 * time.Second)
 	defer t.Stop()
-	for {
+	for n := 0; ; n++ {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
-		iv.step(ctx)
+		if iv.Siblings != nil && n%5 == 0 { // every 20 seconds
+			iv.Siblings.Each(ctx, "/v1/sibling/invites", func(_ string, raw json.RawMessage) {
+				var theirs []Invite
+				if json.Unmarshal(raw, &theirs) == nil {
+					iv.merge(theirs)
+				}
+			})
+		}
+		if iv.Src != nil {
+			iv.step(ctx)
+		}
 	}
 }
 
@@ -181,7 +292,11 @@ func (iv *Invites) step(ctx context.Context) {
 		}
 		if j != nil && j.OwnerKey != "" {
 			oc, err := m.ApproveInvite(ctx, code, *j, inv.Name, inv.Roles)
-			if err != nil {
+			if err != nil && strings.Contains(err.Error(), "answered already") {
+				t := now.UTC() // another of the owner's devices let them in
+				inv.Used = &t
+				changed = true
+			} else if err != nil {
 				iv.Logger.Warn("invite", "name", inv.Name, "err", err)
 			} else {
 				t := now.UTC()
@@ -204,4 +319,32 @@ func (iv *Invites) step(ctx context.Context) {
 		_ = iv.save(keep)
 		iv.mu.Unlock()
 	}
+}
+
+// freeIP is an address in this device's /24 that no device in its view
+// of the network uses.
+func (iv *Invites) freeIP() string {
+	if iv.N == nil {
+		return ""
+	}
+	me, err := netip.ParseAddr(iv.N.Status().MeshIP)
+	if err != nil || !me.Is4() {
+		return ""
+	}
+	used := map[string]bool{}
+	for _, d := range iv.N.Network().Devices {
+		used[d.MeshIP] = true
+	}
+	b := me.As4()
+	var free []string
+	for h := 2; h < 255; h++ {
+		b[3] = byte(h)
+		if a := netip.AddrFrom4(b).String(); !used[a] {
+			free = append(free, a)
+		}
+	}
+	if len(free) == 0 {
+		return ""
+	}
+	return free[mrand.IntN(len(free))]
 }

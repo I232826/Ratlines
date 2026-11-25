@@ -9,6 +9,7 @@ package pair
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -29,9 +30,20 @@ import (
 )
 
 const (
-	prefix       = "ratlines-pair:v1:"
-	invitePrefix = "ratlines-invite:v1:"
+	prefix         = "ratlines-pair:v1:"
+	invitePrefix   = "ratlines-invite:v1:"
+	invitePrefixV2 = "ratlines-invite:v2:" // compressed JSON: with a coordinator or without
 )
+
+// P2PNetwork is how an invited device reaches a network that has no
+// coordinator: its key, where the inviter's devices are, and what any
+// device of the network checks against.
+type P2PNetwork struct {
+	NetworkKey string          `json:"k"`
+	Bootstrap  []string        `json:"b"` // libp2p addresses: the inviter's devices first
+	Anchors    []string        `json:"a"`
+	Policy     json.RawMessage `json:"p"`
+}
 
 // Code is what the QR code holds. An invite's code (a friend's first
 // device, with an identity of their own) looks different, so neither is
@@ -40,6 +52,14 @@ type Code struct {
 	Coordinator string
 	Secret      []byte
 	Invite      bool
+	// P2P: an invite into a network without a coordinator.
+	P2P *P2PNetwork
+}
+
+type codeV2 struct {
+	Coordinator string      `json:"c,omitempty"`
+	Secret      []byte      `json:"s"`
+	P2P         *P2PNetwork `json:"n,omitempty"`
 }
 
 // NewCode makes a fresh code for coordinator.
@@ -51,6 +71,14 @@ func NewCode(coordinator string) Code {
 
 func (c Code) String() string {
 	b := base64.RawURLEncoding
+	if c.Invite && c.P2P != nil {
+		raw, _ := json.Marshal(codeV2{Coordinator: c.Coordinator, Secret: c.Secret, P2P: c.P2P})
+		var z bytes.Buffer
+		w := gzip.NewWriter(&z)
+		w.Write(raw)
+		w.Close()
+		return invitePrefixV2 + b.EncodeToString(z.Bytes())
+	}
 	p := prefix
 	if c.Invite {
 		p = invitePrefix
@@ -60,6 +88,25 @@ func (c Code) String() string {
 
 // Parse reads a code.
 func Parse(s string) (Code, error) {
+	if v2, ok := strings.CutPrefix(strings.TrimSpace(s), invitePrefixV2); ok {
+		z, err := base64.RawURLEncoding.DecodeString(v2)
+		if err != nil {
+			return Code{}, errors.New("pair: malformed invite")
+		}
+		r, err := gzip.NewReader(bytes.NewReader(z))
+		if err != nil {
+			return Code{}, errors.New("pair: malformed invite")
+		}
+		raw, err := io.ReadAll(io.LimitReader(r, 1<<16))
+		if err != nil {
+			return Code{}, errors.New("pair: malformed invite")
+		}
+		var c codeV2
+		if json.Unmarshal(raw, &c) != nil || len(c.Secret) != 32 || (c.P2P == nil && !strings.HasPrefix(c.Coordinator, "http")) {
+			return Code{}, errors.New("pair: malformed invite")
+		}
+		return Code{Coordinator: c.Coordinator, Secret: c.Secret, Invite: true, P2P: c.P2P}, nil
+	}
 	rest, ok := strings.CutPrefix(strings.TrimSpace(s), prefix)
 	invite := false
 	if !ok {

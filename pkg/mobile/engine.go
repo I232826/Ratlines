@@ -26,12 +26,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"ratlines/pkg/vault"
 	"slices"
 	"strings"
 	"sync"
@@ -46,10 +46,12 @@ import (
 	"ratlines/pkg/identity"
 	"ratlines/pkg/mesh"
 	"ratlines/pkg/node"
+	"ratlines/pkg/p2p"
 	"ratlines/pkg/pair"
 	"ratlines/pkg/relay"
 	"ratlines/pkg/roles"
 	"ratlines/pkg/secretfile"
+	"ratlines/pkg/vault"
 )
 
 // Config is what the app stores about how this device joins.
@@ -448,6 +450,9 @@ func (e *Engine) join(codeText, name string) (*cert.Certificate, error) {
 	code, err := pair.Parse(codeText)
 	if err != nil {
 		return nil, err
+	}
+	if code.Invite {
+		return e.acceptInvite(code, name)
 	}
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("joining needs a name for this phone")
@@ -946,4 +951,97 @@ func (e *Engine) play(body json.RawMessage) (any, error) {
 		}
 	}()
 	return map[string]any{"port": ln.Addr().(*net.TCPAddr).Port, "token": token}, nil
+}
+
+// acceptInvite brings this phone in with a friend's invite (a link): it
+// makes the phone owner's own identity here, has the inviter's device
+// certify it, signs its own certificate and, with a coordinator,
+// registers. Without a coordinator it keeps what the invite brought to
+// reach the network.
+func (e *Engine) acceptInvite(code pair.Code, name string) (*cert.Certificate, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, errors.New("joining needs a name for this phone")
+	}
+	if _, err := cert.LoadOwnerKey(e.dir); err == nil {
+		return nil, errors.New("this phone already carries an identity")
+	}
+	ownerKey, err := cert.NewOwnerKey(e.dir)
+	if err != nil {
+		return nil, err
+	}
+	k, err := e.keys()
+	if err != nil {
+		return nil, err
+	}
+	signer, err := cert.LoadOrCreateSigningIdentity(e.dir)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	e.mu.Lock()
+	if e.enroll != nil {
+		e.enroll()
+	}
+	e.enroll = cancel
+	e.mu.Unlock()
+	defer cancel()
+	var oc cert.OwnerCert
+	meshIP := ""
+	if code.P2P != nil {
+		node, err := p2p.NewNode(ctx, p2p.Config{StateDir: e.dir, NetworkKey: code.P2P.NetworkKey, Bootstrap: code.P2P.Bootstrap}, e.logger)
+		if err != nil {
+			return nil, err
+		}
+		oc, meshIP, err = pair.JoinInviteP2P(ctx, node, code, name, k.WireGuardKey, k.SigningKey, ownerKey.PublicKeyHex())
+		node.Close()
+		if err != nil {
+			return nil, err
+		}
+	} else if oc, err = pair.JoinInvite(ctx, code, name, k.WireGuardKey, k.SigningKey, ownerKey.PublicKeyHex()); err != nil {
+		return nil, err
+	}
+	if err := cert.SaveOwnerCert(e.dir, oc); err != nil {
+		return nil, err
+	}
+	if _, err := vault.CloudKey(e.dir); err != nil {
+		return nil, err
+	}
+	mobile := oc.Roles
+	if slices.Contains(oc.Roles, "mobile") {
+		mobile = []string{"mobile"}
+	}
+	c, err := cert.SignDeviceCert(name, k.WireGuardKey, k.SigningKey, mobile, time.Time{}, oc, ownerKey)
+	if err != nil {
+		return nil, err
+	}
+	raw, _ := json.Marshal(c)
+	if _, err := e.importCert(raw); err != nil {
+		return nil, err
+	}
+	cfg, _ := e.config()
+	cfg.Name = name
+	if code.P2P != nil {
+		var pol roles.Policy
+		json.Unmarshal(code.P2P.Policy, &pol)
+		if meshIP == "" {
+			meshIP = fmt.Sprintf("10.44.0.%d", 100+mrand.IntN(150))
+		}
+		cfg.Coordinator, cfg.P2P = "", &agent.P2PConfig{NetworkKey: code.P2P.NetworkKey, Bootstrap: code.P2P.Bootstrap,
+			MeshIP: meshIP, Roles: c.Roles, Policy: pol, TrustAnchors: code.P2P.Anchors}
+	} else {
+		src := coord.NewHTTPSource(code.Coordinator, name, "")
+		src.SetDeviceAuth(c, signer)
+		resp, err := src.Request(ctx, "POST", "/v1/register", nil)
+		if err != nil {
+			return nil, err
+		}
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return nil, fmt.Errorf("the network refused this phone: %s", strings.TrimSpace(string(msg)))
+		}
+		cfg.Coordinator, cfg.P2P = code.Coordinator, nil
+	}
+	return &c, e.saveConfig(cfg)
 }
