@@ -30,7 +30,22 @@ run)
   echo $! > $S/$name.pid
   echo "$name" ;;
 inspect)
-  cat $S/$4.pid ;;
+  case "$3" in
+    *Running*) # alive and not a zombie (PID 1 here doesn't reap)
+      pid=$(cat $S/$4.pid 2>/dev/null)
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ! grep -q '^[0-9]* ([^)]*) Z' /proc/$pid/stat 2>/dev/null; then echo true; else echo false; fi ;;
+    *) cat $S/$4.pid ;;
+  esac ;;
+exec)
+  # exec -it NAME CMD…: run CMD (a shell for rali ssh), in the container's network.
+  shift 2; name=$1; shift
+  exec nsenter --net=/proc/$(cat $S/$name.pid)/ns/net -- "$@" ;;
+commit)
+  echo "$*" >> $S/commits; echo ok ;;
+rm)
+  kill "$(cat $S/$3.pid 2>/dev/null)" 2>/dev/null; rm -f $S/$3.pid $S/$3.log; true ;;
+rmi)
+  true ;;
 ps)
   for f in $S/*.pid; do
     [ -e "$f" ] || continue

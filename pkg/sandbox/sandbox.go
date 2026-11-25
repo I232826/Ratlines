@@ -55,6 +55,11 @@ type Spec struct {
 	// ShmMB sizes /dev/shm (default Podman's 64 MB; Chromium-based apps
 	// like Steam's UI need far more).
 	ShmMB int
+	// Persistent: a container someone keeps (a small server of theirs):
+	// it isn't removed when it stops, and its own filesystem is writable
+	// and kept, so they can install what they need.
+	Persistent bool
+	Hostname   string
 }
 
 // Defaults for limits.
@@ -98,6 +103,9 @@ func (s Spec) Validate() error {
 	}
 	if s.SessionDir != "" && (!filepath.IsAbs(s.SessionDir) || strings.Contains(s.SessionDir, ":")) {
 		return fmt.Errorf("sandbox: session dir %q", s.SessionDir)
+	}
+	if s.Hostname != "" && !idRE.MatchString(s.Hostname) {
+		return fmt.Errorf("sandbox: hostname %q", s.Hostname)
 	}
 	if s.DataDir != "" && (!filepath.IsAbs(s.DataDir) || strings.Contains(s.DataDir, ":")) {
 		return fmt.Errorf("sandbox: data dir %q", s.DataDir)
@@ -146,12 +154,11 @@ func RunArgs(s Spec, gpu []string) []string {
 	if pids == 0 {
 		pids = DefaultPIDs
 	}
-	a := []string{"run", "--detach", "--rm", "--name", s.Name(),
+	a := []string{"run", "--detach", "--name", s.Name(),
 		"--userns=auto",  // its own ID range: root inside is nobody outside
 		network(s.NetNS), // none, or the namespace holding the job's only way out
 		"--cap-drop=all", // no capabilities, even as root inside
 		"--security-opt=no-new-privileges",
-		"--read-only", "--read-only-tmpfs", // image read-only; /tmp, /run tmpfs
 		"--cpus=" + strconv.FormatFloat(cpus, 'f', -1, 64),
 		"--memory=" + strconv.Itoa(mem) + "m", "--memory-swap=" + strconv.Itoa(mem) + "m",
 		"--pids-limit=" + strconv.Itoa(pids),
@@ -160,6 +167,13 @@ func RunArgs(s Spec, gpu []string) []string {
 		// journald default isn't readable by a system account).
 		"--log-driver=k8s-file", "--log-opt=max-size=10mb",
 		"--pull=missing",
+	}
+	if !s.Persistent {
+		// A job: gone when it ends, its image read-only (/tmp, /run tmpfs).
+		a = append(a, "--rm", "--read-only", "--read-only-tmpfs")
+	}
+	if s.Hostname != "" {
+		a = append(a, "--hostname="+s.Hostname)
 	}
 	for k, v := range s.Labels {
 		a = append(a, "--label=ratlines."+k+"="+v)
@@ -297,9 +311,47 @@ func (r Runner) Start(ctx context.Context, s Spec) (int, error) {
 	return pid, nil
 }
 
-// Stop ends a sandbox (it removes itself: --rm).
+// Stop ends a sandbox (a job removes itself: --rm).
 func (r Runner) Stop(ctx context.Context, id string) error {
 	_, err := r.run(ctx, "stop", "--time", "10", "rl-"+id)
+	return err
+}
+
+// Shell is a login shell in a running persistent sandbox, to run on a
+// terminal (rshell.Serve).
+func (r Runner) Shell(ctx context.Context, id string) (*exec.Cmd, error) {
+	return r.cmd(ctx, "exec", "-it", "rl-"+id, "sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash -l || exec sh -l")
+}
+
+// Running reports whether the sandbox id runs.
+func (r Runner) IsRunning(ctx context.Context, id string) bool {
+	out, err := r.run(ctx, "inspect", "--format", "{{.State.Running}}", "rl-"+id)
+	return err == nil && out == "true"
+}
+
+// Halt stops a persistent sandbox, keeping it.
+func (r Runner) Halt(ctx context.Context, id string) error {
+	_, err := r.run(ctx, "stop", "--time", "10", "rl-"+id)
+	return err
+}
+
+// Revive starts a persistent sandbox again as s (its network namespace
+// made anew): its own filesystem is kept by turning it into an image
+// first, as the old namespace is gone after a reboot.
+func (r Runner) Revive(ctx context.Context, s Spec) (int, error) {
+	snap := "localhost/rl-keep-" + s.ID
+	if _, err := r.run(ctx, "commit", "--quiet", s.Name(), snap); err != nil {
+		return 0, fmt.Errorf("sandbox: keeping %s: %w", s.Name(), err)
+	}
+	r.run(ctx, "rm", "--force", s.Name())
+	s.Image = snap
+	return r.Start(ctx, s)
+}
+
+// Remove ends a persistent sandbox for good, with what it kept.
+func (r Runner) Remove(ctx context.Context, id string) error {
+	_, err := r.run(ctx, "rm", "--force", "rl-"+id)
+	r.run(ctx, "rmi", "--force", "localhost/rl-keep-"+id)
 	return err
 }
 

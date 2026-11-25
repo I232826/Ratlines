@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os/exec"
 	"sort"
 	"strings"
 	"sync"
@@ -36,6 +37,12 @@ type Runner interface {
 	Running(ctx context.Context) ([]string, error)
 	NetNS(ctx context.Context) (string, func(), error)
 	DataDir(guest string) (string, error)
+	// Containers people keep (sandbox.Spec.Persistent).
+	Shell(ctx context.Context, id string) (*exec.Cmd, error)
+	IsRunning(ctx context.Context, id string) bool
+	Halt(ctx context.Context, id string) error
+	Revive(ctx context.Context, s sandbox.Spec) (int, error)
+	Remove(ctx context.Context, id string) error
 }
 
 // JobRequest is what a guest's device sends a host.
@@ -74,8 +81,11 @@ type JobHost struct {
 	Runner  Runner
 	Anchors cert.TrustAnchors
 	Logger  *slog.Logger
+	// StateDir keeps containers.json.
+	StateDir string
 
 	replays coord.ReplayCache
+	ctrs    *containerStore
 	mu      sync.Mutex
 	jobs    map[string]*Job
 	nets    map[string]func() // job → release of its network namespace
@@ -168,6 +178,10 @@ func (h *JobHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner := roles.MemberKey(m)
+	if strings.HasPrefix(r.URL.Path, "/v1/containers") {
+		h.containers(w, r, m, owner)
+		return
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/v1/jobs")
 	switch {
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/play/"):

@@ -33,6 +33,7 @@ import (
 	"ratlines/pkg/netmark"
 	"ratlines/pkg/node"
 	"ratlines/pkg/p2p"
+	"ratlines/pkg/rali"
 	"ratlines/pkg/relay"
 	"ratlines/pkg/sandbox"
 	"ratlines/pkg/secretfile"
@@ -40,6 +41,10 @@ import (
 )
 
 func main() {
+	if filepath.Base(os.Args[0]) == "rali" { // the short command, as a link to this binary
+		rali.Main()
+		return
+	}
 	var (
 		name         = flag.String("name", "", "this device's name in the network (required)")
 		iface        = flag.String("iface", "rat0", "WireGuard interface to manage")
@@ -647,6 +652,7 @@ func main() {
 	if peer != nil {
 		jc := &agent.JobClient{N: n, Src: peer, Offers: offers}
 		api.Jobs = jc.API()
+		api.Containers = jc.ContainersAPI()
 		go jc.Sweep(ctx)
 		if *sbUser != "" {
 			if offers == nil {
@@ -657,7 +663,7 @@ func main() {
 				fatal(logger, err)
 			}
 			offers.CanPlay = true
-			jh := &agent.JobHost{N: n, Offers: offers, Runner: sandbox.Runner{User: *sbUser, Podman: *sbPodman}, Anchors: anchors, Logger: logger}
+			jh := &agent.JobHost{N: n, Offers: offers, Runner: sandbox.Runner{User: *sbUser, Podman: *sbPodman}, Anchors: anchors, Logger: logger, StateDir: dir}
 			go jh.Serve(ctx)
 			logger.Info("taking granted jobs", "sandbox_user", *sbUser, "port", agent.JobPort)
 		}

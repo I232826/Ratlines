@@ -69,6 +69,8 @@ type offersFile struct {
 	Play *PlayOffer `json:"play,omitempty"`
 	// Storage: this machine as a storage node for the cloud (nil: none).
 	Storage *StorageOffer `json:"storage,omitempty"`
+	// Containers: small servers others keep on this machine (nil: none).
+	Containers *ContainerOffer `json:"containers,omitempty"`
 	// Usage: day ("2006-01-02") → grantee → bytes.
 	Usage map[string]map[string]int64 `json:"usage"`
 }
@@ -122,12 +124,12 @@ func (o *Offers) current(now time.Time) *coord.Offers {
 		out.Netshares = append(out.Netshares, roles.Netshare{Name: jobExitShare(self), Via: self, OfferedBy: self, Kind: roles.ShareExit})
 		out.Handouts = append(out.Handouts, o.state.JobExits...)
 	}
-	grants := append(slices.Clone(o.state.Grants), o.storageGrants()...)
+	grants := append(append(slices.Clone(o.state.Grants), o.storageGrants()...), o.containerGrants()...)
 	for _, g := range grants {
 		if !g.Expires.IsZero() && now.After(g.Expires.Add(24*time.Hour)) {
 			continue // long expired: not worth announcing
 		}
-		if g.Share == roles.StorageShare && o.state.Storage == nil {
+		if g.Share == roles.StorageShare && o.state.Storage == nil || g.Share == roles.ContainersShare && o.state.Containers == nil {
 			continue // kept for when it's offered again
 		}
 		g.IssuedBy, g.Exhausted = self, nil
@@ -246,12 +248,13 @@ func (o *Offers) Run(ctx context.Context) {
 
 // OfferView is GET /offers.
 type OfferView struct {
-	Netshares []roles.Netshare `json:"netshares"`
-	Grants    []GrantView      `json:"grants"`
-	Compute   *ComputeOffer    `json:"compute,omitempty"`
-	Play      *PlayOffer       `json:"play,omitempty"`
-	CanPlay   bool             `json:"can_play"`
-	Storage   *StorageOffer    `json:"storage,omitempty"`
+	Netshares  []roles.Netshare `json:"netshares"`
+	Grants     []GrantView      `json:"grants"`
+	Compute    *ComputeOffer    `json:"compute,omitempty"`
+	Play       *PlayOffer       `json:"play,omitempty"`
+	CanPlay    bool             `json:"can_play"`
+	Storage    *StorageOffer    `json:"storage,omitempty"`
+	Containers *ContainerOffer  `json:"containers,omitempty"`
 	// StorageUsed is what it keeps now, in bytes; StorageUsedBy per person.
 	StorageUsed   int64            `json:"storage_used,omitempty"`
 	StorageUsedBy map[string]int64 `json:"storage_used_by,omitempty"`
@@ -278,7 +281,7 @@ func (o *Offers) View() OfferView {
 		m := d.Member()
 		members[roles.MemberKey(m)] = m
 	}
-	v := OfferView{Netshares: []roles.Netshare{}, Grants: []GrantView{}, Compute: o.state.Compute, Play: o.state.Play, CanPlay: o.CanPlay, Storage: o.state.Storage, Names: OwnerNames(o.n)}
+	v := OfferView{Netshares: []roles.Netshare{}, Grants: []GrantView{}, Compute: o.state.Compute, Play: o.state.Play, CanPlay: o.CanPlay, Storage: o.state.Storage, Containers: o.state.Containers, Names: OwnerNames(o.n)}
 	if o.StorageUsed != nil {
 		v.StorageUsed = o.StorageUsed()
 	}

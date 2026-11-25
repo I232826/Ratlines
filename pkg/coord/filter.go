@@ -114,7 +114,7 @@ func usesShareVia(p roles.Policy, user, gateway Device) bool {
 	// tunnel to it too.
 	now := time.Now()
 	for _, g := range p.Grants {
-		if (g.Share == roles.ComputeShare || g.Share == roles.StorageShare) && g.IssuedBy == gateway.Name && g.Valid(user.Member(), now) {
+		if (g.Share == roles.ComputeShare || g.Share == roles.StorageShare || g.Share == roles.ContainersShare) && g.IssuedBy == gateway.Name && g.Valid(user.Member(), now) {
 			return true
 		}
 	}

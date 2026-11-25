@@ -85,6 +85,10 @@ const ComputeShare = "@compute"
 // as their share: the machine is then a storage node for the grantees.
 const StorageShare = "@storage"
 
+// ContainersShare is what grants for keeping containers on a machine name
+// as their share (small servers of the grantees', reached with rali ssh).
+const ContainersShare = "@containers"
+
 // ValidateOffers checks what one machine offers: its shares go through
 // itself, and its grants are for its own shares.
 func ValidateOffers(device string, shares []Netshare, grants []Grant) error {
@@ -101,7 +105,7 @@ func ValidateOffers(device string, shares []Netshare, grants []Grant) error {
 			return fmt.Errorf("roles: grant needs a unique id")
 		}
 		ids[g.ID] = true
-		if !own[g.Share] && g.Share != ComputeShare && g.Share != StorageShare && !strings.HasPrefix(g.Share, OnionSharePrefix) {
+		if !own[g.Share] && g.Share != ComputeShare && g.Share != StorageShare && g.Share != ContainersShare && !strings.HasPrefix(g.Share, OnionSharePrefix) {
 			return fmt.Errorf("roles: grant %s: %q isn't offered by %s", g.ID, g.Share, device)
 		}
 		if len(g.To) == 0 {

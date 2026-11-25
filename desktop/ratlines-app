@@ -1130,6 +1130,67 @@ class OfferPanel:
             row.append(off)
         self.body.append(row)
 
+    def show_containers(self, v):
+        """Small servers others keep on this machine: who, how many each,
+        how big; like lending it for gaming."""
+        co = v.get("containers")
+        names = v.get("names") or {}
+        self.body.append(label("People keep their own small servers here and get in with rali ssh. Each is locked away "
+                               "from this machine; its internet goes out through their own devices, not yours.", ("dim",), wrap=True))
+        self.body.append(label("Each container", ("section",)))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        cpus = Adw.SpinRow.new_with_range(0.5, 64, 0.5)
+        cpus.set_title("CPUs")
+        cpus.set_value((co or {}).get("cpus", 1))
+        mem = Adw.SpinRow.new_with_range(128, 262144, 128)
+        mem.set_title("Memory (MB)")
+        mem.set_value((co or {}).get("memory_mb", 1024))
+        each = Adw.SpinRow.new_with_range(1, 50, 1)
+        each.set_title("Containers per person")
+        each.set_value((co or {}).get("per_person") or 1)
+        for r in (cpus, mem, each):
+            lst.append(r)
+        self.body.append(lst)
+        self.body.append(label("Who may", ("section",)))
+        wl = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        wl.add_css_class("boxed-list")
+        everyone = Adw.SwitchRow(title="Everyone in the network", subtitle="Otherwise only the people you pick below")
+        everyone.set_active("*" in ((co or {}).get("for") or []))
+        wl.append(everyone)
+        self.body.append(wl)
+        people = sorted((o, n) for o, n in names.items() if o.startswith(("login:", "user:")) and o != v.get("me"))
+        chosen = set((co or {}).get("for") or [])
+        checks = []
+        if people:
+            pick = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            pick.add_css_class("boxed-list")
+            for o, n in people:
+                row = Adw.ActionRow(title=GLib.markup_escape_text(n))
+                chk = Gtk.CheckButton(active=o in chosen, valign=Gtk.Align.CENTER)
+                row.add_prefix(chk)
+                row.set_activatable_widget(chk)
+                checks.append((o, chk))
+                pick.append(row)
+            everyone.bind_property("active", pick, "sensitive", GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.INVERT_BOOLEAN)
+            self.body.append(pick)
+
+        def save(*_):
+            who = ["*"] if everyone.get_active() else [o for o, c in checks if c.get_active()]
+            self.act("PUT", "/offers/containers", {"cpus": cpus.get_value(), "memory_mb": int(mem.get_value()),
+                                                   "per_person": int(each.get_value()), "for": who},
+                     ok="Containers offered" if not co else "Updated")
+
+        row = Gtk.Box(spacing=8)
+        b = pill_button("Offer containers" if not co else "Update", primary=True)
+        b.connect("clicked", save)
+        row.append(b)
+        if co:
+            off = pill_button("Stop offering", danger=True)
+            off.connect("clicked", lambda _b: self.act("PUT", "/offers/containers", None, ok="No longer offered"))
+            row.append(off)
+        self.body.append(row)
+
     def person_grant(self, v, share):
         """Let one more person (or everyone) use share."""
         names = v.get("names") or {}
@@ -1490,6 +1551,76 @@ class OfferPanel:
 
 
 
+class ContainersPanel:
+    """Your containers on one machine: make, start, stop, remove, and the
+    rali ssh command to get in."""
+
+    def __init__(self, win, body, refresh, host):
+        self.win, self.body, self.refresh, self.host = win, body, refresh, host
+
+    def load(self):
+        run(lambda: agent("GET", "/containers") or {}, self.show,
+            lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+
+    def act(self, method, path, body=None, ok=None):
+        run(lambda: agent(method, path, body), lambda _r: (self.win.toast(ok) if ok else None, self.refresh()),
+            lambda m, _s: self.win.toast(m))
+
+    def show(self, v):
+        clear(self.body)
+        mine = [c for c in v.get("containers") or [] if c["host"] == self.host]
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for c in mine:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(c["name"]),
+                                subtitle=GLib.markup_escape_text(f"{'running' if c.get('running') else 'stopped'} · {c['image']}"
+                                                                 + (" · internet through your device" if c.get("internet") else "")))
+            row.add_prefix(dot("on" if c.get("running") else "idle"))
+            cmd = f"rali ssh {c['name']}"
+            cp = Gtk.Button(label=cmd, valign=Gtk.Align.CENTER, tooltip_text="Copy the command")
+            cp.add_css_class("flat")
+            cp.connect("clicked", lambda _b, t=cmd: (self.win.get_clipboard().set(t), self.win.toast("Copied: " + t)))
+            row.add_suffix(cp)
+            onoff = Gtk.Button(icon_name="media-playback-stop-symbolic" if c.get("running") else "media-playback-start-symbolic",
+                               valign=Gtk.Align.CENTER, tooltip_text="Stop" if c.get("running") else "Start")
+            onoff.add_css_class("flat")
+            onoff.connect("clicked", lambda _b, c=c: self.act("POST", f"/containers/{self.host}/{c['id']}/{'stop' if c.get('running') else 'start'}"))
+            row.add_suffix(onoff)
+            rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Remove it, with what's in it")
+            rm.add_css_class("flat")
+            rm.connect("clicked", lambda _b, c=c: self.remove(c))
+            row.add_suffix(rm)
+            lst.append(row)
+        if not mine:
+            lst.append(Adw.ActionRow(title="None yet"))
+        self.body.append(lst)
+
+        self.body.append(label("A new one", ("section",)))
+        form = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        form.add_css_class("boxed-list")
+        name = Adw.EntryRow(title="Name, e.g. web")
+        image = Adw.EntryRow(title="Image (empty: Debian)")
+        internet = Adw.SwitchRow(title="Internet, through this device")
+        internet.set_active(True)
+        for r in (name, image, internet):
+            form.append(r)
+        self.body.append(form)
+        b = pill_button("Make it", primary=True)
+        b.set_halign(Gtk.Align.START)
+        b.connect("clicked", lambda _b: self.act("POST", "/containers", {
+            "host": self.host, "name": name.get_text().strip(), "image": image.get_text().strip(),
+            "internet": internet.get_active()}, ok=f"Running: get in with rali ssh {name.get_text().strip()}"))
+        self.body.append(b)
+
+    def remove(self, c):
+        dlg = Adw.AlertDialog(heading=f"Remove {c['name']}?", body="It goes, with everything in it.")
+        dlg.add_response("keep", "Keep it")
+        dlg.add_response("rm", "Remove")
+        dlg.set_response_appearance("rm", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, r: r == "rm" and self.act("DELETE", f"/containers/{self.host}/{c['id']}", ok="Removed"))
+        dlg.present(self.win)
+
+
 class PlayPanel:
     """A machine shared for gaming: who has it when, Play, the line and
     the week's calendar."""
@@ -1790,7 +1921,8 @@ class JobsPanel:
 
 # What a machine can be used for, as chips and rows: (key, word, icon).
 USES = [("play", "Gaming", "input-gaming-symbolic"), ("storage", "Cloud storage", "drive-harddisk-symbolic"),
-        ("compute", "Compute", "system-run-symbolic"), ("services", "Services", "network-server-symbolic")]
+        ("compute", "Compute", "system-run-symbolic"), ("containers", "Containers", "utilities-terminal-symbolic"),
+        ("services", "Services", "network-server-symbolic")]
 
 
 def owner_name(owner):
@@ -1856,6 +1988,8 @@ class MachinesPage(Page):
             out.append("storage")
         if v.get("compute"):
             out.append("compute")
+        if v.get("containers"):
+            out.append("containers")
         if v.get("netshares"):
             out.append("services")
         return out
@@ -2051,6 +2185,12 @@ class MachinesPage(Page):
                  f"{c['cpus']:g} CPUs, {c['memory_mb'] // 1024} GB a job · {who('@compute')}" if c else "Not offered",
                  lambda: self.push_sub(d["name"], "Compute", lambda b, r: OfferPanel(self.win, b, r).load(
                      lambda v2: (clear(b), OfferPanel(self.win, b, r).show_compute(v2))))),
+                ("utilities-terminal-symbolic", "Offer containers",
+                 (f"{v['containers'].get('per_person') or 1} each · " + ("everyone" if "*" in (v["containers"].get("for") or [])
+                  else f"{len(v['containers'].get('for') or [])} picked" if v["containers"].get("for") else "only you"))
+                 if v.get("containers") else "Not offered",
+                 lambda: self.push_sub(d["name"], "Containers", lambda b, r: OfferPanel(self.win, b, r).load(
+                     lambda v2: (clear(b), OfferPanel(self.win, b, r).show_containers(v2))))),
                 ("network-server-symbolic", "Share services on its network",
                  f"{n_share} offered" if n_share else "None", lambda: self.push_sub(d["name"], "Services", lambda b, r: OfferPanel(self.win, b, r).load(
                      lambda v2: (clear(b), OfferPanel(self.win, b, r).show_shares(v2))))),
@@ -2082,6 +2222,9 @@ class MachinesPage(Page):
         if "compute" in gives:
             rows.append(("system-run-symbolic", "Run a job on it", "Containers, in a sandbox",
                          lambda: self.push_sub(d["name"], "Jobs on " + d["name"], lambda b, r: JobsPanel(self.win, b, r, d["name"]).load())))
+        if "containers" in gives:
+            rows.append(("utilities-terminal-symbolic", "Your containers here", "Small servers of yours, reached with rali ssh",
+                         lambda: self.push_sub(d["name"], "Containers on " + d["name"], lambda b, r: ContainersPanel(self.win, b, r, d["name"]).load())))
         if "storage" in gives:
             rows.append(("drive-harddisk-symbolic", "Your private cloud keeps pieces here", "Encrypted; open Files",
                          lambda: self.win.show_page(FilesPage)))
@@ -2404,6 +2547,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 sed -n '/^__PAYLOAD__$/,$p' "$0" | tail -n +2 | base64 -d | tar xz -C "$TMP"
 install -m755 "$TMP/ratlines-agent" /usr/local/bin/ratlines-agent
+ln -sf ratlines-agent /usr/local/bin/rali
 mkdir -p /var/lib/ratlines && chmod 700 /var/lib/ratlines
 if [ ! -s /var/lib/ratlines/device.cert ]; then
   /usr/local/bin/ratlines-agent -state-dir /var/lib/ratlines -accept-invite "$INVITE" -name "$DEVICE"

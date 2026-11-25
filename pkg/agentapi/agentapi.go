@@ -71,7 +71,7 @@ type Device struct {
 	// Mine: the same owner as this device.
 	Mine bool `json:"mine,omitempty"`
 	// Gives is what this device may use on it: "play", "compute",
-	// "storage", "services".
+	// "storage", "containers", "services".
 	Gives []string `json:"gives,omitempty"`
 }
 
@@ -89,7 +89,7 @@ func gives(n coord.Network, d coord.Device, me coord.Device) []string {
 			break
 		}
 	}
-	for _, kind := range []struct{ share, name string }{{roles.ComputeShare, "compute"}, {roles.StorageShare, "storage"}} {
+	for _, kind := range []struct{ share, name string }{{roles.ComputeShare, "compute"}, {roles.StorageShare, "storage"}, {roles.ContainersShare, "containers"}} {
 		for _, g := range n.Policy.Grants {
 			if g.Share == kind.share && g.IssuedBy == d.Name && g.Valid(m, now) {
 				out = append(out, kind.name)
@@ -187,6 +187,9 @@ type Server struct {
 	// Invites: friends invited from this device (nil: needs a coordinator
 	// and the identity).
 	Invites InvitesControl
+	// Containers: this owner's containers on others' machines (nil: this
+	// device can't sign requests to them).
+	Containers ContainersControl
 }
 
 // LostControl is lost mode, the owner's side: report a device lost,
@@ -251,6 +254,16 @@ type OffersControl interface {
 	SetCompute(raw json.RawMessage) error
 	SetPlay(raw json.RawMessage) error
 	SetStorage(raw json.RawMessage) error
+	SetContainers(raw json.RawMessage) error
+}
+
+// ContainersControl is this owner's containers on others' machines.
+type ContainersControl interface {
+	List(ctx context.Context) any
+	New(ctx context.Context, host, name, image string, internet bool) (any, error)
+	Act(ctx context.Context, host, id, action string) error
+	// Shell is a connection carrying rshell frames to a shell in it.
+	Shell(ctx context.Context, host, id string) (net.Conn, error)
 }
 
 // InvitesControl is inviting friends.
@@ -992,6 +1005,100 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("X-Arch", runtime.GOOS+"/"+runtime.GOARCH)
 		http.ServeFile(w, r, exe)
+	})
+	ctrOr := func(w http.ResponseWriter) bool {
+		if s.Containers == nil {
+			http.Error(w, "containers need this device to be in a network with a certificate", http.StatusNotFound)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /containers", func(w http.ResponseWriter, r *http.Request) {
+		if ctrOr(w) {
+			writeJSON(w, http.StatusOK, s.Containers.List(r.Context()))
+		}
+	})
+	mux.HandleFunc("POST /containers", func(w http.ResponseWriter, r *http.Request) {
+		if !ctrOr(w) {
+			return
+		}
+		var req struct {
+			Host     string `json:"host"`
+			Name     string `json:"name"`
+			Image    string `json:"image"`
+			Internet bool   `json:"internet"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil || req.Host == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		v, err := s.Containers.New(r.Context(), req.Host, req.Name, req.Image, req.Internet)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("POST /containers/{host}/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
+		if !ctrOr(w) {
+			return
+		}
+		if err := s.Containers.Act(r.Context(), r.PathValue("host"), r.PathValue("id"), r.PathValue("action")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("DELETE /containers/{host}/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !ctrOr(w) {
+			return
+		}
+		if err := s.Containers.Act(r.Context(), r.PathValue("host"), r.PathValue("id"), "remove"); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// The shell: this socket's connection is taken over and joined to the
+	// host's (rshell frames both ways).
+	mux.HandleFunc("GET /containers/{host}/{id}/shell", func(w http.ResponseWriter, r *http.Request) {
+		if !ctrOr(w) {
+			return
+		}
+		remote, err := s.Containers.Shell(context.Background(), r.PathValue("host"), r.PathValue("id"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer remote.Close()
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "can't take over the connection", http.StatusInternalServerError)
+			return
+		}
+		local, brw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer local.Close()
+		brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: rshell\r\nConnection: Upgrade\r\n\r\n")
+		brw.Flush()
+		done := make(chan struct{}, 2)
+		go func() { io.Copy(remote, brw.Reader); done <- struct{}{} }()
+		go func() { io.Copy(local, remote); done <- struct{}{} }()
+		<-done
+	})
+	mux.HandleFunc("PUT /offers/containers", func(w http.ResponseWriter, r *http.Request) {
+		if s.Offers == nil {
+			http.Error(w, "this device doesn't offer anything (it doesn't forward)", http.StatusNotFound)
+			return
+		}
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
+		if err := s.Offers.SetContainers(raw); err != nil {
+			badReq(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Offers.View())
 	})
 	mux.HandleFunc("GET /identity", func(w http.ResponseWriter, r *http.Request) {
 		if s.Identity == nil {
