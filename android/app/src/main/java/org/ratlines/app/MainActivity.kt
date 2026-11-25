@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -106,8 +107,15 @@ class MainActivity : ComponentActivity() {
                     toast?.let { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show(); vm.notify(null) }
                 }
                 val playing by vm.playing.collectAsState()
+                val terminal by vm.terminal.collectAsState()
+                val ctrs by vm.containers.collectAsState()
                 Box(Modifier.fillMaxSize().background(p.bg)) {
-                    if (playing != null && !locked) {
+                    if (terminal != null && !locked) {
+                        val (host, cid) = terminal!!
+                        val cname = ctrs?.optJSONArray("containers")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+                            ?.firstOrNull { it.optString("id") == cid }?.optString("name") ?: cid
+                        org.ratlines.app.ui.TerminalScreen(host, cid, cname) { vm.closeTerminal() }
+                    } else if (playing != null && !locked) {
                         val (host, res) = playing!!
                         org.ratlines.app.play.PlayScreen(host, res) { vm.stopPlaying() }
                     } else if (locked) {
@@ -115,21 +123,32 @@ class MainActivity : ComponentActivity() {
                     } else if (id.wgKey.isNotEmpty() && id.certName == null) {
                         SetupScreen(vm)
                     } else if (id.wgKey.isNotEmpty()) {
+                        val code by vm.pairCode.collectAsState()
+                        if (code.startsWith("ratlines-invite:")) {
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = { vm.setPairCode("") },
+                                title = { Text("An invite") },
+                                text = { Text("This phone is in a network already, as ${id.certName}. To take the invite, it leaves that " +
+                                        "network for good: its keys and certificate are deleted, and it starts over with an identity of yours.") },
+                                confirmButton = { androidx.compose.material3.TextButton({ vm.reset() }) { Text("Leave and take the invite", color = p.red) } },
+                                dismissButton = { androidx.compose.material3.TextButton({ vm.setPairCode("") }) { Text("Not now") } },
+                            )
+                        }
                         var tab by rememberSaveable { mutableIntStateOf(0) }
                         Column(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f).statusBarsPadding()) {
                                 when (tab) {
                                     0 -> MeshScreen(vm, ::connect)
-                                    1 -> DevicesScreen(vm)
-                                    2 -> org.ratlines.app.ui.ShareScreen(vm)
+                                    1 -> org.ratlines.app.ui.MachinesScreen(vm)
+                                    2 -> org.ratlines.app.ui.FilesScreen(vm)
                                     3 -> ChatScreen(vm)
                                     else -> SettingsScreen(vm)
                                 }
                             }
                             NavigationBar(containerColor = p.bg) {
                                 listOf(
-                                    Triple("Mesh", Icons.Default.Hub, 0), Triple("Devices", Icons.Default.Devices, 1),
-                                    Triple("Sharing", Icons.Default.Share, 2),
+                                    Triple("Mesh", Icons.Default.Hub, 0), Triple("Machines", Icons.Default.Devices, 1),
+                                    Triple("Files", Icons.Default.Folder, 2),
                                     Triple("Chat", Icons.AutoMirrored.Filled.Chat, 3), Triple("Settings", Icons.Default.Settings, 4),
                                 ).forEach { (label, icon, i) ->
                                     NavigationBarItem(

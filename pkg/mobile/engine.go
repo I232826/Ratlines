@@ -16,7 +16,6 @@
 package mobile
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -38,6 +37,7 @@ import (
 	"time"
 
 	"ratlines/pkg/agent"
+	"ratlines/pkg/agentapi"
 	"ratlines/pkg/autopanic"
 	"ratlines/pkg/bluetooth"
 	"ratlines/pkg/cert"
@@ -128,6 +128,7 @@ type session struct {
 	api      http.Handler
 	guard    *agent.Guard
 	jobs     *agent.JobClient
+	zk       agentapi.ZKControl
 	routes   []string // what the VPN was set up with
 	done     chan struct{}
 }
@@ -283,6 +284,12 @@ func (e *Engine) do(r Request) (any, error) {
 		return e.api(r.Method, r.Path, r.Body)
 	case "logs":
 		return e.logs.String(), nil
+	case "shell":
+		return e.shell(r.Body)
+	case "zk.put":
+		return e.zkFile(true, r.Body)
+	case "zk.get":
+		return e.zkFile(false, r.Body)
 	case "play":
 		return e.play(r.Body)
 	}
@@ -654,16 +661,48 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 	api := agent.NewAPI(s.node, s.src, s.rt)
 	api.AfterPanic = func() { e.afterPanic(api.Mode) }
 	api.Netshares = func() any { return agent.Netshares(s.node, s.cfg.Exit) }
-	api.Resources = agent.NewResources(s.ctx, s.node, s.src, e.dir)
+	res := agent.NewResources(s.ctx, s.node, s.src, e.dir)
+	api.Resources = res
+	// Signing as this phone for other devices' APIs: with a coordinator,
+	// through it; without one, with the certificate itself.
+	var peer coord.Peer
 	if hs, ok := s.src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
-		// A phone can't be a job's or session's way out (Android can't
-		// forward), so it runs and plays without one of its own.
-		s.jobs = &agent.JobClient{N: s.node, Src: hs}
-		api.Jobs = s.jobs.API()
-		api.Lost = (&agent.LostControl{Src: hs, StateDir: e.dir}).API()
-		credits := &agent.Credits{N: s.node, Src: hs, Logger: e.logger}
+		peer = hs
+	} else if s.rt != nil && s.rt.Peer != nil {
+		peer = s.rt.Peer
+	}
+	if peer != nil {
+		cal := &agent.Calendars{N: s.node, Peer: peer}
+		if hs, ok := s.src.(*coord.HTTPSource); ok {
+			cal.Src = hs
+		}
+		res.Cal = cal
+		credits := &agent.Credits{N: s.node, Cal: cal, Logger: e.logger}
+		if hs, ok := s.src.(*coord.HTTPSource); ok {
+			credits.Src = hs
+		}
 		api.Credits = credits.API()
 		go credits.Run(s.ctx)
+		// The owner's devices among themselves: their settings (ways out).
+		if anchors, err := cert.NewTrustAnchors([]string{peer.DeviceCert().Anchor()}); err == nil {
+			sib := &agent.Siblings{N: s.node, Peer: peer, Anchors: anchors, Logger: e.logger}
+			settings := &agent.Settings{Dir: e.dir, Siblings: sib}
+			go settings.Run(s.ctx)
+			api.Settings = settings
+			ways := &agent.Ways{N: s.node, Settings: settings, Peer: peer, Logger: e.logger}
+			api.ExitCandidates = ways.Candidates
+			// A phone can't be a way out (Android can't forward): jobs,
+			// play and containers go out through the owner's network.
+			s.jobs = &agent.JobClient{N: s.node, Src: peer, Ways: ways}
+			api.Jobs = s.jobs.API()
+			api.Containers = s.jobs.ContainersAPI()
+		}
+		// The private cloud, opened with the identity this phone carries.
+		api.ZK = agent.NewZKAPI(e.dir, "", 0, 0, nil, func() []string { return agent.StorageNodes(s.node) })
+		s.zk = api.ZK
+	}
+	if hs, ok := s.src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
+		api.Lost = (&agent.LostControl{Src: hs, StateDir: e.dir}).API()
 		// Onion routing as a client (a phone doesn't relay).
 		on := &agent.Onion{N: s.node, Src: hs, Dir: e.dir, Logger: e.logger}
 		if on.LoadKey() == nil {
@@ -917,40 +956,7 @@ func (e *Engine) play(body json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		remote.Close()
-		return nil, err
-	}
-	tok := make([]byte, 16)
-	rand.Read(tok)
-	token := hex.EncodeToString(tok)
-	go func() {
-		defer remote.Close()
-		defer ln.Close()
-		ln.(*net.TCPListener).SetDeadline(time.Now().Add(30 * time.Second))
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			c.SetReadDeadline(time.Now().Add(5 * time.Second))
-			line, err := bufio.NewReader(io.LimitReader(c, 64)).ReadString('\n')
-			if err != nil || strings.TrimSpace(line) != token {
-				c.Close()
-				continue
-			}
-			c.SetReadDeadline(time.Time{})
-			ln.Close()
-			done := make(chan struct{}, 2)
-			go func() { io.Copy(remote, c); done <- struct{}{} }()
-			go func() { io.Copy(c, remote); done <- struct{}{} }()
-			<-done
-			c.Close()
-			return
-		}
-	}()
-	return map[string]any{"port": ln.Addr().(*net.TCPAddr).Port, "token": token}, nil
+	return loopback(remote)
 }
 
 // acceptInvite brings this phone in with a friend's invite (a link): it
@@ -1044,4 +1050,120 @@ func (e *Engine) acceptInvite(code pair.Code, name string) (*cert.Certificate, e
 		cfg.Coordinator, cfg.P2P = code.Coordinator, nil
 	}
 	return &c, e.saveConfig(cfg)
+}
+
+// loopback offers remote to the app on a loopback port, for one connection
+// that first sends the token (one line): no other app on the phone can
+// attach to it.
+func loopback(remote net.Conn) (any, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		remote.Close()
+		return nil, err
+	}
+	tok := make([]byte, 16)
+	rand.Read(tok)
+	token := hex.EncodeToString(tok)
+	go func() {
+		defer remote.Close()
+		defer ln.Close()
+		ln.(*net.TCPListener).SetDeadline(time.Now().Add(30 * time.Second))
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.SetReadDeadline(time.Now().Add(5 * time.Second))
+			line := make([]byte, 0, 40)
+			b := make([]byte, 1)
+			for len(line) < 64 { // byte by byte: nothing after the token is taken
+				if _, err := c.Read(b); err != nil || b[0] == '\n' {
+					break
+				}
+				line = append(line, b[0])
+			}
+			if strings.TrimSpace(string(line)) != token {
+				c.Close()
+				continue
+			}
+			c.SetReadDeadline(time.Time{})
+			ln.Close()
+			done := make(chan struct{}, 2)
+			go func() { io.Copy(remote, c); done <- struct{}{} }()
+			go func() { io.Copy(c, remote); done <- struct{}{} }()
+			<-done
+			c.Close()
+			return
+		}
+	}()
+	return map[string]any{"port": ln.Addr().(*net.TCPAddr).Port, "token": token}, nil
+}
+
+// shell opens a shell in one of the owner's containers, offered to the app
+// on a loopback port (rshell frames).
+func (e *Engine) shell(body json.RawMessage) (any, error) {
+	var req struct {
+		Host string `json:"host"`
+		ID   string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.Host == "" || req.ID == "" {
+		return nil, errors.New("shell: host and id")
+	}
+	e.mu.Lock()
+	var jc *agent.JobClient
+	if e.sess != nil {
+		jc = e.sess.jobs
+	}
+	e.mu.Unlock()
+	if jc == nil {
+		return nil, errors.New("not connected")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	remote, err := jc.Shell(ctx, req.Host, req.ID)
+	if err != nil {
+		return nil, err
+	}
+	return loopback(remote)
+}
+
+// zkFile stores a file (from the app's cache) in the private cloud, or
+// fetches one into it.
+func (e *Engine) zkFile(put bool, body json.RawMessage) (any, error) {
+	var req struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.Name == "" || req.Path == "" {
+		return nil, errors.New("zk: name and path")
+	}
+	e.mu.Lock()
+	var z agentapi.ZKControl
+	if e.sess != nil {
+		z = e.sess.zk
+	}
+	e.mu.Unlock()
+	if z == nil {
+		return nil, errors.New("not connected")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	if put {
+		f, err := os.Open(req.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return nil, z.Put(ctx, req.Name, f)
+	}
+	f, err := os.OpenFile(req.Path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := z.Get(ctx, req.Name, f); err != nil {
+		f.Close()
+		os.Remove(req.Path)
+		return nil, err
+	}
+	return nil, f.Close()
 }

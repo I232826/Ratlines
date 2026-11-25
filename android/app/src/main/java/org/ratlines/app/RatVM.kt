@@ -461,6 +461,122 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         loadResources()
     }
 
+    // --- machines: the network's, and what this phone's owner may do with them
+
+    private val _machines = MutableStateFlow<List<JSONObject>>(emptyList())
+    /** Devices in this phone's view, with "mine" and "gives". */
+    val machines: StateFlow<List<JSONObject>> = _machines.asStateFlow()
+
+    fun loadMachines() = act(busy = false) {
+        val (code, body) = runCatching { io { Core.api("GET", "/devices") } }.getOrElse { 0 to null }
+        if (code == 200) _machines.value = (body as? JSONArray).objects()
+        loadResources()
+        loadContainers()
+    }
+
+    fun joinLine(resource: String) = act {
+        val (code, body) = io { Core.api("POST", "/bookings", JSONObject().put("resource", resource).put("line", true)) }
+        if (code != 200) notify(body?.toString() ?: "couldn't get in line") else notify("You're in line")
+        loadResources()
+    }
+
+    fun leaveLine(resource: String) = release("line:$resource")
+
+    /** Books resource from (RFC 3339) for minutes. */
+    fun bookAt(resource: String, from: String, minutes: Int) = act {
+        val (code, body) = io { Core.api("POST", "/bookings", JSONObject().put("resource", resource).put("from", from).put("minutes", minutes)) }
+        if (code != 200) notify(body?.toString() ?: "booking failed") else notify("Booked")
+        loadResources()
+    }
+
+    // --- containers on others' machines
+
+    private val _containers = MutableStateFlow<JSONObject?>(null)
+    /** {"containers": [...], "hosts": [...]}. */
+    val containers: StateFlow<JSONObject?> = _containers.asStateFlow()
+
+    fun loadContainers() = act(busy = false) {
+        val (code, body) = runCatching { io { Core.api("GET", "/containers") } }.getOrElse { 0 to null }
+        _containers.value = if (code == 200) body as? JSONObject else null
+    }
+
+    fun newContainer(host: String, name: String, image: String, internet: Boolean) = act {
+        val (code, body) = io {
+            Core.api("POST", "/containers", JSONObject().put("host", host).put("name", name).put("image", image).put("internet", internet))
+        }
+        if (code != 200) notify(body?.toString() ?: "couldn't make it") else notify("$name is running")
+        loadContainers()
+    }
+
+    fun containerAct(host: String, id: String, action: String) = act {
+        val (code, body) = io {
+            if (action == "remove") Core.api("DELETE", "/containers/${enc(host)}/${enc(id)}")
+            else Core.api("POST", "/containers/${enc(host)}/${enc(id)}/$action")
+        }
+        if (code >= 300) notify(body?.toString() ?: "$action failed")
+        loadContainers()
+    }
+
+    private val _terminal = MutableStateFlow<Pair<String, String>?>(null)
+    /** The container whose terminal is on screen: (host, id). */
+    val terminal: StateFlow<Pair<String, String>?> = _terminal.asStateFlow()
+    fun openTerminal(host: String, id: String) { _terminal.value = host to id }
+    fun closeTerminal() { _terminal.value = null }
+
+    // --- the private cloud
+
+    private val _files = MutableStateFlow<List<JSONObject>?>(null)
+    /** This owner's files (null: not loaded, or no storage yet). */
+    val files: StateFlow<List<JSONObject>?> = _files.asStateFlow()
+    private val _filesNote = MutableStateFlow<String?>(null)
+    val filesNote: StateFlow<String?> = _filesNote.asStateFlow()
+
+    fun loadFiles() = act(busy = false) {
+        val (code, body) = runCatching { io { Core.api("GET", "/zk/files") } }.getOrElse { 0 to it.message }
+        if (code == 200) {
+            _files.value = (body as? JSONArray).objects(); _filesNote.value = null
+        } else {
+            _files.value = null; _filesNote.value = body?.toString()
+        }
+    }
+
+    /** Stores the document at uri (encrypted here first, by the engine). */
+    fun upload(uri: android.net.Uri, name: String) = act {
+        val ctx = getApplication<android.app.Application>()
+        val tmp = java.io.File(ctx.cacheDir, "up-" + System.nanoTime())
+        try {
+            io {
+                ctx.contentResolver.openInputStream(uri)!!.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
+                Core.op("zk.put") { put("body", JSONObject().put("name", name).put("path", tmp.path)) }
+            }
+            notify("Stored $name")
+        } finally {
+            tmp.delete()
+        }
+        loadFiles()
+    }
+
+    /** Fetches name into the document at uri. */
+    fun download(name: String, uri: android.net.Uri) = act {
+        val ctx = getApplication<android.app.Application>()
+        val tmp = java.io.File(ctx.cacheDir, "down-" + System.nanoTime())
+        try {
+            io {
+                Core.op("zk.get") { put("body", JSONObject().put("name", name).put("path", tmp.path)) }
+                ctx.contentResolver.openOutputStream(uri)!!.use { o -> tmp.inputStream().use { i -> i.copyTo(o) } }
+            }
+            notify("Saved $name")
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    fun deleteFile(name: String) = act {
+        val (code, body) = io { Core.api("DELETE", "/zk/files/${enc(name)}") }
+        if (code >= 300) notify(body?.toString() ?: "delete failed")
+        loadFiles()
+    }
+
     // --- autopanic
 
     private val _autopanic = MutableStateFlow<JSONObject?>(null)

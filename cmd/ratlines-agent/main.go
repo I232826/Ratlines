@@ -533,7 +533,7 @@ func main() {
 	// Storage nodes may be hidden services ("http://<address>.onion").
 	api.Advice = func(ctx context.Context) any { return energyAdvice(ctx, dir) }
 	api.Identity = identityAPI{dir: dir, network: networkInfo(*server, *p2pConf)}
-	api.ZK = newZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second), func() []string { return agent.StorageNodes(n) })
+	api.ZK = agent.NewZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second), func() []string { return agent.StorageNodes(n) })
 	resources = agent.NewResources(ctx, n, src, dir)
 	api.Resources = resources
 	if gw, ok := gateway.(*mesh.Gateway); ok {

@@ -34,6 +34,10 @@ echo "=== building"
 for b in ratlines-agent ratlines-coord; do
   ( cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath -o "$DEV/ctx/bin/$b" ./cmd/$b ) || exit 1
 done
+# Podman can't run inside these containers: srv gets the test stand-in, so
+# containers and rali ssh can be tried (no isolation: dev only).
+( cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath -o "$DEV/ctx/fakepodman" ./testnet/fakepodman ) || exit 1
+cp "$REPO_ROOT/testnet/fake-podman" "$DEV/ctx/fake-podman"
 cp "$REPO_ROOT/testnet/Dockerfile" "$DEV/ctx/Dockerfile"
 docker build --network=host -q -t "$IMAGE" "$DEV/ctx" >/dev/null || exit 1
 docker network create --subnet 172.31.90.0/24 "$NET" >/dev/null || exit 1
@@ -104,7 +108,11 @@ start laptop --sysctl net.ipv4.ip_forward=1 -v "$DEV/run:/run/ratlines" -- -cont
 mkdir -p "$DEV/srv"
 # srv measures its upkeep (a stand-in meter: always 150 W at the wall).
 echo '{"price_per_kwh":0.38,"meter":{"kind":"command","command":["echo","150"]},"wear":{"price":600,"years":4},"split":"even"}' > "$DEV/srv/energy.json"
-start srv --sysctl net.ipv4.ip_forward=1 -- -allow-exit -energy /state/energy.json -sandbox-user ratlines-guest
+start srv --sysctl net.ipv4.ip_forward=1 --privileged -v "$DEV/ctx/fake-podman:/usr/local/lib/fake-podman.sh:ro" -- \
+  -allow-exit -energy /state/energy.json -sandbox-user ratlines-guest -sandbox-podman /usr/local/bin/fake-podman
+docker exec "$P-srv" adduser -D ratlines-guest 2>/dev/null
+docker cp "$DEV/ctx/fakepodman" "$P-srv:/usr/local/bin/fake-podman" >/dev/null
+docker exec "$P-srv" sh -c "chown root:root /usr/local/bin/fake-podman && chmod 4755 /usr/local/bin/fake-podman"
 start phone
 start store1
 start store2

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,81 +91,3 @@ func runZK(stateDir string, c zkCLI) error {
 	return nil
 }
 
-// zkAPI is the zero-knowledge cloud for the agent's socket (the desktop
-// app's Files page). Its nodes are the ones given with -zk-nodes plus
-// whatever machines grant this device storage, looked up on every use.
-type zkAPI struct {
-	s      *zk.Store // its Key: the identity's cloud key, read on first use
-	static []string
-	found  func() []string
-}
-
-func (z zkAPI) store() (*zk.Store, error) {
-	if z.s.Key == nil {
-		k, err := vault.CloudKey(z.s.Dir)
-		if err != nil {
-			return nil, fmt.Errorf("this device doesn't carry your identity, so it can't open your cloud: add it from a device that does, or restore your backup on it")
-		}
-		z.s.Key = k
-	}
-	seen := map[string]bool{}
-	var nodes []string
-	for _, n := range append(append([]string(nil), z.static...), z.found()...) {
-		if n = strings.TrimRight(n, "/"); !seen[n] {
-			seen[n] = true
-			nodes = append(nodes, n)
-		}
-	}
-	if len(nodes) == 0 {
-		return nil, fmt.Errorf("no storage yet: nobody offers you storage (a machine's owner offers it under Machines)")
-	}
-	z.s.SetNodes(nodes)
-	return z.s, nil
-}
-
-func (z zkAPI) List() (any, error) {
-	s, err := z.store()
-	if err != nil {
-		return nil, err
-	}
-	return s.List()
-}
-
-func (z zkAPI) Put(ctx context.Context, name string, r io.Reader) error {
-	s, err := z.store()
-	if err != nil {
-		return err
-	}
-	return s.Put(ctx, name, r)
-}
-
-func (z zkAPI) Get(ctx context.Context, name string, w io.Writer) error {
-	s, err := z.store()
-	if err != nil {
-		return err
-	}
-	return s.Get(ctx, name, w)
-}
-
-func (z zkAPI) Delete(ctx context.Context, name string) error {
-	s, err := z.store()
-	if err != nil {
-		return err
-	}
-	return s.Delete(ctx, name)
-}
-
-// newZKAPI is the agent's store: -zk-nodes and the storage it's granted.
-func newZKAPI(stateDir, nodes string, k, m int, client *http.Client, found func() []string) *zkAPI {
-	var ns []string
-	for _, n := range strings.Split(nodes, ",") {
-		if n = strings.TrimSpace(n); n != "" {
-			ns = append(ns, n)
-		}
-	}
-	s := &zk.Store{Token: os.Getenv("RATLINES_STORAGE_TOKEN"), K: k, M: m, Dir: stateDir, HTTP: client}
-	if m == 0 {
-		s.M = -1
-	}
-	return &zkAPI{s: s, static: ns, found: found}
-}

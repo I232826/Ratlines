@@ -107,6 +107,9 @@ func (r *Resources) SetOffer(on bool) error {
 // List is GET /resources: what this device's owner may book, from every
 // calendar.
 func (r *Resources) List(ctx context.Context) (any, error) {
+	if r.Cal == nil {
+		return nil, agentapi.ErrNotFound
+	}
 	cals := r.Cal.All()
 	if len(cals) == 0 {
 		if r.Cal.Src == nil && r.Cal.Peer == nil {
@@ -134,6 +137,9 @@ func (r *Resources) List(ctx context.Context) (any, error) {
 
 // Book is POST /bookings, in the calendar the resource is kept in.
 func (r *Resources) Book(ctx context.Context, req json.RawMessage) (any, error) {
+	if r.Cal == nil {
+		return nil, agentapi.ErrNotFound
+	}
 	var which struct {
 		Resource string `json:"resource"`
 	}
@@ -152,6 +158,9 @@ func (r *Resources) Book(ctx context.Context, req json.RawMessage) (any, error) 
 
 // Release is DELETE /bookings/{id} ("line:<resource>" leaves its line).
 func (r *Resources) Release(ctx context.Context, id string) error {
+	if r.Cal == nil {
+		return agentapi.ErrNotFound
+	}
 	cals := r.Cal.All()
 	if res, ok := strings.CutPrefix(id, "line:"); ok {
 		if cal, ok := r.Cal.Of(res); ok {
