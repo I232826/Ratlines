@@ -44,8 +44,10 @@ type Offers struct {
 	// CanPlay: this machine runs play sessions (the agent has a sandbox
 	// user), so its owner can share it for gaming.
 	CanPlay bool
-	// StorageUsed reports what the storage offer keeps (nil: not serving).
-	StorageUsed func() int64
+	// StorageUsed reports what the storage offer keeps (nil: not serving),
+	// StorageUsedBy per person.
+	StorageUsed   func() int64
+	StorageUsedBy func() map[string]int64
 	// Holds is who has this machine now, when it keeps its own calendar
 	// (nil: a coordinator decides).
 	Holds func() []roles.Hold
@@ -120,10 +122,7 @@ func (o *Offers) current(now time.Time) *coord.Offers {
 		out.Netshares = append(out.Netshares, roles.Netshare{Name: jobExitShare(self), Via: self, OfferedBy: self, Kind: roles.ShareExit})
 		out.Handouts = append(out.Handouts, o.state.JobExits...)
 	}
-	grants := o.state.Grants
-	if g, ok := o.ownStorageGrant(); ok {
-		grants = append(slices.Clone(grants), g)
-	}
+	grants := append(slices.Clone(o.state.Grants), o.storageGrants()...)
 	for _, g := range grants {
 		if !g.Expires.IsZero() && now.After(g.Expires.Add(24*time.Hour)) {
 			continue // long expired: not worth announcing
@@ -253,8 +252,9 @@ type OfferView struct {
 	Play      *PlayOffer       `json:"play,omitempty"`
 	CanPlay   bool             `json:"can_play"`
 	Storage   *StorageOffer    `json:"storage,omitempty"`
-	// StorageUsed is what it keeps for others now, in bytes.
-	StorageUsed int64 `json:"storage_used,omitempty"`
+	// StorageUsed is what it keeps now, in bytes; StorageUsedBy per person.
+	StorageUsed   int64            `json:"storage_used,omitempty"`
+	StorageUsedBy map[string]int64 `json:"storage_used_by,omitempty"`
 	// Me is this machine's owner (who always comes first on it).
 	Me string `json:"me,omitempty"`
 	// Names maps grantees' owner IDs to how people see them.
@@ -281,6 +281,9 @@ func (o *Offers) View() OfferView {
 	v := OfferView{Netshares: []roles.Netshare{}, Grants: []GrantView{}, Compute: o.state.Compute, Play: o.state.Play, CanPlay: o.CanPlay, Storage: o.state.Storage, Names: OwnerNames(o.n)}
 	if o.StorageUsed != nil {
 		v.StorageUsed = o.StorageUsed()
+	}
+	if o.StorageUsedBy != nil {
+		v.StorageUsedBy = o.StorageUsedBy()
 	}
 	if me, ok := o.n.Network().Device(o.n.Status().Name); ok {
 		v.Me = me.Owner

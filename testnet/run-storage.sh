@@ -55,15 +55,19 @@ docker network rm "$NET" >/dev/null 2>&1 || true
 docker network create --subnet 172.31.88.0/24 "$NET" >/dev/null || exit 1
 
 agent() { docker run --rm --network none -v "$WORK/$1:/state" "$IMAGE" ratlines-agent -state-dir /state "${@:2}"; }
-declare -A KEY SIG IP=([srv]=1 [alice]=2 [bob]=3) ROLE=([srv]=server [alice]=member [bob]=member)
+declare -A KEY SIG IP=([srv]=1 [alice]=2 [bob]=3) ROLE=([srv]=server [alice]=member [bob]=member) WHO=([srv]=mara [alice]=alice [bob]=bob)
 mkdir -p "$WORK/owner"
 OWNER=$(agent owner -gen-signing-key) || exit 1
 for n in $NODES; do
   mkdir -p "$WORK/$n"
   KEY[$n]=$(agent "$n" -show-key) || exit 1
   SIG[$n]=$(agent "$n" -gen-signing-key) || exit 1
-  agent owner -sign-cert -for-name "$n" -for-key "${KEY[$n]}" -for-signing-key "${SIG[$n]}" -for-roles "${ROLE[$n]}" > "$WORK/$n/device.cert" || exit 1
+  agent owner -sign-cert -for-name "$n" -for-key "${KEY[$n]}" -for-signing-key "${SIG[$n]}" -for-roles "${ROLE[$n]}" \
+    -for-owner "login:${WHO[$n]}" -for-owner-name "${WHO[$n]}" > "$WORK/$n/device.cert" || exit 1
 done
+# alice's laptop carries her identity (it opens her cloud); bob's doesn't.
+AK=$(agent alice -gen-owner-key) || exit 1
+agent owner -sign-owner-cert -for-key "$AK" -for-owner login:alice -for-owner-name alice -for-roles member > "$WORK/alice/owner.cert" || exit 1
 
 cat > "$WORK/network.json" <<JSON
 {"policy": {"roles": [{"name": "server"}, {"name": "member"}]},
@@ -89,8 +93,8 @@ api() { # api <node> <method> <path> [data]
   docker exec "$P-$1" curl -sf --unix-socket /state/agent.sock -X "$2" ${4:+-H "Content-Type: application/json" --data "$4"} "http://agent$3"; }
 cloud_ok() { api "$1" GET /zk/files; }
 nocloud() { ! cloud_ok "$1"; }
-put() { docker exec "$P-$1" sh -c "head -c 300000 /dev/urandom > /tmp/f && sha256sum < /tmp/f | cut -c1-64 > /tmp/f.sum && curl -sf --unix-socket /state/agent.sock -X POST --data-binary @/tmp/f 'http://agent/zk/files?name=$2'"; }
-same() { docker exec "$P-$1" sh -c "curl -sf --unix-socket /state/agent.sock 'http://agent/zk/files/$2' | sha256sum | cut -c1-64 | cmp -s - /tmp/f.sum"; }
+put() { docker exec "$P-$1" sh -c "head -c $3 /dev/urandom > /tmp/$2 && sha256sum < /tmp/$2 | cut -c1-64 > /tmp/$2.sum && curl -sf --unix-socket /state/agent.sock -X POST --data-binary @/tmp/$2 'http://agent/zk/files?name=$2'"; }
+same() { docker exec "$P-$1" sh -c "curl -sf --unix-socket /state/agent.sock 'http://agent/zk/files/$2' | sha256sum | cut -c1-64 | cmp -s - /tmp/$2.sum"; }
 port() { docker exec "$P-$1" sh -c 'curl -s -m 3 -o /dev/null -w "%{http_code}" http://10.44.0.1:7174/health'; }
 port_is() { [ "$(port "$1")" = "$2" ]; }
 pieces() { docker exec "$P-srv" sh -c 'find /state/storage/blobs -type f | wc -l'; }
@@ -98,6 +102,8 @@ has_pieces() { [ "$(pieces)" -gt 0 ]; }
 plain() { docker exec "$P-srv" sh -c 'grep -rl secret.txt /state/storage/blobs'; }
 granted() { policy | grep -q '"share":"@storage"'; }
 policy() { docker exec "$P-coord" curl -sf -H "Authorization: Bearer t" http://127.0.0.1:8080/v1/admin/policy; }
+alices_piece() { docker exec "$P-srv" sh -c 'jq -r "to_entries[] | select(.value.o==\"login:alice\") | .key" /state/storage/owners.json | head -1'; }
+del_as() { docker exec "$P-$1" sh -c "curl -s -m 3 -o /dev/null -w '%{http_code}' -X DELETE http://10.44.0.1:7174/blobs/$2"; }
 
 echo
 echo "=== before anything is offered ==="
@@ -105,27 +111,33 @@ sleep 5
 check "alice's cloud has no storage yet" no cloud_ok alice
 
 echo
-echo "=== srv's owner offers 1 GB and grants it to alice ==="
+echo "=== mara offers 1 GB from srv: alice and bob, 1 MB each ==="
 check "nothing under 1 GB" no api srv PUT /offers/storage '{"gb":0}'
-check "offer 1 GB" yes api srv PUT /offers/storage '{"gb":1}'
-check "grant it to alice" yes api srv POST /grants '{"share":"@storage","to":["device:alice"]}'
-check "the offer shows on srv" yes sh -c "docker exec $P-srv curl -sf --unix-socket /state/agent.sock http://agent/offers | grep -q '\"storage\":{\"gb\":1}'"
-eventually "the network knows the grant" 20 granted
+check "a person can't get more than all of it" no api srv PUT /offers/storage '{"gb":1,"per_person_gb":2}'
+check "offer it" yes api srv PUT /offers/storage '{"gb":1,"per_person_gb":0.001,"for":["login:alice","login:bob"]}'
+check "the offer shows on srv" yes sh -c "docker exec $P-srv curl -sf --unix-socket /state/agent.sock http://agent/offers | jq -e '.storage.gb==1 and (.storage.for|length)==2'"
+eventually "the network knows who may" 20 granted
 eventually "alice's tunnel to srv's storage opens" 60 port_is alice 200
 check "alice's cloud finds srv" yes cloud_ok alice
-check "alice stores a file" yes put alice secret.txt
+check "alice stores a file" yes put alice secret.txt 300000
 check "and gets the same bytes back" yes same alice secret.txt
 check "srv holds pieces" yes has_pieces
 check "but not the name (encrypted)" no plain
+check "a 3 MB file is over her 1 MB" no put alice big.bin 3000000
+check "srv counts what alice keeps" yes sh -c "docker exec $P-srv curl -sf --unix-socket /state/agent.sock http://agent/offers | jq -e '.storage_used_by[\"login:alice\"] > 0'"
 
 echo
-echo "=== bob has no grant ==="
-check "bob's cloud has no storage" yes nocloud bob
-check "bob can't reach srv's storage port" no port_is bob 200
+echo "=== bob ==="
+check "bob's device doesn't carry an identity: no cloud" yes nocloud bob
+eventually "bob reaches srv's storage" 60 port_is bob 200
+P1=$(alices_piece)
+[ -n "$P1" ] && ok "srv knows whose pieces are whose" || bad "no owner recorded for alice's pieces"
+check "bob can't delete alice's piece" yes sh -c "[ \"\$(docker exec $P-bob curl -s -m 3 -o /dev/null -w '%{http_code}' -X DELETE http://10.44.0.1:7174/blobs/$P1)\" = 403 ]"
+check "her file is still whole" yes same alice secret.txt
 
 echo
 echo "=== withdrawing ==="
-check "withdraw the offer" yes api srv PUT /offers/storage ''
+check "withdraw the offer" yes api srv PUT /offers/storage 'null'
 eventually "srv's storage port closes" 20 sh -c "! docker exec $P-alice curl -s -m 2 -o /dev/null http://10.44.0.1:7174/health"
 eventually "alice's cloud has no storage again" 30 nocloud alice
 

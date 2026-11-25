@@ -228,8 +228,8 @@ a VM with GPU passthrough. These are **exclusive resources**:
 3. **Fair exchange.** Quotas and contribution accounting: you get roughly
    in proportion to what you give, with a floor for people who have
    little. No money: credits only measure.
-4. **A cloud that knows nothing.** Today's `ratlines-cloud` keeps a master
-   key on the cloud server, so the operator could read files. Next:
+4. **A cloud that knows nothing.** (Built; the web cloud with its server-side
+   master key is gone.) The plan was:
    - **Client-side keys:** files are encrypted in the apps, and the
      server only sees chunks and metadata.
    - **Erasure coding:** chunks are spread across many members' storage
@@ -277,9 +277,10 @@ a VM with GPU passthrough. These are **exclusive resources**:
    need a coordinator.
 4. ◐ Zero-knowledge cloud (client-side keys, erasure coding, proofs,
    repair): done in the agent (`-zk-*`, and /zk/files on its socket) and
-   the desktop app (Files → Private cloud); its key comes back through
-   guardians and finds the files by itself. Android and CRDT metadata
-   still to come.
+   the desktop app (Files). Its key belongs to the identity, which every
+   device of the owner carries (pairing hands it over, a backup on a drive
+   restores it); machine owners decide who stores how much. The web cloud
+   is gone. Android still to come.
 5. ✓ GPU/AI endpoint sharing (netshare + grants + quotas: a quick, useful
    win).
 6. ✓ Compute sharing: rootless containers, no VMs (COMPUTE.md). Jobs with
@@ -310,10 +311,9 @@ a VM with GPU passthrough. These are **exclusive resources**:
     leaves it, and the owner key signs its certificate. No key ever leaves
     a device as a file; only when the main PC is replaced does the owner
     key move, encrypted over that one pairing, and it's deleted on the old
-    one. Recovery when everything's lost: guardians (the owner key split
-    k-of-n onto devices of chosen people, inside Ratlines, never as
-    files), later the verifier. This replaces the file backup with a
-    passphrase and the web cloud's password login. Lost devices: any
+    one. Changed since: every device of the owner carries the identity (it
+    travels sealed when pairing), and recovery when everything's lost is a
+    backup on a drive, optionally with a passphrase; guardians are gone. Lost devices: any
     device of the same owner can report a sibling lost (it's cut off at
     once); if two report each other, both are cut off and the owner key
     decides.
@@ -321,9 +321,7 @@ a VM with GPU passthrough. These are **exclusive resources**:
     enrollment once per login (refused right after sign-in otherwise),
     QR pairing (`ratlines-agent -pair` on the main device, `-join <code>`
     on the new one; the coordinator only sees the secret's hash);
-    guardians replace the passphrase backup (`-guardians`, `-release-share`,
-    `-recover-identity`); the web cloud signs in by approval on a device
-    (`-cloud-login`), with no passwords.
+    backups to a drive (`-backup`, `-restore-backup`).
 8b. ◐ Onion routing in the mesh: three-hop circuits with layered
     encryption, chosen by latency among nearby peers; hidden services so
     client and server never learn each other's address; no exits to the
@@ -385,7 +383,7 @@ a VM with GPU passthrough. These are **exclusive resources**:
     desktop and Android apps. Alerts by co-owners come with 9a.
 10. ✓ Desktop app (Linux) with everything: sharing (offers, grants, compute),
     jobs, bookings, upkeep, and the play-session client; identity (adding
-    devices by QR code, guardians), cloud sign-in by device, autopanic.
+    devices by QR code, backups), the private cloud, autopanic.
 11. Ship to Windows: the agent (Wintun/WireGuardNT, a WFP packet filter in
     place of iptables), an installer, the desktop app, and play sessions
     as a guest (a Windows player; Windows hosts later).

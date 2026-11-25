@@ -1,0 +1,183 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"ratlines/pkg/agentapi"
+	"ratlines/pkg/cert"
+	"ratlines/pkg/coord"
+	"ratlines/pkg/identity"
+	"ratlines/pkg/vault"
+)
+
+// identityAPI is the identity this device carries, for the app.
+type identityAPI struct {
+	dir     string
+	network json.RawMessage // how to reach the network again
+}
+
+func (a identityAPI) View() any {
+	oi, err := cert.LoadOwnerIdentity(a.dir)
+	if err != nil {
+		return map[string]any{"carries": false}
+	}
+	return map[string]any{"carries": true, "owner": oi.Cert.Owner, "owner_name": oi.Cert.OwnerName}
+}
+
+func (a identityAPI) Backup(passphrase string) ([]byte, error) {
+	b, err := vault.Load(a.dir)
+	if err != nil {
+		return nil, errors.New("this device doesn't carry your identity: make the backup on one that does")
+	}
+	b.Network = a.network
+	return b.Backup(passphrase)
+}
+
+// networkInfo is what a backup needs to find the network again.
+func networkInfo(coordinator, p2pConfig string) json.RawMessage {
+	switch {
+	case coordinator != "":
+		raw, _ := json.Marshal(map[string]string{"coordinator": coordinator})
+		return raw
+	case p2pConfig != "":
+		if cfg, err := os.ReadFile(p2pConfig); err == nil && json.Valid(cfg) {
+			raw, _ := json.Marshal(map[string]json.RawMessage{"p2p": cfg})
+			return raw
+		}
+	}
+	return nil
+}
+
+// passphrase reads one from RATLINES_PASSPHRASE or stdin.
+func passphrase(prompt string) string {
+	if p, ok := os.LookupEnv("RATLINES_PASSPHRASE"); ok {
+		return p
+	}
+	fmt.Fprint(os.Stderr, prompt)
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	return strings.TrimRight(line, "\r\n")
+}
+
+// runBackup saves this device's identity to path (through the running
+// agent, which knows the network).
+func runBackup(sock, path string) error {
+	pass := passphrase("Passphrase to lock the backup with (empty: none): ")
+	body, _ := json.Marshal(map[string]string{"passphrase": pass})
+	resp, err := agentapi.Client(sock).Post("http://agent/identity/backup", "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		return fmt.Errorf("can't reach the running agent: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return errors.New(strings.TrimSpace(string(raw)))
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("Your identity is saved in %s%s.\n", path, map[bool]string{true: ", locked with your passphrase", false: ""}[pass != ""])
+	return nil
+}
+
+// runRestore brings an identity from a backup onto this device and gives
+// the device its own certificate, signed with the owner key it now
+// carries; with a coordinator, the device registers itself there.
+func runRestore(path, name, stateDir string) error {
+	if name == "" {
+		return errors.New("-restore-backup needs -name (what this device should be called)")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	pass := ""
+	if vault.Locked(raw) {
+		pass = passphrase("Passphrase of the backup: ")
+	}
+	b, err := vault.ReadBackup(raw, pass)
+	if err != nil {
+		return err
+	}
+	if err := b.Install(stateDir); err != nil {
+		return err
+	}
+	oi, err := cert.LoadOwnerIdentity(stateDir)
+	if err != nil {
+		return err
+	}
+	id, err := identity.LoadOrCreate(stateDir)
+	if err != nil {
+		return err
+	}
+	signer, err := cert.LoadOrCreateSigningIdentity(stateDir)
+	if err != nil {
+		return err
+	}
+	c, err := cert.SignDeviceCert(name, id.PublicKey.String(), signer.PublicKeyHex(), oi.Cert.Roles, time.Time{}, oi.Cert, oi.Key)
+	if err != nil {
+		return err
+	}
+	cr, _ := json.MarshalIndent(c, "", "  ")
+	if err := os.WriteFile(filepath.Join(stateDir, "device.cert"), cr, 0o600); err != nil {
+		return err
+	}
+	var nw struct {
+		Coordinator string          `json:"coordinator"`
+		P2P         json.RawMessage `json:"p2p"`
+	}
+	json.Unmarshal(b.Network, &nw)
+	who := cert.Owner{ID: oi.Cert.Owner, Name: oi.Cert.OwnerName}
+	switch {
+	case nw.Coordinator != "":
+		src := coord.NewHTTPSource(nw.Coordinator, name, "")
+		src.SetDeviceAuth(c, signer)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		resp, err := src.Request(ctx, http.MethodPost, "/v1/register", nil)
+		if err != nil {
+			return fmt.Errorf("your identity is on this device, but the coordinator didn't answer: %w", err)
+		}
+		defer resp.Body.Close()
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("your identity is on this device, but the coordinator refused it: %s", strings.TrimSpace(string(msg)))
+		}
+		var out struct {
+			MeshIP string `json:"mesh_ip"`
+		}
+		json.Unmarshal(msg, &out)
+		fmt.Printf("Restored %s's identity as %q, mesh address %s. Start the agent with:\n\n    ratlines-agent -name %s -coordinator %s\n\n", who, name, out.MeshIP, name, nw.Coordinator)
+	case len(nw.P2P) > 0:
+		var cfg map[string]any
+		if err := json.Unmarshal(nw.P2P, &cfg); err != nil {
+			return err
+		}
+		// A mesh address of its own: random in the network's /16 (nobody
+		// hands them out without a coordinator).
+		r := make([]byte, 2)
+		rand.Read(r)
+		cfg["mesh_ip"] = fmt.Sprintf("10.44.%d.%d", r[0], 1+int(r[1])%253)
+		cfg["roles"] = c.Roles
+		delete(cfg, "cert_file")
+		out, _ := json.MarshalIndent(cfg, "", "  ")
+		p := filepath.Join(stateDir, "p2p.json")
+		if err := os.WriteFile(p, out, 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("Restored %s's identity as %q, mesh address %s. Start the agent with:\n\n    ratlines-agent -name %s -p2p-config %s\n\n", who, name, cfg["mesh_ip"], name, p)
+	default:
+		fmt.Printf("Restored %s's identity as %q. The backup doesn't say which network: start the agent with -coordinator or -p2p-config.\n", who, name)
+	}
+	return nil
+}

@@ -22,18 +22,26 @@ import (
 // pieces, on its mesh address.
 const StoragePort = 7174
 
-// StorageOffer is this machine offered as a storage node by its owner.
-// Who may keep pieces on it is decided by grants for roles.StorageShare;
-// its owner's own devices always may.
+// StorageOffer is this machine offered as a storage node by its owner,
+// who alone decides: who may keep pieces on it (For), how much space it
+// gives everyone together (GB) and each of them (PerPersonGB). The
+// owner's own devices always may.
 type StorageOffer struct {
-	// GB caps what it keeps for everyone together.
 	GB int `json:"gb"`
+	// For: owner IDs, roles or "*" (everyone in the network); empty: only
+	// the owner's own devices.
+	For []string `json:"for,omitempty"`
+	// PerPersonGB caps one person (0: only the total).
+	PerPersonGB float64 `json:"per_person_gb,omitempty"`
 }
 
 // SetStorage offers (or, nil, withdraws) storage.
 func (o *Offers) SetStorage(s *StorageOffer) error {
 	if s != nil && s.GB <= 0 {
 		return fmt.Errorf("%w: how many GB?", ErrBadOffer)
+	}
+	if s != nil && (s.PerPersonGB < 0 || s.PerPersonGB > float64(s.GB)) {
+		return fmt.Errorf("%w: a person can have between 0 and all of it", ErrBadOffer)
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -63,15 +71,22 @@ func (a offersAPI) SetStorage(raw json.RawMessage) error {
 	return a.o.SetStorage(s)
 }
 
-// ownStorageGrant lets the owner's own devices use the machine's storage;
-// announced so they find it. Callers hold o.mu.
-func (o *Offers) ownStorageGrant() (roles.Grant, bool) {
-	self := o.n.Status().Name
-	d, ok := o.n.Network().Device(self)
-	if o.state.Storage == nil || !ok || d.Owner == "" {
-		return roles.Grant{}, false
+// storageGrants announce who may use the machine's storage (its owner's
+// devices, and whom the owner picked), so their devices find it.
+// Callers hold o.mu.
+func (o *Offers) storageGrants() []roles.Grant {
+	if o.state.Storage == nil {
+		return nil
 	}
-	return roles.Grant{ID: "storage-owner", Share: roles.StorageShare, To: []string{d.Owner}, IssuedBy: self}, true
+	self := o.n.Status().Name
+	var out []roles.Grant
+	if d, ok := o.n.Network().Device(self); ok && d.Owner != "" {
+		out = append(out, roles.Grant{ID: "storage-owner", Share: roles.StorageShare, To: []string{d.Owner}, IssuedBy: self})
+	}
+	if len(o.state.Storage.For) > 0 {
+		out = append(out, roles.Grant{ID: "storage-for", Share: roles.StorageShare, To: o.state.Storage.For, IssuedBy: self})
+	}
+	return out
 }
 
 // StorageHost serves this machine's storage offer while there is one.
@@ -84,20 +99,41 @@ type StorageHost struct {
 	store *blobstore.Store
 }
 
-// caller is the device behind a mesh connection: WireGuard only lets a
-// peer send from its own mesh address.
-func (h *StorageHost) allowed(r *http.Request) bool {
+// who is the person behind a mesh connection (WireGuard only lets a peer
+// send from its own mesh address), and whether they may use the storage.
+func (h *StorageHost) who(r *http.Request) (string, bool) {
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return false
+		return "", false
 	}
 	nw := h.N.Network()
 	for _, d := range nw.Devices {
 		if d.MeshIP == ip {
-			return !nw.IsCutOff(d.PublicKey) && h.Offers.GrantedFor(roles.StorageShare, d.Member())
+			return roles.MemberKey(d.Member()), !nw.IsCutOff(d.PublicKey) && h.Offers.GrantedFor(roles.StorageShare, d.Member())
 		}
 	}
-	return false
+	return "", false
+}
+
+// perPerson is what one person may keep: the owner's own devices all of
+// it, everyone else what the owner set.
+func (h *StorageHost) perPerson(owner string) int64 {
+	off := h.Offers.Storage()
+	if off == nil || off.PerPersonGB <= 0 {
+		return 0
+	}
+	if d, ok := h.N.Network().Device(h.N.Status().Name); ok && d.Owner == owner {
+		return 0
+	}
+	return int64(off.PerPersonGB * (1 << 30))
+}
+
+// UsedBy is what the storage keeps for each person.
+func (h *StorageHost) UsedBy() map[string]int64 {
+	if h == nil || h.store == nil {
+		return nil
+	}
+	return h.store.UsedBy()
 }
 
 // Used is what it keeps now (0 when not offered).
@@ -127,7 +163,7 @@ func (h *StorageHost) Run(ctx context.Context) {
 			stop()
 		}
 		if off != nil && ip != "" && srv == nil {
-			st, err := blobstore.NewOffered(filepath.Join(h.Dir, "storage"), h.allowed, int64(off.GB)<<30)
+			st, err := blobstore.NewOffered(filepath.Join(h.Dir, "storage"), h.who, int64(off.GB)<<30, h.perPerson)
 			if err == nil {
 				var l net.Listener
 				if l, err = net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(StoragePort))); err == nil {

@@ -45,9 +45,12 @@ type Store struct {
 	token string
 	// keepFree refuses writes that would leave less than this free.
 	keepFree uint64
-	// auth, when set, decides instead of the token (a machine's own
-	// storage offer: by who is calling over the mesh).
-	auth func(*http.Request) bool
+	// who, when set, decides instead of the token (a machine's own
+	// storage offer): the caller's owner, and whether they may use it.
+	who func(*http.Request) (string, bool)
+	// perOwner is how much one owner may keep (0: no limit of their own).
+	perOwner func(owner string) int64
+	owners   *owners
 	// maxBytes caps what the node keeps (0: the disk); used tracks it.
 	maxBytes int64
 	used     atomic.Int64
@@ -64,16 +67,17 @@ func New(dir, token string) (*Store, error) {
 	return &Store{dir: dir, token: token, keepFree: 512 << 20}, nil
 }
 
-// NewOffered opens dir for a machine that offers storage itself: auth
-// says who may use it, and it keeps at most maxBytes (0: no cap).
-func NewOffered(dir string, auth func(*http.Request) bool, maxBytes int64) (*Store, error) {
-	if auth == nil {
+// NewOffered opens dir for a machine that offers storage itself: who
+// says whose request it is and whether they may use it; it keeps at most
+// maxBytes for everyone (0: the disk) and perOwner for each person.
+func NewOffered(dir string, who func(*http.Request) (string, bool), maxBytes int64, perOwner func(string) int64) (*Store, error) {
+	if who == nil {
 		return nil, fmt.Errorf("blobstore: who may use it?")
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, auth: auth, maxBytes: maxBytes, keepFree: 512 << 20}
+	s := &Store{dir: dir, who: who, perOwner: perOwner, maxBytes: maxBytes, keepFree: 512 << 20, owners: openOwners(dir)}
 	n, _ := s.count()
 	s.used.Store(n)
 	return s, nil
@@ -95,6 +99,15 @@ func (s *Store) count() (int64, int) {
 	return b, n
 }
 
+// UsedBy is what the node keeps for each owner (machines offering storage
+// themselves).
+func (s *Store) UsedBy() map[string]int64 {
+	if s.owners == nil {
+		return nil
+	}
+	return s.owners.totals()
+}
+
 // Used is what the node keeps now.
 func (s *Store) Used() int64 { return s.used.Load() }
 
@@ -113,11 +126,15 @@ func validHash(h string) bool {
 // Handler serves the API.
 func (s *Store) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.auth != nil {
-			if !s.auth(r) {
+		caller := ""
+		if s.who != nil {
+			owner, ok := s.who(r)
+			if !ok {
 				http.Error(w, "not granted", http.StatusForbidden)
 				return
 			}
+			caller = owner
+			r = r.WithContext(withCaller(r.Context(), owner))
 		} else if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.token)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -156,6 +173,10 @@ func (s *Store) Handler() http.Handler {
 				io.Copy(w, f)
 			}
 		case http.MethodDelete:
+			if s.owners != nil && !s.owners.mayDelete(hash, caller) {
+				http.Error(w, "that piece isn't yours", http.StatusForbidden)
+				return
+			}
 			info, statErr := os.Stat(s.path(hash))
 			if err := os.Remove(s.path(hash)); err != nil && !os.IsNotExist(err) {
 				http.Error(w, "delete failed", http.StatusInternalServerError)
@@ -163,6 +184,9 @@ func (s *Store) Handler() http.Handler {
 			}
 			if statErr == nil {
 				s.used.Add(-info.Size())
+				if s.owners != nil {
+					s.owners.forget(hash)
+				}
 			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -181,9 +205,20 @@ func (s *Store) put(w http.ResponseWriter, r *http.Request, hash string) {
 		http.Error(w, "storage node is full", http.StatusInsufficientStorage)
 		return
 	}
-	if s.maxBytes > 0 && s.used.Load()+MaxBlob > s.maxBytes {
+	need := r.ContentLength
+	if need <= 0 || need > MaxBlob {
+		need = MaxBlob
+	}
+	if s.maxBytes > 0 && s.used.Load()+need > s.maxBytes {
 		http.Error(w, "storage node is full", http.StatusInsufficientStorage)
 		return
+	}
+	owner := callerOf(r.Context())
+	if s.owners != nil && s.perOwner != nil {
+		if limit := s.perOwner(owner); limit > 0 && s.owners.usedBy(owner)+need > limit {
+			http.Error(w, "your space on this machine is full", http.StatusInsufficientStorage)
+			return
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path(hash)), 0o700); err != nil {
 		http.Error(w, "write failed", http.StatusInternalServerError)
@@ -218,6 +253,9 @@ func (s *Store) put(w http.ResponseWriter, r *http.Request, hash string) {
 		return
 	}
 	s.used.Add(n)
+	if s.owners != nil {
+		s.owners.add(hash, owner, n)
+	}
 	w.WriteHeader(http.StatusCreated)
 }
 

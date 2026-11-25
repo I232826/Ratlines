@@ -116,16 +116,16 @@ No passwords, no key files. Chain: trust anchor → owner certificate
   coordinator's address and a 32-byte secret; the coordinator only sees
   its hash. HMACs with the secret authenticate the join and the signed
   result; the coordinator checks the chain before registering.
-- **Guardians** (`pkg/guardian`, `coord/recover.go`, `agent/guardian.go`):
-  Shamir over GF(2^8) (constant-time field arithmetic) splits the owner
-  key's seed and the zero-knowledge cloud key k-of-n onto other owners'
-  devices, which take shares on their mesh address (port 7172, signed
-  requests, the sender must be the share's owner). Recovery: the new
-  device posts a throwaway X25519 key; its code is 30 bits of the key's
-  hash. A guardian looks the code up, checks it against the key, and
-  seals its share to it (X25519, HKDF-SHA256, XChaCha20-Poly1305). With
-  k shares the new device checks the key against the owner certificate,
-  signs its own device certificate and registers.
+- **Identity on every device** (`pkg/vault`): the owner key, its
+  certificate and the cloud key travel together. Pairing seals them to
+  the new device's seal key: X25519 and ML-KEM-768 together, the two
+  shared secrets through HKDF-SHA256 (bound to the KEM ciphertext and
+  both X25519 keys) into XChaCha20-Poly1305. The coordinator passes the
+  sealed bundle on; the pairing HMAC covers it. A backup is the same
+  bundle as a file, optionally locked with Argon2id; restoring signs the
+  device's own certificate with the owner key and registers it
+  (`POST /v1/register`, signed by the new device; a name stays its
+  owner's).
 
 ## 3. Coordination: hybrid centralized / decentralized
 
@@ -343,36 +343,26 @@ chat; message size beyond text.
 
 Voice/video calls are out of scope for v1.
 
-## 6. Storage: the Ratlines cloud (built)
+## 6. Storage: the private cloud (built)
 
-`ratlines-cloud` is a small file cloud: accounts and a web interface,
-with **MariaDB** holding users, sessions, the file index and which node
-holds which chunk. File contents live on the mesh's storage nodes —
-agents run with `-storage-dir`, serving a content-addressed blob store
-(`pkg/blobstore`) on their mesh IP.
+There is no cloud server. Files are encrypted on the owner's devices
+with the identity's cloud key (`pkg/zk`) and stored as erasure-coded
+pieces on machines that offer storage (`pkg/blobstore`, served by the
+agent on its mesh address, port 7174).
 
-- Files are cut into 4 MiB chunks. Each chunk is encrypted
-  (XChaCha20-Poly1305, bound to its position) with the file's own key,
-  and that key is sealed with the cloud server's master key. A storage
-  node only ever holds ciphertext; the database alone can't decrypt
-  anything either.
-- Every chunk is written to `replicas` distinct healthy nodes (default
-  2), preferring the ones with the most free space. Reads verify each
-  chunk's SHA-256 and fall back to another copy if one is missing or
-  corrupted.
-- A repair loop checks node health and, for any chunk with fewer healthy
-  copies than `replicas`, copies it from a surviving node to another
-  one. So losing a node is survivable, and once repaired, so is losing
-  another.
-
-Replication rather than the erasure coding first planned here: simpler,
-easy to reason about, and with 2–3 copies the space cost is acceptable
-for a personal network. Erasure coding could replace it inside
-`pkg/cloud/storage.go` without changing anything else.
-
-*Not yet built*: MariaDB itself is a single server — back it up (or run
-a replica) along with the master key; quotas; sharing files between
-accounts; trimming extra copies when a lost node returns.
+- **Mutually untrusting.** Owners don't trust storage machines: pieces
+  are content-addressed and authenticated, storage proofs catch a
+  machine that dropped them, repair rebuilds them elsewhere, and the
+  file list is found through a slot signed with a key derived from the
+  cloud key, so a machine can withhold it but not forge or roll it back
+  past what other machines hold. Machines don't trust users: only those
+  the machine's owner lets in (announced as `@storage` grants) may store,
+  each within the space the owner gives one person, and only a piece's
+  owner deletes it.
+- **The machine's owner decides** how much space, for whom, and how much
+  per person (`PUT /offers/storage`), on the machine itself.
+- A device without the identity can't open the cloud: pairing hands the
+  identity over, a backup restores it.
 
 ## 7. Threat model: node compromise containment
 

@@ -25,6 +25,7 @@ import (
 
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
+	"ratlines/pkg/vault"
 )
 
 const prefix = "ratlines-pair:v1:"
@@ -76,13 +77,14 @@ func (c Code) mac(parts ...string) string {
 
 // JoinMAC authenticates a join request.
 func (c Code) JoinMAC(j coord.PairJoin) string {
-	return c.mac("join", j.Name, j.WireGuardKey, j.SigningKey, strings.Join(j.Roles, ","))
+	return c.mac("join", j.Name, j.WireGuardKey, j.SigningKey, strings.Join(j.Roles, ","), j.SealKey)
 }
 
-// ResultMAC authenticates the certificate the main device approved.
-func (c Code) ResultMAC(certificate cert.Certificate) string {
+// ResultMAC authenticates the certificate the main device approved, and
+// the identity sealed to the new device.
+func (c Code) ResultMAC(certificate cert.Certificate, identity []byte) string {
 	raw, _ := json.Marshal(certificate)
-	return c.mac("result", string(raw))
+	return c.mac("result", string(raw), hex.EncodeToString(identity))
 }
 
 // --- the new device
@@ -90,8 +92,9 @@ func (c Code) ResultMAC(certificate cert.Certificate) string {
 // Join asks to be added (with this device's public keys) and waits until
 // the owner approves on the main device. It returns the certificate and
 // mesh address.
-func Join(ctx context.Context, code Code, name, wgKey, signingKey string, roles []string) (coord.PairResult, error) {
-	j := coord.PairJoin{Name: name, WireGuardKey: wgKey, SigningKey: signingKey, Roles: roles}
+// sealKey (pkg/vault) receives the owner's identity; "" asks for none.
+func Join(ctx context.Context, code Code, name, wgKey, signingKey, sealKey string, roles []string) (coord.PairResult, error) {
+	j := coord.PairJoin{Name: name, WireGuardKey: wgKey, SigningKey: signingKey, Roles: roles, SealKey: sealKey}
 	j.MAC = code.JoinMAC(j)
 	body, _ := json.Marshal(j)
 	base := code.Coordinator + "/v1/pair/" + code.ID()
@@ -129,7 +132,7 @@ func Join(ctx context.Context, code Code, name, wgKey, signingKey string, roles 
 			return res, err
 		}
 		// Only the main device knows the secret: anything else is a forgery.
-		if !hmac.Equal([]byte(res.MAC), []byte(code.ResultMAC(res.Cert))) {
+		if !hmac.Equal([]byte(res.MAC), []byte(code.ResultMAC(res.Cert, res.Identity))) {
 			return res, errors.New("pair: the answer isn't from the device that showed the code")
 		}
 		if res.Cert.PublicKey != wgKey || res.Cert.SigningKey != signingKey || res.Cert.Name != name {
@@ -159,6 +162,9 @@ func httpDo(ctx context.Context, method, url string, body []byte) (*http.Respons
 type Main struct {
 	Src   *coord.HTTPSource
 	Owner *cert.OwnerIdentity
+	// Identity goes along, sealed to the new device (nil: only a
+	// certificate).
+	Identity *vault.Bundle
 }
 
 // Open starts a pairing and returns its code.
@@ -216,7 +222,13 @@ func (m Main) Approve(ctx context.Context, code Code, j coord.PairJoin, roles []
 	if err != nil {
 		return "", err
 	}
-	body, _ := json.Marshal(map[string]any{"cert": c, "mac": code.ResultMAC(c)})
+	var sealed []byte
+	if m.Identity != nil && j.SealKey != "" {
+		if sealed, err = m.Identity.Seal(j.SealKey); err != nil {
+			return "", err
+		}
+	}
+	body, _ := json.Marshal(map[string]any{"cert": c, "identity": sealed, "mac": code.ResultMAC(c, sealed)})
 	resp, err := m.Src.Request(ctx, http.MethodPost, "/v1/pair/"+code.ID()+"/approve", body)
 	if err != nil {
 		return "", err

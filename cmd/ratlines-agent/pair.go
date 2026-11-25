@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"ratlines/pkg/vault"
 	"strings"
 	"time"
 
@@ -90,12 +91,25 @@ func runJoin(codeText, name, stateDir string, roles []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Asking to join as %q. Confirm on your main device", name)
+	seal, err := vault.LoadOrCreateSealKey(stateDir)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Asking to join as %q. Confirm on your other device", name)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	res, err := pair.Join(ctx, code, name, id.PublicKey.String(), signer.PublicKeyHex(), roles)
+	res, err := pair.Join(ctx, code, name, id.PublicKey.String(), signer.PublicKeyHex(), seal.Public(), roles)
 	if err != nil {
 		return fmt.Errorf("\n%w", err)
+	}
+	if len(res.Identity) > 0 {
+		b, err := seal.Open(res.Identity)
+		if err != nil {
+			return fmt.Errorf("\nyour identity didn't arrive intact: %w", err)
+		}
+		if err := b.Install(stateDir); err != nil {
+			return fmt.Errorf("\n%w", err)
+		}
 	}
 	raw, _ := json.MarshalIndent(res.Cert, "", "  ")
 	if err := os.WriteFile(filepath.Join(stateDir, "device.cert"), raw, 0o600); err != nil {

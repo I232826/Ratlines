@@ -31,6 +31,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"ratlines/pkg/vault"
 	"slices"
 	"strings"
 	"sync"
@@ -463,12 +464,25 @@ func (e *Engine) join(codeText, name string) (*cert.Certificate, error) {
 	e.enroll = cancel
 	e.mu.Unlock()
 	defer cancel()
-	res, err := pair.Join(ctx, code, strings.TrimSpace(name), k.WireGuardKey, k.SigningKey, nil)
+	seal, err := vault.LoadOrCreateSealKey(e.dir)
+	if err != nil {
+		return nil, err
+	}
+	res, err := pair.Join(ctx, code, strings.TrimSpace(name), k.WireGuardKey, k.SigningKey, seal.Public(), nil)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil, errors.New("cancelled")
 		}
 		return nil, err
+	}
+	if len(res.Identity) > 0 {
+		b, err := seal.Open(res.Identity)
+		if err != nil {
+			return nil, fmt.Errorf("your identity didn't arrive intact: %w", err)
+		}
+		if err := b.Install(e.dir); err != nil {
+			return nil, err
+		}
 	}
 	raw, _ := json.Marshal(res.Cert)
 	c, err := e.importCert(raw)

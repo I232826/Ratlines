@@ -17,7 +17,7 @@ import (
 
 // The file list's address also goes into a signed slot on every node
 // (blobstore/slots.go), under a key derived from zk.key: so the key alone
-// finds the files again, as after recovery by guardians, when zk.root is
+// finds the files again, as after restoring a backup, when zk.root is
 // gone with the device. The slot's contents are sealed with zk.key, so a
 // node learns nothing from it.
 

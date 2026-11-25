@@ -46,7 +46,7 @@ not built.
 | `pkg/p2p` | libp2p host, NAT traversal, and gossip-backed network state |
 | `pkg/bluetooth` | Bluetooth LE transport (Linux kernel sockets) and simulated radios for tests |
 | `pkg/pair` | Adding a device to its owner's identity by QR code |
-| `pkg/guardian` | Recovery by guardians: the owner key split k-of-n onto other people's devices |
+| `pkg/vault` | Your identity as it travels between your devices: sealed for pairing (X25519 + ML-KEM-768), and backups |
 | `pkg/agentapi` | The agent's local control API (unix socket) used by the app and CLI |
 | `pkg/mobile`, `cmd/ratlines-android` | The agent as a library, and its JNI build for Android |
 | `android/` | The Android app (Kotlin, Compose) |
@@ -361,90 +361,57 @@ enroll.json -tls-cert … -tls-key …`.
 - A name enrolled by one identity can only be re-enrolled by the same
   identity; doing so revokes the device's old key.
 
-## Your own cloud
+## Your private cloud
 
-`ratlines-cloud` is a small file cloud on the mesh: sign in, upload,
-download. Accounts and the file index live in MariaDB; file contents
-are encrypted and spread over storage nodes, with every chunk on
-several of them, so losing a node loses nothing.
+Your files, encrypted on your devices with your identity's cloud key,
+spread over machines whose owners offer storage. Those machines hold
+pieces they can't read; nobody in between holds a key.
 
-On each storage node (a device with spare disk):
-
-```
-RATLINES_STORAGE_TOKEN=… ratlines-agent -name nas -coordinator … \
-  -storage-dir /srv/ratlines-blobs -storage-listen 10.44.0.5:7070
-```
-
-`cloud.json` for the cloud server:
-
-```json
-{
-  "listen": ":8444",
-  "mariadb_dsn": "ratlines:…@tcp(127.0.0.1:3306)/ratlines",
-  "nodes": ["http://10.44.0.5:7070", "http://10.44.0.6:7070", "http://10.44.0.7:7070"],
-  "replicas": 2,
-  "master_key_file": "/var/lib/ratlines/cloud.key",
-  "trust_anchors": ["<the network's anchor key, hex>"]
-}
-```
+**Offering storage** is the machine owner's decision, made on the
+machine (desktop app: Machines → this device → Offer cloud storage):
+how much space for everyone together, how much for one person, and who
+may: everyone in the network or the people picked.
 
 ```
-RATLINES_CLOUD_NODE_TOKEN=… ratlines-cloud -config cloud.json
+curl --unix-socket /run/ratlines/agent.sock -X PUT --data \
+  '{"gb": 200, "per_person_gb": 20, "for": ["login:bob", "login:carol"]}' http://agent/offers/storage
 ```
 
-There are no passwords. The sign-in page shows a code, and you approve it
-on one of your devices; the device sees the browser's address and
-software first:
+The machine serves the pieces on its mesh address (port 7174), only to
+those it lets in (its owner's own devices always), counts each person's
+space, and lets nobody delete anyone else's pieces. Your devices find
+the machines that let you in by themselves.
+
+**Using it:** the desktop app's Files page, or
 
 ```
-ratlines-agent -cloud-login https://cloud.example ABCD-EFGH
-```
-
-Each owner gets an account at their first sign-in. The approval names the
-cloud it's for, so a look-alike site can't pass it on. Accounts from
-before certificates keep their files: tie them to their owner with
-`ratlines-cloud -config cloud.json -link-owner NAME=OWNER-ID`.
-
-The tables are created on first start. The master key is created on
-first start too — **back it up**: without it no file can be decrypted.
-Listen on the mesh, or add `tls_cert`/`tls_key`.
-
-## A cloud that knows nothing
-
-`ratlines-cloud` (above) keeps a master key on the cloud server. For files
-nobody else can read, the agent stores them itself. Each file is
-encrypted on the device and erasure-coded k-of-n over the storage nodes:
-
-```bash
-export RATLINES_STORAGE_NODES=http://10.44.0.11:7070,http://10.44.0.12:7070,…  RATLINES_STORAGE_TOKEN=…
 ratlines-agent -zk-put photos.tar           # any 3 of 5 pieces bring it back (-zk-k, -zk-m)
 ratlines-agent -zk-ls
 ratlines-agent -zk-get photos.tar -o photos.tar
 ratlines-agent -zk-check                    # proofs and repair; run it from a timer
 ```
 
-An agent started with `-zk-nodes` (and the storage token) also offers it
-on its socket (`/zk/files`): the desktop app's Files page shows it as
-your private cloud, with upload, download and delete.
-
 - **Encrypted on the device:**
   - every file has its own key and is sealed with XChaCha20-Poly1305;
-  - the file list is encrypted too, under `zk.key`.
-  - The key never leaves the device, except as guardian shares (split
-    together with the owner key, below).
-- **What storage nodes see:** opaque pieces addressed by their hash. No
+  - the file list is encrypted too, under your cloud key.
+  - The cloud key belongs to your identity: every device that carries
+    your identity opens your cloud, and no other.
+- **What storage machines see:** opaque pieces addressed by their hash. No
   names, no sizes beyond the piece's own, no contents.
 - **Erasure coding** (Reed-Solomon, k data plus m parity pieces per
-  4 MiB segment) on different nodes: any m nodes can vanish.
+  4 MiB segment) on different machines: any m of them can vanish.
 - **Storage proofs:**
   - each piece has a few challenges kept back on the device;
-  - a node must hash the piece with a nonce it has never seen;
+  - a machine must hash the piece with a nonce it has never seen;
   - once they run out, the piece is fetched whole and given new ones.
 - **Repair:** failed pieces are rebuilt from the others and stored on
-  nodes that hold none of that segment.
+  machines that hold none of that segment.
+- **From a backup:** the cloud key alone finds your files again; the
+  machines keep where the (encrypted) file list is, in a slot signed with
+  a key derived from it.
 
-Not yet: these apps don't use it, and decentralized mode doesn't keep
-the file list in the CRDT. The web cloud still works as before.
+Not yet: the Android app doesn't open the cloud, and a storage machine
+can't be paid for like a gaming PC.
 
 ## Owners: who a device belongs to
 
@@ -901,41 +868,31 @@ ratlines-agent -state-dir ANCHOR_DIR -sign-owner-cert -for-key KEY \
 ```
 
 The desktop app's Identity page does all of this too: it shows the QR code,
-asks before adding a device, chooses guardians, and hands over a share.
+asks before adding a device, and saves backups.
 
-### Guardians
+### Your identity on every device, and on a drive
 
-If every device of yours is lost, people you chose bring your identity
-back. The owner key (and your cloud key) is split among their devices;
-any K of them recover it, fewer reveal nothing:
+Every device of yours carries your identity: the owner key that signs
+your devices, its certificate, and your cloud key. Adding a device by QR
+code hands it over, sealed to the new device's own key (X25519 together
+with ML-KEM-768); the coordinator only passes it on.
 
-```
-ratlines-agent -guardians bob-pc,carol-pc,dana-pc -guardians-k 2    # main device
-ratlines-agent -guardians-show                                      # yours, and the shares you keep for others
-```
-
-To recover, on a new device:
+To keep it if every device is lost, save it to a drive:
 
 ```
-ratlines-agent -recover-identity -name new-pc -coordinator http://coord:8080
+ratlines-agent -backup /media/usb/ratlines.backup      # RATLINES_PASSPHRASE or a prompt locks it (Argon2id); empty: unlocked
 ```
 
-It shows a code. Tell it to your guardians, in person or by phone; each
-enters it on their device:
+On a new device:
 
 ```
-ratlines-agent -release-share ABC-DEF        # -release-share-for NAME when you keep several
+ratlines-agent -restore-backup /media/usb/ratlines.backup -name new-pc
 ```
 
-- Guardians are other people: one device per person, none of your own.
-- The share travels sealed to the recovering device's one-time key. The
-  coordinator relays it but can't read it, and can't slip in its own key:
-  the code would change.
-- Choosing guardians again replaces the old ones; those not chosen again
-  drop their shares.
-- Your cloud key comes back with it, and finds your files by itself: the
-  storage nodes keep where the (encrypted) file list is in a slot signed
-  with a key derived from it.
+It puts the identity on the device, signs the device's own certificate
+with it, and (with a coordinator) registers the device as yours; the
+backup remembers how to reach the network. Your cloud opens again with
+it.
 
 ## Federation: networks sharing with each other
 
@@ -997,7 +954,7 @@ ratlines-agent ... -onion-connect ADDRESS=127.0.0.1:9001@1  # the near relay, fo
   `-onion-connect ADDRESS=127.0.0.1:9000,tokens`.
 - **Storage over onion:** a storage node can be a hidden service
   (`-storage-listen 127.0.0.1:7070 -onion-serve store=127.0.0.1:7070`),
-  and an agent lists it as `-zk-nodes http://<address>.onion:7070`: your
+  and an agent lists it with `-zk-nodes http://<address>.onion:7070`: your
   private cloud then stores through three relays on nodes whose place
   you don't learn, and which don't learn yours.
 - **Address attestation** (profile setting): servers whose roles carry
@@ -1042,8 +999,8 @@ time they're read. A copied disk or state directory then opens nowhere
 else; a wipe (panic, lost mode) also deletes the sealed key, so leftovers
 are useless. The key is unsealed over an encrypted session, so it never
 crosses the bus in the clear. If the TPM is cleared or the mainboard
-replaced, the device's keys are gone: add it again by QR code, and your
-identity comes back through your guardians.
+replaced, the device's keys are gone: add it again by QR code from another
+of your devices, or restore your backup on it.
 
 ## When a device is lost or stolen
 

@@ -68,7 +68,7 @@ func NewAPI(n *node.Node, src coord.Source, rt *P2PRuntime) *agentapi.Server {
 var SecretFiles = []string{"private.key", "signing.key", "device.cert", "p2p_host.key", "chat.json", "known-peers.json", "devices.json",
 	"owner.key", "zk.key", "zk.root", "guardians.json", "tpm.key"}
 
-// SecretDirs are removed whole: the guardian shares kept for others.
+// SecretDirs are removed whole (guardian shares from older versions).
 var SecretDirs = []string{"guardian"}
 
 // PanicSpreadTime is how long a panicking p2p node keeps running after

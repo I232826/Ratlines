@@ -49,7 +49,7 @@ def config_dir():
 
 
 class Settings:
-    DEFAULTS = {"socket": "", "cloud_url": "", "appearance": 2}  # dark, the showcase look
+    DEFAULTS = {"socket": "", "appearance": 2}  # dark, the showcase look
 
     def __init__(self):
         self.path = os.path.join(config_dir(), "app.json")
@@ -133,130 +133,6 @@ def agent(method, path, body=None):
         conn.close()
 
 
-class Cloud:
-    """The cloud server: a session cookie, kept in the config dir (0600)."""
-
-    def __init__(self):
-        self.cookie_path = os.path.join(config_dir(), "cloud-session")
-        try:
-            with open(self.cookie_path) as f:
-                self.cookie = f.read().strip()
-        except OSError:
-            self.cookie = ""
-
-    def _conn(self, timeout=60):
-        url = SETTINGS["cloud_url"]
-        if not url:
-            raise ApiError("Set the cloud address first.")
-        u = urllib.parse.urlparse(url)
-        if u.scheme == "https":
-            return http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=ssl.create_default_context())
-        return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
-
-    def _headers(self, extra=None):
-        h = {"X-Ratlines": "1"}
-        if self.cookie:
-            h["Cookie"] = self.cookie
-        h.update(extra or {})
-        return h
-
-    def request(self, method, path, body=None, headers=None):
-        conn = self._conn()
-        try:
-            try:
-                conn.request(method, path, body=body, headers=self._headers(headers))
-                resp = conn.getresponse()
-                raw = resp.read()
-            except OSError as e:
-                raise ApiError(f"Can't reach the cloud: {e}") from None
-            self._remember(resp)
-            if resp.status >= 300:
-                raise ApiError(raw.decode(errors="replace").strip() or resp.reason, resp.status)
-            return json.loads(raw) if raw and "json" in (resp.getheader("Content-Type") or "") else None
-        finally:
-            conn.close()
-
-    def _remember(self, resp):
-        for h in resp.headers.get_all("Set-Cookie") or []:
-            c = http.cookies.SimpleCookie(h)
-            if "ratlines_cloud" in c:
-                v = c["ratlines_cloud"].value
-                self.cookie = f"ratlines_cloud={v}" if v else ""
-                with open(os.open(self.cookie_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                    f.write(self.cookie)
-
-    def login(self):
-        """Signs in through this device: the cloud shows a code, the agent
-        approves it with the device's certificate (no passwords)."""
-        start = self.request("POST", "/api/login")
-        agent("POST", "/cloud-login", {"server": SETTINGS["cloud_url"], "code": start["code"]})
-        for _ in range(10):
-            r = self.request("GET", f"/api/login/{start['id']}")
-            if r:
-                return r
-            time.sleep(1)
-        raise ApiError("The cloud didn't confirm the sign-in.")
-
-    def logout(self):
-        try:
-            self.request("POST", "/api/logout")
-        finally:
-            self.cookie = ""
-            try:
-                os.remove(self.cookie_path)
-            except OSError:
-                pass
-
-    def upload(self, path, progress):
-        name = os.path.basename(path)
-        size = os.path.getsize(path)
-        conn = self._conn(timeout=600)
-        try:
-            conn.putrequest("POST", "/api/files?name=" + urllib.parse.quote(name))
-            for k, v in self._headers({"Content-Length": str(size), "Content-Type": "application/octet-stream"}).items():
-                conn.putheader(k, v)
-            conn.endheaders()
-            sent = 0
-            with open(path, "rb") as f:
-                while chunk := f.read(1 << 20):
-                    conn.send(chunk)
-                    sent += len(chunk)
-                    progress(sent / max(size, 1))
-            resp = conn.getresponse()
-            raw = resp.read()
-            if resp.status >= 300:
-                raise ApiError(raw.decode(errors="replace").strip() or resp.reason, resp.status)
-        except OSError as e:
-            raise ApiError(f"Upload failed: {e}") from None
-        finally:
-            conn.close()
-
-    def download(self, file_id, size, dest, progress):
-        conn = self._conn(timeout=600)
-        tmp = dest + ".part"
-        try:
-            conn.request("GET", f"/api/files/{file_id}", headers=self._headers())
-            resp = conn.getresponse()
-            if resp.status >= 300:
-                raise ApiError(resp.read().decode(errors="replace").strip() or resp.reason, resp.status)
-            got = 0
-            with open(tmp, "wb") as f:
-                while chunk := resp.read(1 << 20):
-                    f.write(chunk)
-                    got += len(chunk)
-                    progress(got / max(size, 1))
-            if got != size:
-                raise ApiError("The download stopped early (a chunk was unavailable).")
-            os.replace(tmp, dest)
-        except OSError as e:
-            raise ApiError(f"Download failed: {e}") from None
-        finally:
-            conn.close()
-            if os.path.exists(tmp):
-                os.remove(tmp)
-
-
-CLOUD = None
 
 
 def zk_upload(path, progress):
@@ -937,7 +813,8 @@ class FilesPage(Page):
 
     def __init__(self, win):
         super().__init__(win)
-        self.widget, self.box = page_scaffold("Files", "Your files in the Ratlines cloud: encrypted, with every piece on more than one storage node.")
+        self.widget, self.box = page_scaffold("Files", "Your private cloud: encrypted on your devices with your identity's key, "
+                                                       "spread over the machines that offer storage. They hold pieces they can't read.")
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.box.append(self.body)
         self.busy = False
@@ -945,29 +822,21 @@ class FilesPage(Page):
     def refresh(self):
         if self.busy:
             return
+        run(lambda: agent("GET", "/zk/files") or [], self.show, self.fail)
 
-        def zk_files():
-            try:
-                return agent("GET", "/zk/files") or []
-            except ApiError:
-                return None
+    def show(self, zk):
+        self.zk = zk
+        clear(self.body)
+        self.show_zk()
 
-        def then(zk):
-            self.zk = zk
-            if not SETTINGS["cloud_url"] or not CLOUD.cookie:
-                self.show_login()
-                return
-            run(lambda: (CLOUD.request("GET", "/api/files"), CLOUD.request("GET", "/api/nodes")), self.show_files, self.fail)
-
-        run(zk_files, then)
+    def fail(self, msg, _status):
+        clear(self.body)
+        self.body.append(notice(msg, "warn"))
 
     def show_zk(self):
         zk = getattr(self, "zk", None)
         if zk is None:
             return
-        self.body.append(label("Private cloud", ("section",)))
-        self.body.append(label("Encrypted on this device, spread over the storage nodes: nobody else can read these, "
-                               "not even the nodes. Your guardians can bring the key back.", ("dim",), wrap=True))
         bar = Gtk.Box(spacing=8)
         up = pill_button("Upload…", primary=True)
         up.connect("clicked", lambda *_: self.pick_zk_upload())
@@ -1030,173 +899,6 @@ class FilesPage(Page):
                 lambda _r: self.done(f"Saved {os.path.basename(dest)}"), lambda m, _s: self.done(m))
 
         dlg.save(self.win, None, picked)
-
-    def fail(self, msg, status):
-        if status == 401:
-            CLOUD.cookie = ""
-            self.show_login("Signed out. Sign in again.")
-            return
-        clear(self.body)
-        self.body.append(notice(msg, "warn"))
-
-    def show_login(self, why=None):
-        clear(self.body)
-        self.show_zk()
-        c = card()
-        c.append(label("Sign in to your cloud", ("card-title",)))
-        if why:
-            c.append(notice(why, "warn"))
-        c.append(label("This device signs you in with its certificate. There's no password.", ("dim",), wrap=True))
-        url = Gtk.Entry(text=SETTINGS["cloud_url"], placeholder_text="http://10.44.0.1:8444")
-        url.add_css_class("bf-entry")
-        err = label("", ("error-text",), wrap=True)
-        go = pill_button("Sign in with this device", primary=True)
-        go.set_halign(Gtk.Align.START)
-
-        def submit(*_):
-            SETTINGS["cloud_url"] = url.get_text().strip().rstrip("/")
-            err.set_label("")
-            run(CLOUD.login, lambda _r: self.refresh(), lambda m, _s: err.set_label(m))
-
-        go.connect("clicked", submit)
-        url.connect("activate", submit)
-        c.append(eyebrow("Cloud address"))
-        c.append(url)
-        c.append(err)
-        c.append(go)
-        self.body.append(c)
-
-    def approve_browser(self):
-        """Signs a browser elsewhere in: the code its sign-in page shows."""
-        dlg = Adw.AlertDialog(heading="Sign in a browser", body="Enter the code the cloud's sign-in page shows.")
-        code = Gtk.Entry(placeholder_text="ABCD-EFGH")
-        code.add_css_class("bf-entry")
-        dlg.set_extra_child(code)
-        dlg.add_response("cancel", "Cancel")
-        dlg.add_response("look", "Continue")
-        dlg.set_response_appearance("look", Adw.ResponseAppearance.SUGGESTED)
-        server = SETTINGS["cloud_url"]
-
-        def confirm(info, c):
-            d2 = Adw.AlertDialog(heading="Sign this browser in?",
-                                 body=f"From {info.get('ip', '?')}\n{info.get('browser', '?')}")
-            d2.add_response("cancel", "No")
-            d2.add_response("ok", "Sign it in")
-            d2.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
-            d2.connect("response", lambda _d, r: r == "ok" and run(
-                lambda: agent("POST", "/cloud-login", {"server": server, "code": c}),
-                lambda v: self.win.toast(f"Signed in as {v.get('name')}"), lambda m, _s: self.win.toast(m)))
-            d2.present(self.win)
-
-        def look(_d, r):
-            c = code.get_text().strip()
-            if r != "look" or not c:
-                return
-            q = urllib.parse.urlencode({"server": server, "code": c})
-            run(lambda: agent("GET", "/cloud-login?" + q), lambda info: confirm(info, c), lambda m, _s: self.win.toast(m))
-
-        dlg.connect("response", look)
-        dlg.present(self.win)
-
-    def show_files(self, result):
-        files, nodes = result
-        clear(self.body)
-        self.show_zk()
-        self.body.append(label("Cloud server", ("section",)))
-        actions = Gtk.Box(spacing=8)
-        up = pill_button("Upload…", primary=True)
-        up.connect("clicked", lambda *_: self.pick_upload())
-        out = pill_button("Sign out")
-        out.connect("clicked", lambda *_: run(CLOUD.logout, lambda _r: self.show_login(), lambda m, _s: self.show_login()))
-        other = pill_button("Sign in a browser…")
-        other.connect("clicked", lambda *_: self.approve_browser())
-        actions.append(up)
-        actions.append(other)
-        actions.append(out)
-        self.progress = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER, visible=False)
-        actions.append(self.progress)
-        self.body.append(actions)
-
-        if not files:
-            self.body.append(label("No files yet.", ("dim",)))
-        else:
-            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-            lst.add_css_class("boxed-list")
-            for f in files:
-                row = Adw.ActionRow(title=GLib.markup_escape_text(f["name"]),
-                                    subtitle=GLib.markup_escape_text(f"{size_text(f['size'])} · added {ago(f.get('created'))}"))
-                dl = Gtk.Button(icon_name="folder-download-symbolic", valign=Gtk.Align.CENTER)
-                dl.add_css_class("flat")
-                dl.set_tooltip_text("Download")
-                dl.connect("clicked", lambda _b, f=f: self.pick_download(f))
-                rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER)
-                rm.add_css_class("flat")
-                rm.set_tooltip_text("Delete")
-                rm.connect("clicked", lambda _b, f=f: self.confirm_delete(f))
-                row.add_suffix(dl)
-                row.add_suffix(rm)
-                lst.append(row)
-            self.body.append(lst)
-
-        up_n = sum(1 for n in nodes.get("nodes", []) if n.get("up"))
-        strip = Gtk.Box(spacing=12)
-        strip.append(eyebrow(f"Storage · {up_n}/{len(nodes.get('nodes', []))} nodes up · {nodes.get('replicas')} copies of everything"))
-        self.body.append(strip)
-        nl = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=16, row_spacing=6, max_children_per_line=4)
-        for n in nodes.get("nodes", []):
-            b = Gtk.Box(spacing=6)
-            b.append(dot("on" if n.get("up") else "off"))
-            host = n["url"].split("//")[-1]
-            b.append(label(host + (f" · {size_text(n.get('free', 0))} free" if n.get("up") else " · down"), ("dim",)))
-            nl.append(b)
-        self.body.append(nl)
-
-    def set_progress(self, frac, text):
-        self.progress.set_visible(True)
-        self.progress.set_fraction(min(1.0, frac))
-        self.progress.set_text(text)
-        self.progress.set_show_text(True)
-        return False
-
-    def pick_upload(self):
-        dlg = Gtk.FileDialog(title="Upload to the Ratlines cloud")
-
-        def picked(d, res):
-            try:
-                f = d.open_finish(res)
-            except GLib.Error:
-                return
-            path = f.get_path()
-            self.busy = True
-            name = os.path.basename(path)
-            run(lambda: CLOUD.upload(path, lambda p: GLib.idle_add(self.set_progress, p, f"Uploading {name}")),
-                lambda _r: self.done(f"Uploaded {name}"), lambda m, _s: self.done(m))
-
-        dlg.open(self.win, None, picked)
-
-    def pick_download(self, f):
-        dlg = Gtk.FileDialog(title="Save", initial_name=f["name"])
-
-        def picked(d, res):
-            try:
-                dest = d.save_finish(res).get_path()
-            except GLib.Error:
-                return
-            self.busy = True
-            run(lambda: CLOUD.download(f["id"], f["size"], dest, lambda p: GLib.idle_add(self.set_progress, p, f"Downloading {f['name']}")),
-                lambda _r: self.done(f"Saved {os.path.basename(dest)}"), lambda m, _s: self.done(m))
-
-        dlg.save(self.win, None, picked)
-
-    def confirm_delete(self, f):
-        dlg = Adw.AlertDialog(heading=f"Delete {f['name']}?", body="It's removed from every storage node. This can't be undone.")
-        dlg.add_response("cancel", "Keep it")
-        dlg.add_response("delete", "Delete")
-        dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.connect("response", lambda _d, r: r == "delete" and run(lambda: CLOUD.request("DELETE", f"/api/files/{f['id']}"),
-                                                                     lambda _r: (self.win.toast(f"Deleted {f['name']}"), self.refresh()),
-                                                                     lambda m, _s: self.win.toast(m)))
-        dlg.present(self.win)
 
     def done(self, msg):
         self.busy = False
@@ -1362,34 +1064,71 @@ class OfferPanel:
             self.body.append(self.person_grant(v, "@compute"))
 
     def show_storage(self, v):
-        """This machine as a storage node for the private cloud."""
+        """This machine as storage for others' private cloud: who, and how
+        much space; like lending it for gaming."""
         st = v.get("storage")
-        self.body.append(label("Keeps encrypted pieces of other people's private cloud. It can't read them; "
+        names = v.get("names") or {}
+        self.body.append(label("Others keep encrypted pieces of their private cloud here. This machine can't read them; "
                                "your own devices may always use it.", ("dim",), wrap=True))
+        self.body.append(label("Space", ("section",)))
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
         gb = Adw.SpinRow.new_with_range(1, 100000, 1)
-        gb.set_title("Space for everyone together (GB)")
+        gb.set_title("For everyone together (GB)")
         gb.set_value((st or {}).get("gb", 50))
         lst.append(gb)
+        per = Adw.SpinRow.new_with_range(0, 100000, 1)
+        per.set_title("For one person (GB)")
+        per.set_subtitle("0: no limit of their own")
+        per.set_value((st or {}).get("per_person_gb") or 0)
+        lst.append(per)
         if st:
-            used = v.get("storage_used") or 0
-            lst.append(Adw.ActionRow(title="Kept now", subtitle=f"{human_bytes(used)} of {st['gb']} GB"))
+            lst.append(Adw.ActionRow(title="Kept now", subtitle=f"{human_bytes(v.get('storage_used') or 0)} of {st['gb']} GB"))
         self.body.append(lst)
-        row = Gtk.Box(spacing=10)
-        save = pill_button("Offer storage" if not st else "Update", primary=True)
-        save.connect("clicked", lambda _b: self.act("PUT", "/offers/storage", {"gb": int(gb.get_value())},
-                                                    ok="Storage offered" if not st else "Updated"))
-        row.append(save)
+
+        self.body.append(label("Who may", ("section",)))
+        wl = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        wl.add_css_class("boxed-list")
+        everyone = Adw.SwitchRow(title="Everyone in the network", subtitle="Otherwise only the people you pick below")
+        everyone.set_active("*" in ((st or {}).get("for") or []))
+        wl.append(everyone)
+        self.body.append(wl)
+        people = sorted((o, n) for o, n in names.items() if o.startswith(("login:", "user:")) and o != v.get("me"))
+        chosen = set((st or {}).get("for") or [])
+        used_by = v.get("storage_used_by") or {}
+        checks = []
+        if people:
+            pick = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            pick.add_css_class("boxed-list")
+            for o, n in people:
+                row = Adw.ActionRow(title=GLib.markup_escape_text(n))
+                if used_by.get(o):
+                    row.set_subtitle(f"keeps {human_bytes(used_by[o])} here")
+                chk = Gtk.CheckButton(active=o in chosen, valign=Gtk.Align.CENTER)
+                row.add_prefix(chk)
+                row.set_activatable_widget(chk)
+                checks.append((o, chk))
+                pick.append(row)
+            everyone.bind_property("active", pick, "sensitive", GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.INVERT_BOOLEAN)
+            self.body.append(pick)
+
+        def save(*_):
+            who = ["*"] if everyone.get_active() else [o for o, c in checks if c.get_active()]
+            if per.get_value() > gb.get_value():
+                self.win.toast("One person can't have more than all of it")
+                return
+            self.act("PUT", "/offers/storage", {"gb": int(gb.get_value()), "per_person_gb": per.get_value(), "for": who},
+                     ok="Storage offered" if not st else "Updated")
+
+        row = Gtk.Box(spacing=8)
+        b = pill_button("Offer storage" if not st else "Update", primary=True)
+        b.connect("clicked", save)
+        row.append(b)
         if st:
             off = pill_button("Stop offering", danger=True)
             off.connect("clicked", lambda _b: self.act("PUT", "/offers/storage", None, ok="Storage withdrawn"))
             row.append(off)
         self.body.append(row)
-        if st:
-            self.body.append(label("Who may", ("section",)))
-            self.body.append(self.who_list(v, "@storage", "Only your own devices"))
-            self.body.append(self.person_grant(v, "@storage"))
 
     def person_grant(self, v, share):
         """Let one more person (or everyone) use share."""
@@ -2304,7 +2043,8 @@ class MachinesPage(Page):
                  lambda: self.push_sub(d["name"], "Gaming", lambda b, r: OfferPanel(self.win, b, r).load(
                      lambda v2: (clear(b), OfferPanel(self.win, b, r).show_gaming(v2, v2.get("names") or {}))))),
                 ("drive-harddisk-symbolic", "Offer cloud storage",
-                 f"{st['gb']} GB · {who('@storage')}" if st else "Not offered",
+                 (f"{st['gb']} GB · " + ("everyone" if "*" in (st.get("for") or []) else
+                                         f"{len(st.get('for') or [])} picked" if st.get("for") else "only you")) if st else "Not offered",
                  lambda: self.push_sub(d["name"], "Cloud storage", lambda b, r: OfferPanel(self.win, b, r).load(
                      lambda v2: (clear(b), OfferPanel(self.win, b, r).show_storage(v2))))),
                 ("system-run-symbolic", "Offer compute",
@@ -2647,14 +2387,15 @@ class PlayerWindow(Adw.Window):
 
 
 class IdentityPage(Page):
-    """Your identity: certificates only. Adding devices by QR code, the
-    guardians who can bring it back, and the shares you keep for others."""
+    """Your identity: certificates only. Every device of yours carries it;
+    adding a device by QR code hands it over, and a backup keeps it on a
+    drive."""
     title, icon = "Identity", "avatar-default-symbolic"
 
     def __init__(self, win):
         super().__init__(win)
-        self.widget, self.box = page_scaffold("Identity", "Your identity is a key on your main device. Your other devices "
-                                                          "get their certificates from it; there are no passwords.")
+        self.widget, self.box = page_scaffold("Identity", "Your identity is on each of your devices: it signs them into the "
+                                                          "network and opens your private cloud. There are no passwords.")
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         self.box.append(self.body)
         self.pair_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -2672,7 +2413,15 @@ class IdentityPage(Page):
                 self.ver = agent("GET", "/verify")
             except ApiError:
                 self.ver = None
-            return agent("GET", "/guardians") or {}, agent("GET", "/pair") or {}, agent("GET", "/devices") or [], lost
+            try:
+                ident = agent("GET", "/identity") or {}
+            except ApiError:
+                ident = {}
+            try:
+                pv = agent("GET", "/pair") or {}
+            except ApiError:
+                pv = None
+            return ident, pv, agent("GET", "/devices") or [], lost
         run(load, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
 
     def act(self, method, path, body=None, ok=None, then=None):
@@ -2681,23 +2430,61 @@ class IdentityPage(Page):
             lambda m, _s: self.win.toast(m))
 
     def show(self, result):
-        g, pv, devs, lost = result
+        ident, pv, devs, lost = result
         clear(self.body)
-        owner = g.get("owner")
-        self.is_owner = owner
-        if owner:
-            self.body.append(label("This device holds your identity: add your devices and choose your guardians here.", wrap=True))
-            self.body.append(label("Add a device", ("section",)))
-            self.body.append(self.pair_box)
-            self.show_pair(pv)
-            self.show_guardians(g)
-        elif "held" in g:
-            self.body.append(label("Your identity is on your main device: add devices and choose guardians there.", ("dim",), wrap=True))
+        carries = ident.get("carries")
+        self.is_owner = carries
+        if carries:
+            if pv is not None:
+                self.body.append(label("Add a device", ("section",)))
+                self.body.append(self.pair_box)
+                self.show_pair(pv)
+            self.show_backup(ident)
         else:
-            self.body.append(notice("This device has no certificate from a coordinator, so it can't take part in pairing or guardians.", "info"))
+            self.body.append(notice("This device doesn't carry your identity: add it from one of your devices that does, "
+                                    "or restore a backup on it.", "info"))
         self.show_devices(devs, lost)
         self.show_verification(getattr(self, "ver", None))
-        self.show_held(g.get("held") or [])
+
+    # ── backup
+
+    def show_backup(self, ident):
+        """Your identity on a drive: everything a new device needs."""
+        self.body.append(label("Backup", ("section",)))
+        c = card()
+        c.append(label("Save your identity to a drive", ("card-title",)))
+        c.append(label("With it, any new device becomes yours again and opens your cloud.", ("dim",), wrap=True))
+        pw = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Passphrase (optional)")
+        pw.add_css_class("bf-entry")
+        c.append(pw)
+        b = pill_button("Save backup…", primary=True)
+        b.set_halign(Gtk.Align.START)
+        c.append(b)
+        self.body.append(c)
+        who = (ident.get("owner_name") or "identity").replace("/", "-")
+
+        def save(*_):
+            dlg = Gtk.FileDialog(title="Save your identity", initial_name=f"ratlines-{who}.backup")
+
+            def picked(d, res):
+                try:
+                    dest = d.save_finish(res).get_path()
+                except GLib.Error:
+                    return
+                passphrase = pw.get_text()
+
+                def write():
+                    data = agent("POST", "/identity/backup", {"passphrase": passphrase})
+                    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, "w") as f:
+                        f.write(data if isinstance(data, str) else json.dumps(data))
+                        f.flush()
+                        os.fsync(f.fileno())
+                    return dest
+                run(write, lambda p: (pw.set_text(""), self.win.toast(f"Saved to {p}" + (", locked" if passphrase else ""))),
+                    lambda m, _s: self.win.toast(m))
+            dlg.save(self.win, None, picked)
+        b.connect("clicked", save)
 
     # ── verification and co-ownership
 
@@ -3101,103 +2888,6 @@ class IdentityPage(Page):
             GLib.source_remove(self.pair_tick)
             self.pair_tick = None
 
-    # ── guardians
-
-    def show_guardians(self, g):
-        self.body.append(label("Guardians", ("section",)))
-        self.body.append(label("If all your devices are lost, people you choose bring your identity back. "
-                               "Each keeps a share on their device; fewer than you set reveal nothing.", ("dim",), wrap=True))
-        mine = g.get("mine")
-        chosen = {e["device"] for e in (mine or {}).get("devices") or []}
-        if mine:
-            self.body.append(label(f"Any {mine['k']} of your {mine['n']} guardians can bring it back (since {mine['created'][:10]}).", wrap=True))
-        cands = g.get("candidates") or []
-        if not cands:
-            self.body.append(label("No other people's devices are in this device's view of the network yet.", ("dim",), wrap=True))
-            return
-        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        lst.add_css_class("boxed-list")
-        checks = []
-        for cnd in cands:
-            row = Adw.ActionRow(title=GLib.markup_escape_text(cnd["device"]), subtitle=GLib.markup_escape_text(cnd["owner"]))
-            chk = Gtk.CheckButton(active=cnd["device"] in chosen, valign=Gtk.Align.CENTER)
-            row.add_prefix(chk)
-            row.set_activatable_widget(chk)
-            checks.append((cnd, chk))
-            lst.append(row)
-        self.body.append(lst)
-        k = Adw.SpinRow.new_with_range(2, max(2, len(cands)), 1)
-        k.set_title("Guardians needed to bring it back")
-        k.set_value((mine or {}).get("k") or 2)
-        kl = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        kl.add_css_class("boxed-list")
-        kl.append(k)
-        self.body.append(kl)
-        save = pill_button("Save guardians", primary=True)
-        save.set_halign(Gtk.Align.START)
-
-        def do_save(*_):
-            picked = [c["device"] for c, chk in checks if chk.get_active()]
-            owners = [c["owner"] for c, chk in checks if chk.get_active()]
-            if len(set(owners)) != len(owners):
-                self.win.toast("One device per person")
-                return
-            need = int(k.get_value())
-            if len(picked) < need:
-                self.win.toast(f"Pick at least {need}")
-                return
-            self.act("POST", "/guardians", {"devices": picked, "k": need}, ok=f"Your identity is split among {len(picked)} guardians")
-
-        save.connect("clicked", do_save)
-        self.body.append(save)
-
-    # ── shares kept for others
-
-    def show_held(self, held):
-        self.body.append(label("You guard", ("section",)))
-        if not held:
-            self.body.append(label("Nobody has chosen this device as a guardian.", ("dim",), wrap=True))
-            return
-        self.body.append(label("When someone you guard has lost all their devices, their new device shows a code. "
-                               "Hand your share over once they've told you that code.", ("dim",), wrap=True))
-        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        lst.add_css_class("boxed-list")
-        for h in held:
-            who = (h.get("owner_cert") or {}).get("owner_name") or h["owner"]
-            row = Adw.ActionRow(title=GLib.markup_escape_text(who),
-                                subtitle=GLib.markup_escape_text(f"from {h.get('from')} · {h.get('k')} of {h.get('n')} needed · since {(h.get('received') or '')[:10]}"))
-            give = pill_button("Hand over…")
-            give.set_valign(Gtk.Align.CENTER)
-            give.connect("clicked", lambda _b, h=h, who=who: self.release(h, who))
-            drop = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Stop guarding")
-            drop.add_css_class("flat")
-            drop.connect("clicked", lambda _b, h=h, who=who: self.drop(h, who))
-            row.add_suffix(give)
-            row.add_suffix(drop)
-            lst.append(row)
-        self.body.append(lst)
-
-    def release(self, h, who):
-        dlg = Adw.AlertDialog(heading=f"Hand over {who}'s share", body="Enter the code their new device shows.")
-        code = Gtk.Entry(placeholder_text="ABC-DEF")
-        code.add_css_class("bf-entry")
-        dlg.set_extra_child(code)
-        dlg.add_response("cancel", "Cancel")
-        dlg.add_response("give", "Hand over")
-        dlg.set_response_appearance("give", Adw.ResponseAppearance.SUGGESTED)
-        dlg.connect("response", lambda _d, r: r == "give" and code.get_text().strip() and self.act(
-            "POST", "/guardians/release", {"code": code.get_text().strip(), "owner": h["owner"]}, ok=f"Handed over {who}'s share"))
-        dlg.present(self.win)
-
-    def drop(self, h, who):
-        dlg = Adw.AlertDialog(heading=f"Stop guarding {who}?", body="Your share is deleted from this device. They can choose another guardian.")
-        dlg.add_response("cancel", "Keep it")
-        dlg.add_response("drop", "Delete the share")
-        dlg.set_response_appearance("drop", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.connect("response", lambda _d, r: r == "drop" and self.act(
-            "DELETE", "/guardians/held/" + urllib.parse.quote(h["owner"], safe=""), ok="Share deleted"))
-        dlg.present(self.win)
-
 
 class AdminPage(Page):
     title, icon = "Admin", "emblem-system-symbolic"
@@ -3335,10 +3025,6 @@ class SettingsPage(Page):
         self.sock.set_show_apply_button(True)
         self.sock.connect("apply", lambda r: (SETTINGS.__setitem__("socket", r.get_text().strip()), self.win.refresh_all()))
         conn.add(self.sock)
-        self.cloud = Adw.EntryRow(title="Cloud address", text=SETTINGS["cloud_url"])
-        self.cloud.set_show_apply_button(True)
-        self.cloud.connect("apply", lambda r: SETTINGS.__setitem__("cloud_url", r.get_text().strip().rstrip("/")))
-        conn.add(self.cloud)
         self.box.append(conn)
 
         danger = card()
@@ -3676,11 +3362,10 @@ PLAY_ARGS = None
 
 
 def main():
-    global SETTINGS, CLOUD, PLAY_ARGS
+    global SETTINGS, PLAY_ARGS
     if len(sys.argv) == 4 and sys.argv[1] == "--play":
         PLAY_ARGS = (sys.argv[2], sys.argv[3])
     SETTINGS = Settings()
-    CLOUD = Cloud()
     return App().run(None)
 
 

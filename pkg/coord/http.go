@@ -328,7 +328,6 @@ type Server struct {
 	activity   map[string]time.Time        // by mesh IP
 	holdSince  map[string]time.Time        // by booking ID
 	pairs      pairSlots
-	recovers   recoverSlots
 	onion      onionDir
 	attests    map[string]map[string]attestation // device → attester → what it saw
 	fed        *FederationConfig
@@ -502,6 +501,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/upkeep", s.handleUpkeep)
 	mux.HandleFunc("/v1/resources", s.handleResources)
 	mux.HandleFunc("/v1/pair", s.handlePair)
+	mux.HandleFunc("/v1/register", s.handleRegister)
 	mux.HandleFunc("/v1/pair/", s.handlePair)
 	mux.HandleFunc("/v1/lost", s.handleLost)
 	mux.HandleFunc("/v1/lost/", s.handleLost)
@@ -520,8 +520,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/credits/", s.handleCredits)
 	mux.HandleFunc("/v1/alerts", s.handleAlerts)
 	mux.HandleFunc("/v1/alerts/", s.handleAlerts)
-	mux.HandleFunc("/v1/recover", s.handleRecover)
-	mux.HandleFunc("/v1/recover/", s.handleRecover)
 	mux.HandleFunc("/v1/bookings", s.handleBookings)
 	mux.HandleFunc("/v1/bookings/", s.handleBookings)
 	mux.HandleFunc("/v1/relay", s.handleRelay)

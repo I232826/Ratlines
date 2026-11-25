@@ -144,7 +144,11 @@ check "the owner confirmed it" yes grep -q "Added second" "$WORK/pair.out"
 check "the second device got its certificate" yes grep -q "Joined as" "$WORK/join.out"
 check "issued by the owner's key, certified by the enrollment key" yes bash -c "docker run --rm -v '$WORK/second:/state' $IMAGE cat /state/device.cert | jq -e '.delegation.issuer == \"$ENROLL_KEY\" and .issuer == .delegation.key and .roles == [\"desktop\"]'"
 check "registered by the owner" yes bash -c "jq -e '.devices[] | select(.name==\"second\" and (.enrolled_by | startswith(\"owner:\")))' '$WORK/network.json'"
-check "no key file left the main device" yes bash -c "! docker run --rm -v '$WORK/second:/state' $IMAGE ls /state/owner.key 2>/dev/null"
+check "the identity came along: it carries the owner key" yes bash -c "docker run --rm -v '$WORK/second:/state' $IMAGE sh -c 'test -s /state/owner.key && test -s /state/owner.cert && test -s /state/cloud.key'"
+cloudkey() { docker run --rm -v "$WORK/$1:/state" "$IMAGE" sh -c 'od -An -tx1 /state/cloud.key | tr -d " \n"'; }
+laptopkey() { docker exec "$P-laptop" sh -c 'od -An -tx1 /state/cloud.key | tr -d " \n"'; }
+samekey() { local a b; a=$(cloudkey second); b=$(laptopkey); [ -n "$a" ] && [ "$a" = "$b" ]; }
+check "and the same cloud key as the laptop" yes samekey
 docker run -d --name "$P-second" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/second:/state" \
   "$IMAGE" ratlines-agent -name second -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 \
   -advertise "$P-second:51820" -sync-interval 2s >/dev/null || exit 1
@@ -192,7 +196,7 @@ check "the coordinator's copy holds no plaintext" yes bash -c "! jq -r '.lost[] 
 check "its keys don't come back on a restart" yes bash -c "docker restart $P-second >/dev/null; sleep 4; docker run --rm -v '$WORK/second:/state' $IMAGE sh -c '! test -e /state/private.key'"
 
 echo
-echo "=== guardians: everything's lost, two friends bring the identity back ==="
+echo "=== backup: everything's lost but a USB stick ==="
 set_user() {
   docker exec "$P-idp" sh -c "wget -q -O- --post-data= 'http://localhost:9000/set-user?login=$1'" >/dev/null 2>&1 \
     || docker run --rm --network "$NET" "$IMAGE" curl -s -X POST "http://$P-idp:9000/set-user?login=$1" >/dev/null
@@ -214,35 +218,28 @@ check "bob enrolls his PC" yes enroll_person bob bob
 check "carol enrolls hers" yes enroll_person carol carol
 check "bob's PC is on the mesh" yes eventually 20 docker exec "$P-bob" ping -c 1 -W 2 10.44.0.1
 check "carol's PC is on the mesh" yes eventually 20 docker exec "$P-carol" ping -c 1 -W 2 10.44.0.1
-check "the owner's own devices can't be guardians" no docker exec "$P-laptop" ratlines-agent -state-dir /state -guardians second,bob
-check "two devices of one person can't both be" no docker exec "$P-laptop" ratlines-agent -state-dir /state -guardians bob,bob -guardians-k 2
-check "the laptop picks bob and carol, both needed" yes eventually 20 bash -c "docker exec $P-laptop ratlines-agent -state-dir /state -guardians bob,carol -guardians-k 2 > '$WORK/guardians.out' 2>&1"
-check "bob keeps a share (sealed, in his state)" yes bash -c "docker run --rm -v '$WORK/bob:/state' $IMAGE sh -c 'ls /state/guardian/ | grep -q .'"
-check "carol keeps one" yes bash -c "docker run --rm -v '$WORK/carol:/state' $IMAGE sh -c 'ls /state/guardian/ | grep -q .'"
-
-# Everything of the owner's is gone: a new device, empty.
-docker rm -f "$P-laptop" "$P-second" >/dev/null 2>&1
+LAPKEY=$(docker exec "$P-laptop" sh -c 'od -An -tx1 /state/cloud.key | tr -d " \n"')
+check "the laptop saves the identity, locked" yes docker exec -e RATLINES_PASSPHRASE=hunter22hunter22 "$P-laptop" ratlines-agent -state-dir /state -backup /state/id.backup
+check "the backup doesn't show its keys" yes bash -c "! docker exec $P-laptop grep -q $LAPKEY /state/id.backup"
 mkdir -p "$WORK/phoenix"
-docker run -d --name "$P-phoenix" --network "$NET" -v "$WORK/phoenix:/state" "$IMAGE" \
-  ratlines-agent -state-dir /state -recover-identity -name phoenix -coordinator "http://$P-coord:8080" >/dev/null || exit 1
-check "the new device shows a code" yes eventually 10 bash -c "docker logs $P-phoenix 2>&1 | grep -qE '^ +[A-Z2-7]{3}-[A-Z2-7]{3}'"
-RCODE=$(docker logs "$P-phoenix" 2>&1 | grep -oE '^ +[A-Z2-7]{3}-[A-Z2-7]{3}' | tr -d ' ' | head -1)
-check "a wrong code releases nothing" no docker exec "$P-bob" ratlines-agent -state-dir /state -release-share AAA-AAA
-check "bob releases his share" yes docker exec "$P-bob" ratlines-agent -state-dir /state -release-share "$RCODE"
-check "one share isn't enough" no bash -c "sleep 5; docker logs $P-phoenix 2>&1 | grep -q 'identity is back'"
-check "carol releases hers (typed loosely)" yes docker exec "$P-carol" ratlines-agent -state-dir /state -release-share "$(echo "$RCODE" | tr 'A-Z' 'a-z' | tr -d -)"
-check "the identity is back" yes eventually 15 bash -c "docker logs $P-phoenix 2>&1 | grep -q 'identity is back'"
-docker logs "$P-phoenix" > "$WORK/phoenix.out" 2>&1
+docker cp "$P-laptop:/state/id.backup" "$WORK/id.backup" >/dev/null
+# Everything of the owner's is gone: a new device, empty, and the stick.
+docker rm -f "$P-laptop" "$P-second" >/dev/null 2>&1
+cp "$WORK/id.backup" "$WORK/phoenix/id.backup"
+check "a wrong passphrase opens nothing" no docker run --rm --network "$NET" -e RATLINES_PASSPHRASE=wrong -v "$WORK/phoenix:/state" "$IMAGE" \
+  ratlines-agent -state-dir /state -restore-backup /state/id.backup -name phoenix
+check "the right one brings the identity onto the new device" yes bash -c "docker run --rm --network $NET -e RATLINES_PASSPHRASE=hunter22hunter22 -v '$WORK/phoenix:/state' $IMAGE \
+  ratlines-agent -state-dir /state -restore-backup /state/id.backup -name phoenix > '$WORK/phoenix.out' 2>&1"
 check "the new device holds the owner key" yes bash -c "docker run --rm -v '$WORK/phoenix:/state' $IMAGE sh -c 'test -s /state/owner.key && test -s /state/owner.cert'"
-check "its certificate is signed by the recovered owner key" yes bash -c "docker run --rm -v '$WORK/phoenix:/state' $IMAGE cat /state/device.cert | jq -e '.delegation.issuer == \"$ENROLL_KEY\" and .issuer == .delegation.key'"
-check "registered by the owner" yes bash -c "jq -e '.devices[] | select(.name==\"phoenix\" and (.enrolled_by | startswith(\"owner:\")))' '$WORK/network.json'"
-docker rm -f "$P-phoenix" >/dev/null
+phoenixkey() { [ "$(cloudkey phoenix)" = "$LAPKEY" ] && [ -n "$LAPKEY" ]; }
+check "and the same cloud key" yes phoenixkey
+check "its certificate is signed by the owner key" yes bash -c "docker run --rm -v '$WORK/phoenix:/state' $IMAGE cat /state/device.cert | jq -e '.delegation.issuer == \"$ENROLL_KEY\" and .issuer == .delegation.key'"
+check "it registered itself, as the owner's" yes bash -c "jq -e '.devices[] | select(.name==\"phoenix\" and (.enrolled_by | startswith(\"owner:\")))' '$WORK/network.json'"
 docker run -d --name "$P-phoenix" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/phoenix:/state" \
   "$IMAGE" ratlines-agent -name phoenix -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 \
   -advertise "$P-phoenix:51820" -sync-interval 2s >/dev/null || exit 1
 check "phoenix -> srv over the mesh" yes eventually 20 docker exec "$P-phoenix" ping -c 2 -W 2 10.44.0.1
 
-echo
 echo "=== community alerts: rafe asks the network about the stolen device ==="
 api() { docker exec "$P-$1" curl -sf --unix-socket /state/agent.sock "${@:2}"; }
 export P; export -f api

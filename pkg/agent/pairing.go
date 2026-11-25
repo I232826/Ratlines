@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"ratlines/pkg/vault"
 	"slices"
 	"strings"
 	"sync"
@@ -123,7 +124,11 @@ func (p *Pairing) Approve(ctx context.Context, roles []string) (any, error) {
 	if len(roles) == 0 && len(joined.Roles) == 0 {
 		roles = p.defaultRoles(o)
 	}
-	ip, err := pair.Main{Src: p.Src, Owner: o}.Approve(ctx, *code, *joined, roles)
+	var id *vault.Bundle
+	if b, err := vault.Load(p.StateDir); err == nil {
+		id = &b // the new device carries the identity too
+	}
+	ip, err := pair.Main{Src: p.Src, Owner: o, Identity: id}.Approve(ctx, *code, *joined, roles)
 	if err != nil {
 		return nil, err
 	}

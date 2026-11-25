@@ -16,7 +16,7 @@ import (
 // Slots are the one changing thing a node keeps: a small record under a
 // public key, replaced only by a newer one signed with that key. The
 // zero-knowledge cloud keeps where its (encrypted) file list is in one, so
-// the list is found again from the key alone (after recovery by guardians).
+// the list is found again from the key alone (after restoring a backup).
 // A node can withhold a slot or serve an older one, not forge one; clients
 // ask every node and take the newest.
 //

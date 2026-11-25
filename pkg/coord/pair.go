@@ -34,14 +34,20 @@ type PairJoin struct {
 	WireGuardKey string   `json:"wireguard_key"`
 	SigningKey   string   `json:"signing_key"`
 	Roles        []string `json:"roles,omitempty"`
-	MAC          string   `json:"mac"` // HMAC with the QR secret (pkg/pair)
+	// SealKey is the device's key for receiving its owner's identity
+	// (pkg/vault), so it carries it too.
+	SealKey string `json:"seal_key,omitempty"`
+	MAC     string `json:"mac"` // HMAC with the QR secret (pkg/pair)
 }
 
 // PairResult is what the new device gets back.
 type PairResult struct {
 	Cert   cert.Certificate `json:"cert"`
 	MeshIP string           `json:"mesh_ip"`
-	MAC    string           `json:"mac"` // HMAC with the QR secret, by the main device
+	// Identity is the owner's identity sealed to the new device: only it
+	// can open it, the coordinator just passes it on.
+	Identity []byte `json:"identity,omitempty"`
+	MAC      string `json:"mac"` // HMAC with the QR secret, by the main device
 }
 
 type pairSlot struct {
@@ -190,10 +196,11 @@ func (s *Server) pairOpen(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) pairApprove(w http.ResponseWriter, r *http.Request, id string, slot *pairSlot) {
 	var req struct {
-		Cert cert.Certificate `json:"cert"`
-		MAC  string           `json:"mac"`
+		Cert     cert.Certificate `json:"cert"`
+		Identity []byte           `json:"identity"`
+		MAC      string           `json:"mac"`
 	}
-	if json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req) != nil || req.MAC == "" {
+	if json.NewDecoder(io.LimitReader(r.Body, 32768)).Decode(&req) != nil || req.MAC == "" || len(req.Identity) > 8192 {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -233,7 +240,7 @@ func (s *Server) pairApprove(w http.ResponseWriter, r *http.Request, id string, 
 		return
 	}
 	s.pairs.mu.Lock()
-	slot.result = &PairResult{Cert: c, MeshIP: ip, MAC: req.MAC}
+	slot.result = &PairResult{Cert: c, MeshIP: ip, Identity: req.Identity, MAC: req.MAC}
 	s.pairs.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"mesh_ip": ip, "id": id})

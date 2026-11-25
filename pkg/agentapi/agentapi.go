@@ -163,11 +163,6 @@ type Server struct {
 	// Pair adds devices to this owner's identity by QR code (nil: needs a
 	// coordinator).
 	Pair PairControl
-	// Guardians: recovery of the owner key by chosen people (nil: needs a
-	// coordinator).
-	Guardians GuardiansControl
-	// CloudLogin approves cloud sign-ins (nil: needs a device certificate).
-	CloudLogin CloudLoginControl
 	// Lost is lost mode, the owner's side (nil: needs a coordinator).
 	Lost LostControl
 	// Verify is verification and co-ownership (nil: needs a coordinator).
@@ -185,15 +180,9 @@ type Server struct {
 	// it (GET /energy/advice): the owner's local electricity price and the
 	// machine's draw. Only the owner's own socket sees it.
 	Advice func(ctx context.Context) any
-}
-
-// GuardiansControl is recovery by guardians: whom this owner chose, whose
-// shares this device keeps, and handing one over by code.
-type GuardiansControl interface {
-	View(ctx context.Context) any
-	Choose(ctx context.Context, devices []string, k int) (any, error)
-	Release(ctx context.Context, code, owner string) (any, error)
-	Drop(owner string) error
+	// Identity is the owner's identity this device carries (pkg/vault):
+	// whether it has one, and its backup.
+	Identity IdentityControl
 }
 
 // LostControl is lost mode, the owner's side: report a device lost,
@@ -238,12 +227,6 @@ type CreditsControl interface {
 	Decide(ctx context.Context, id string, accept bool) error
 }
 
-// CloudLoginControl approves sign-ins to a Ratlines cloud.
-type CloudLoginControl interface {
-	Info(ctx context.Context, server, code string) (any, error)
-	Approve(ctx context.Context, server, code string) (any, error)
-}
-
 // PairControl is "add a device" on the owner's main device.
 type PairControl interface {
 	Start(ctx context.Context) (any, error)
@@ -264,6 +247,14 @@ type OffersControl interface {
 	SetCompute(raw json.RawMessage) error
 	SetPlay(raw json.RawMessage) error
 	SetStorage(raw json.RawMessage) error
+}
+
+// IdentityControl is the identity on this device.
+type IdentityControl interface {
+	View() any
+	// Backup is the identity as a file, locked with passphrase if one
+	// is given.
+	Backup(passphrase string) ([]byte, error)
 }
 
 // JobsControl runs this owner's jobs on other hosts.
@@ -603,68 +594,6 @@ func (s *Server) Handler() http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
-	guardOr := func(w http.ResponseWriter) bool {
-		if s.Guardians == nil {
-			http.Error(w, "guardians need a coordinator", http.StatusNotFound)
-			return false
-		}
-		return true
-	}
-	mux.HandleFunc("GET /guardians", func(w http.ResponseWriter, r *http.Request) {
-		if s.Guardians == nil {
-			writeJSON(w, http.StatusOK, struct{}{})
-			return
-		}
-		writeJSON(w, http.StatusOK, s.Guardians.View(r.Context()))
-	})
-	mux.HandleFunc("POST /guardians", func(w http.ResponseWriter, r *http.Request) {
-		if !guardOr(w) {
-			return
-		}
-		var req struct {
-			Devices []string `json:"devices"`
-			K       int      `json:"k"`
-		}
-		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		v, err := s.Guardians.Choose(r.Context(), req.Devices, req.K)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		writeJSON(w, http.StatusOK, v)
-	})
-	mux.HandleFunc("POST /guardians/release", func(w http.ResponseWriter, r *http.Request) {
-		if !guardOr(w) {
-			return
-		}
-		var req struct {
-			Code  string `json:"code"`
-			Owner string `json:"owner"`
-		}
-		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		v, err := s.Guardians.Release(r.Context(), req.Code, req.Owner)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		writeJSON(w, http.StatusOK, v)
-	})
-	mux.HandleFunc("DELETE /guardians/held/{owner}", func(w http.ResponseWriter, r *http.Request) {
-		if !guardOr(w) {
-			return
-		}
-		if err := s.Guardians.Drop(r.PathValue("owner")); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
 	lostOr := func(w http.ResponseWriter) bool {
 		if s.Lost == nil {
 			http.Error(w, "lost mode needs a coordinator", http.StatusNotFound)
@@ -921,38 +850,6 @@ func (s *Server) Handler() http.Handler {
 		v, err := s.Lost.Reports(r.Context(), r.PathValue("name"))
 		reply(w, v, err)
 	})
-	mux.HandleFunc("GET /cloud-login", func(w http.ResponseWriter, r *http.Request) {
-		if s.CloudLogin == nil {
-			http.Error(w, "signing in needs a device certificate", http.StatusNotFound)
-			return
-		}
-		v, err := s.CloudLogin.Info(r.Context(), r.URL.Query().Get("server"), r.URL.Query().Get("code"))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		writeJSON(w, http.StatusOK, v)
-	})
-	mux.HandleFunc("POST /cloud-login", func(w http.ResponseWriter, r *http.Request) {
-		if s.CloudLogin == nil {
-			http.Error(w, "signing in needs a device certificate", http.StatusNotFound)
-			return
-		}
-		var req struct {
-			Server string `json:"server"`
-			Code   string `json:"code"`
-		}
-		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		v, err := s.CloudLogin.Approve(r.Context(), req.Server, req.Code)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		writeJSON(w, http.StatusOK, v)
-	})
 	mux.HandleFunc("GET /jobs", func(w http.ResponseWriter, r *http.Request) {
 		if s.Jobs == nil {
 			writeJSON(w, http.StatusOK, []any{})
@@ -1031,6 +928,30 @@ func (s *Server) Handler() http.Handler {
 		}
 		s.Autopanic.Cancel()
 		writeJSON(w, http.StatusOK, struct{}{})
+	})
+	mux.HandleFunc("GET /identity", func(w http.ResponseWriter, r *http.Request) {
+		if s.Identity == nil {
+			http.Error(w, "not available here", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Identity.View())
+	})
+	mux.HandleFunc("POST /identity/backup", func(w http.ResponseWriter, r *http.Request) {
+		if s.Identity == nil {
+			http.Error(w, "not available here", http.StatusNotFound)
+			return
+		}
+		var req struct {
+			Passphrase string `json:"passphrase"`
+		}
+		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+		raw, err := s.Identity.Backup(req.Passphrase)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write(raw)
 	})
 	mux.HandleFunc("GET /energy/advice", func(w http.ResponseWriter, r *http.Request) {
 		if s.Advice == nil {

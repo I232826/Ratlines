@@ -1,8 +1,12 @@
 package pair
 
 import (
+	"encoding/hex"
+	"strings"
+
 	"context"
 	"net/http/httptest"
+	"ratlines/pkg/vault"
 	"testing"
 	"time"
 
@@ -34,7 +38,8 @@ func TestPairByCode(t *testing.T) {
 	defer ts.Close()
 	src := coord.NewHTTPSource(ts.URL, "main-pc", "")
 	src.SetDeviceAuth(pcCert, pcSig)
-	main := Main{Src: src, Owner: &cert.OwnerIdentity{Key: ownerKey, Cert: oc}}
+	identity := &vault.Bundle{OwnerKey: hex.EncodeToString(ownerKey.Private.Seed()), OwnerCert: oc, CloudKey: strings.Repeat("ab", 32)}
+	main := Main{Src: src, Owner: &cert.OwnerIdentity{Key: ownerKey, Cert: oc}, Identity: identity}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -53,10 +58,12 @@ func TestPairByCode(t *testing.T) {
 	// The phone scans the code and asks to join.
 	phWG, _ := wgtypes.GeneratePrivateKey()
 	phSig, _ := cert.NewSigningIdentity()
+	phDir := t.TempDir()
+	phSeal, _ := vault.LoadOrCreateSealKey(phDir)
 	done := make(chan coord.PairResult, 1)
 	errs := make(chan error, 1)
 	go func() {
-		res, err := Join(ctx, parsed, "phone", phWG.PublicKey().String(), phSig.PublicKeyHex(), []string{"mobile"})
+		res, err := Join(ctx, parsed, "phone", phWG.PublicKey().String(), phSig.PublicKeyHex(), phSeal.Public(), []string{"mobile"})
 		if err != nil {
 			errs <- err
 			return
@@ -86,6 +93,17 @@ func TestPairByCode(t *testing.T) {
 		if res.MeshIP != ip || res.Cert.Verify(ta) != nil || res.Cert.Owner != owner.ID {
 			t.Fatalf("result: %+v", res)
 		}
+		// The identity came along, sealed to the phone alone.
+		got, err := phSeal.Open(res.Identity)
+		if err != nil || got.CloudKey != identity.CloudKey || got.OwnerKey != identity.OwnerKey {
+			t.Fatalf("identity: %v", err)
+		}
+		if err := got.Install(phDir); err != nil {
+			t.Fatal(err)
+		}
+		if k, err := vault.CloudKey(phDir); err != nil || hex.EncodeToString(k[:]) != identity.CloudKey {
+			t.Fatalf("the phone can't open the cloud: %v", err)
+		}
 	case err := <-errs:
 		t.Fatal(err)
 	case <-ctx.Done():
@@ -94,10 +112,10 @@ func TestPairByCode(t *testing.T) {
 
 	// A second scan of the same code finds nothing (handed over once), and a
 	// code nobody opened can't be joined.
-	if _, err := Join(ctx, parsed, "evil", phWG.PublicKey().String(), phSig.PublicKeyHex(), nil); err == nil {
+	if _, err := Join(ctx, parsed, "evil", phWG.PublicKey().String(), phSig.PublicKeyHex(), "", nil); err == nil {
 		t.Fatal("the code worked twice")
 	}
-	if _, err := Join(ctx, NewCode(ts.URL), "evil", phWG.PublicKey().String(), phSig.PublicKeyHex(), nil); err == nil {
+	if _, err := Join(ctx, NewCode(ts.URL), "evil", phWG.PublicKey().String(), phSig.PublicKeyHex(), "", nil); err == nil {
 		t.Fatal("a made-up code worked")
 	}
 }

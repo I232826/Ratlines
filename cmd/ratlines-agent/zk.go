@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"ratlines/pkg/vault"
 	"ratlines/pkg/zk"
 )
 
@@ -29,7 +30,11 @@ func runZK(stateDir string, c zkCLI) error {
 	if len(nodes) == 0 {
 		return fmt.Errorf("no storage nodes: -zk-nodes http://10.44.0.11:7070,… (or RATLINES_STORAGE_NODES)")
 	}
-	s := &zk.Store{Nodes: nodes, Token: os.Getenv("RATLINES_STORAGE_TOKEN"), K: c.k, M: c.m, Dir: stateDir}
+	key, err := vault.CloudKey(stateDir)
+	if err != nil {
+		return fmt.Errorf("this device doesn't carry your identity, so it can't open your cloud")
+	}
+	s := &zk.Store{Nodes: nodes, Token: os.Getenv("RATLINES_STORAGE_TOKEN"), K: c.k, M: c.m, Dir: stateDir, Key: key}
 	if c.m == 0 {
 		s.M = -1 // no parity, asked for explicitly
 	}
@@ -91,12 +96,19 @@ func runZK(stateDir string, c zkCLI) error {
 // app's Files page). Its nodes are the ones given with -zk-nodes plus
 // whatever machines grant this device storage, looked up on every use.
 type zkAPI struct {
-	s      *zk.Store
+	s      *zk.Store // its Key: the identity's cloud key, read on first use
 	static []string
 	found  func() []string
 }
 
 func (z zkAPI) store() (*zk.Store, error) {
+	if z.s.Key == nil {
+		k, err := vault.CloudKey(z.s.Dir)
+		if err != nil {
+			return nil, fmt.Errorf("this device doesn't carry your identity, so it can't open your cloud: add it from a device that does, or restore your backup on it")
+		}
+		z.s.Key = k
+	}
 	seen := map[string]bool{}
 	var nodes []string
 	for _, n := range append(append([]string(nil), z.static...), z.found()...) {

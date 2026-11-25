@@ -38,7 +38,7 @@ type Gateway struct {
 	ListenPort int
 	// OpenPorts are TCP ports on this device the mesh may reach whatever
 	// the roles say: services that authenticate every request themselves
-	// (the guardian and job services).
+	// (onion, storage, calendar and job services).
 	OpenPorts []int
 
 	mu         sync.Mutex
@@ -100,7 +100,7 @@ func (g *Gateway) Apply(shares []roles.Netshare, users map[string][]net.IP) erro
 	// Keep what the old rules counted: rebuilding zeroes the counters.
 	g.poll()
 	g.last = nil
-	// Forwarding only for shares; open ports alone (guardians, jobs) are
+	// Forwarding only for shares; open ports alone (storage, jobs) are
 	// this device's own services.
 	if len(active) > 0 {
 		if err := g.enableForwarding(); err != nil {

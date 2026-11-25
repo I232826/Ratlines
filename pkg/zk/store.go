@@ -36,7 +36,9 @@ type Store struct {
 	// K data and M parity pieces per segment: any K rebuild it, so up to M
 	// nodes may vanish. Defaults 3 and 2.
 	K, M int
-	Dir  string // holds zk.key and zk.root
+	Dir  string // holds zk.root (and zk.key, unless Key is given)
+	// Key is the identity's cloud key; nil: a key of the store's own in Dir.
+	Key  *[32]byte
 	HTTP *http.Client
 
 	mu  sync.Mutex
@@ -111,6 +113,9 @@ func (s *Store) init() error {
 	}
 	kp := filepath.Join(s.Dir, "zk.key")
 	raw, err := secretfile.Read(kp)
+	if s.Key != nil {
+		raw, err = s.Key[:], nil
+	}
 	switch {
 	case err == nil && len(raw) == 32:
 		copy(s.key[:], raw)
@@ -126,7 +131,7 @@ func (s *Store) init() error {
 	var r rootRef
 	root, err := os.ReadFile(filepath.Join(s.Dir, "zk.root"))
 	if err != nil {
-		// A key without its file list (recovered by guardians): the
+		// A key without its file list (restored from a backup): the
 		// nodes' slot says where the list is.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		found, ok := s.findRoot(ctx)
