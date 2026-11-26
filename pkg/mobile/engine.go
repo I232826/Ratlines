@@ -29,6 +29,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -89,6 +90,7 @@ type Engine struct {
 	bridge   *bluetooth.Bridge
 	notice   *Notice // the latest autopanic notice, for the app to show
 	beacon   context.CancelFunc
+	extras   []*extraNet // the phone's other networks (networks.go)
 }
 
 // startBeacon runs lost mode's beacon if this phone was reported lost.
@@ -165,6 +167,8 @@ type Request struct {
 	Reason string          `json:"reason,omitempty"`
 	Owner  string          `json:"owner_name,omitempty"`
 	Code   string          `json:"code,omitempty"` // join: the code from the main device
+	// Network: another network of the phone's ("B", …) for op "api".
+	Network string `json:"network,omitempty"`
 }
 
 // Response is the answer: Error set, or Result.
@@ -264,6 +268,10 @@ func (e *Engine) do(r Request) (any, error) {
 		return e.enrollWait(r.Server, r.Name)
 	case "join":
 		return e.join(r.Code, r.Name)
+	case "join.also":
+		return e.joinAlso(r.Code, r.Name)
+	case "networks":
+		return e.networks(), nil
 	case "enroll.cancel", "join.cancel":
 		e.mu.Lock()
 		if e.enroll != nil {
@@ -281,6 +289,9 @@ func (e *Engine) do(r Request) (any, error) {
 	case "state":
 		return e.state(), nil
 	case "api":
+		if r.Network != "" && !strings.EqualFold(r.Network, "A") {
+			return e.netAPI(r.Network, r.Method, r.Path, r.Body)
+		}
 		return e.api(r.Method, r.Path, r.Body)
 	case "logs":
 		return e.logs.String(), nil
@@ -690,6 +701,7 @@ func (e *Engine) prepare() (Prepared, error) {
 			}
 		}
 	}
+	routes = append(routes, e.prepareExtras()...) // the phone's other networks
 	s.routes = routes
 	return Prepared{Name: cfg.Name, Mode: mode, MeshIP: me.MeshIP, Prefix: meshPrefix, Route: route.String(), Routes: routes,
 		Exit: slices.Contains(routes, "0.0.0.0/0"), MTU: mesh.DefaultMTU}, nil
@@ -697,10 +709,29 @@ func (e *Engine) prepare() (Prepared, error) {
 
 // start runs WireGuard on the TUN fd VpnService created.
 func (e *Engine) start(fd int) error {
-	dev, err := mesh.NewTUNDeviceFromFD(fd)
+	e.mu.Lock()
+	extras := len(e.extras) > 0
+	e.mu.Unlock()
+	if !extras {
+		dev, err := mesh.NewTUNDeviceFromFD(fd)
+		if err != nil {
+			return err
+		}
+		return e.startWith(dev)
+	}
+	// Several networks: one VPN, split by destination.
+	t, err := mesh.TUNFromFD(fd)
 	if err != nil {
 		return err
 	}
+	mux := mesh.NewTUNMux(t)
+	dev, err := mesh.NewTUNDevice(mux.Port(netip.Prefix{}))
+	if err != nil {
+		t.Close()
+		return err
+	}
+	e.startExtras(mux)
+	go mux.Run()
 	return e.startWith(dev)
 }
 
@@ -835,6 +866,7 @@ func (e *Engine) afterPanic(mode string) {
 
 // Stop disconnects (the app then closes its TUN fd / VpnService).
 func (e *Engine) Stop() {
+	e.stopExtras()
 	e.mu.Lock()
 	s := e.sess
 	e.sess = nil

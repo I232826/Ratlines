@@ -182,6 +182,27 @@ class RatVM(app: Application) : AndroidViewModel(app) {
 
     fun joinCancel() = act(busy = false) { io { Core.op("join.cancel") } }
 
+    /** Joins another network as the same person, next to this one. */
+    fun joinAlso(code: String, name: String) = act(busy = false) {
+        _joining.value = true
+        try {
+            val r = io { Core.op("join.also") { put("code", code.trim()); put("name", name.trim()) } } as? JSONObject
+            _pairCode.value = ""
+            loadNetworks()
+            notify("In network ${r?.optString("network") ?: "B"} too. Connect again to reach it.")
+        } finally {
+            _joining.value = false
+        }
+    }
+
+    private val _networks = MutableStateFlow<List<JSONObject>>(emptyList())
+    val networks: StateFlow<List<JSONObject>> = _networks
+
+    fun loadNetworks() = act(busy = false) {
+        val a = io { Core.op("networks") } as? org.json.JSONArray ?: return@act
+        _networks.value = (0 until a.length()).map { a.getJSONObject(it) }
+    }
+
     fun importCert(text: String, coordinator: String) = act {
         val cert = try { JSONObject(text.trim()) } catch (e: Exception) { throw Core.Error("That isn't a certificate (paste the JSON an owner signed)") }
         io { Core.op("cert.import") { put("cert", cert) } }

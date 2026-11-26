@@ -128,9 +128,14 @@ class MainActivity : ComponentActivity() {
                             androidx.compose.material3.AlertDialog(
                                 onDismissRequest = { vm.setPairCode("") },
                                 title = { Text("An invite") },
-                                text = { Text("This phone is in a network already, as ${id.certName}. To take the invite, it leaves that " +
-                                        "network for good: its keys and certificate are deleted, and it starts over with an identity of yours.") },
-                                confirmButton = { androidx.compose.material3.TextButton({ vm.reset() }) { Text("Leave and take the invite", color = p.red) } },
+                                text = {
+                                    Column {
+                                        Text("This phone is in a network already, as ${id.certName}. It can join this one too, as the same " +
+                                                "person with the same cloud. The networks stay apart: nothing passes between them.")
+                                        androidx.compose.material3.TextButton({ vm.reset() }) { Text("Leave the other network instead", color = p.red) }
+                                    }
+                                },
+                                confirmButton = { androidx.compose.material3.TextButton({ vm.joinAlso(code, id.certName ?: "") }) { Text("Join this one too") } },
                                 dismissButton = { androidx.compose.material3.TextButton({ vm.setPairCode("") }) { Text("Not now") } },
                             )
                         }

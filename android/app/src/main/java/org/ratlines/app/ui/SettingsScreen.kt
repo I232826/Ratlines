@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +66,7 @@ fun SettingsScreen(vm: RatVM) {
             Secondary("Use decentralized mode", { vm.saveJoin("", p2p) }, enabled = p2p.isNotBlank())
             Dim(if (id.decentralized) "Now: decentralized" else "Now: ${id.coordinator.ifEmpty { "nothing set" }}")
         }
+        NetworksCard(vm)
         ExitCard(vm)
         AutopanicCard(vm)
         BfCard {
@@ -139,5 +141,23 @@ fun SettingsScreen(vm: RatVM) {
             confirmButton = { Secondary("Panic", { panic = false; vm.panic() }, danger = true, enabled = typed.trim() == id.certName) },
             dismissButton = { Secondary("Cancel", { panic = false }) },
         )
+    }
+}
+
+
+/** The networks this phone is in: the same person in each, kept apart. */
+@Composable
+private fun NetworksCard(vm: RatVM) {
+    val nets by vm.networks.collectAsState()
+    LaunchedEffect(Unit) { vm.loadNetworks() }
+    if (nets.size < 2) return
+    BfCard {
+        Text("Your networks", style = MaterialTheme.typography.titleLarge)
+        Dim("The same you in each, with the same cloud. They stay apart: nothing passes between them.")
+        for (n in nets) {
+            val where = n.optString("mesh_ip").ifEmpty { "not connected" }
+            val range = n.optString("range").let { if (it.isEmpty()) "" else " · reached here at $it" }
+            Fact("Network ${n.optString("network")}", "$where · ${n.optInt("online")}/${n.optInt("peers")} online$range")
+        }
     }
 }

@@ -1,0 +1,325 @@
+package mobile
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"ratlines/pkg/agent"
+	"ratlines/pkg/cert"
+	"ratlines/pkg/coord"
+	"ratlines/pkg/identity"
+	"ratlines/pkg/mesh"
+	"ratlines/pkg/node"
+	"ratlines/pkg/p2p"
+	"ratlines/pkg/pair"
+	"ratlines/pkg/relay"
+	"ratlines/pkg/roles"
+	"ratlines/pkg/vault"
+)
+
+// Several networks on the phone, like on a computer (cmd/ratlines-agent
+// -also-join): the first is the engine's own; each further one lives in
+// networks/<letter> with keys of its own (the phone isn't linkable across
+// networks by them), the same person (owner key) and the same cloud key,
+// and a local range here (10.101.0.0/16 for b, …). One VPN, split by
+// destination (mesh.TUNMux).
+
+const netLetters = "bcdefghijklmnop"
+
+type extraNet struct {
+	letter, dir string
+	cfg         Config
+	m           mesh.NetMap
+	id          *identity.Identity
+	ctx         context.Context
+	cancel      context.CancelFunc
+	src         coord.Source
+	closeSrc    func() error
+	rt          *agent.P2PRuntime
+	node        *node.Node
+	fwd         *relay.Forwarder
+	api         http.Handler
+	done        chan struct{}
+}
+
+func localRange(letter string) netip.Prefix {
+	return netip.MustParsePrefix(fmt.Sprintf("10.%d.0.0/16", 101+strings.Index(netLetters, letter)))
+}
+
+func (e *Engine) extraDirs() [][2]string {
+	var out [][2]string
+	for _, l := range netLetters {
+		d := filepath.Join(e.dir, "networks", string(l))
+		if _, err := os.Stat(filepath.Join(d, configFile)); err == nil {
+			out = append(out, [2]string{string(l), d})
+		}
+	}
+	return out
+}
+
+// joinAlso takes an invite into another network, as the person this phone
+// carries (op "join.also").
+func (e *Engine) joinAlso(codeText, name string) (any, error) {
+	code, err := pair.Parse(codeText)
+	if err != nil {
+		return nil, err
+	}
+	if !code.Invite || code.P2P == nil {
+		return nil, errors.New("joining another network takes an invite into a network without a coordinator")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, errors.New("joining needs a name for this phone")
+	}
+	ok, err := cert.LoadOwnerKey(e.dir)
+	if err != nil {
+		return nil, errors.New("this phone carries no identity to join with")
+	}
+	letter := ""
+	for _, l := range netLetters {
+		if _, err := os.Stat(filepath.Join(e.dir, "networks", string(l))); os.IsNotExist(err) {
+			letter = string(l)
+			break
+		}
+	}
+	if letter == "" {
+		return nil, errors.New("this phone is in as many networks as it can be")
+	}
+	dir := filepath.Join(e.dir, "networks", letter)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	fail := func(err error) (any, error) { os.RemoveAll(dir); return nil, err }
+	if err := cert.SaveOwnerKey(dir, ok); err != nil {
+		return fail(err)
+	}
+	if ck, err := vault.CloudKey(e.dir); err == nil {
+		vault.SetCloudKey(dir, ck, max(vault.CloudVersion(e.dir), 1))
+	}
+	id, err := identity.LoadOrCreate(dir)
+	if err != nil {
+		return fail(err)
+	}
+	signer, err := cert.LoadOrCreateSigningIdentity(dir)
+	if err != nil {
+		return fail(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	nd, err := p2p.NewNode(ctx, p2p.Config{StateDir: dir, NetworkKey: code.P2P.NetworkKey, Bootstrap: code.P2P.Bootstrap}, e.logger)
+	if err != nil {
+		return fail(err)
+	}
+	oc, meshIP, err := pair.JoinInviteP2P(ctx, nd, code, name, id.PublicKey.String(), signer.PublicKeyHex(), ok.PublicKeyHex())
+	nd.Close()
+	if err != nil {
+		return fail(err)
+	}
+	if err := cert.SaveOwnerCert(dir, oc); err != nil {
+		return fail(err)
+	}
+	rs := oc.Roles
+	if slices.Contains(rs, "mobile") {
+		rs = []string{"mobile"}
+	}
+	c, err := cert.SignMobileCert(name, id.PublicKey.String(), signer.PublicKeyHex(), rs, time.Time{}, oc, ok)
+	if err != nil {
+		return fail(err)
+	}
+	raw, _ := json.MarshalIndent(c, "", "  ")
+	if err := os.WriteFile(filepath.Join(dir, "device.cert"), raw, 0o600); err != nil {
+		return fail(err)
+	}
+	var pol roles.Policy
+	json.Unmarshal(code.P2P.Policy, &pol)
+	if meshIP == "" {
+		return fail(errors.New("the network gave no address"))
+	}
+	cfg := Config{Name: name, P2P: &agent.P2PConfig{NetworkKey: code.P2P.NetworkKey, Bootstrap: code.P2P.Bootstrap,
+		MeshIP: meshIP, Roles: c.Roles, Policy: pol, TrustAnchors: code.P2P.Anchors}}
+	b, _ := json.MarshalIndent(cfg, "", "  ")
+	if err := os.WriteFile(filepath.Join(dir, configFile), b, 0o600); err != nil {
+		return fail(err)
+	}
+	e.logger.Info("joined another network", "letter", letter, "as", oc.OwnerName)
+	return map[string]string{"network": strings.ToUpper(letter), "range": localRange(letter).String()}, nil
+}
+
+// prepareExtras gets the other networks ready (their sources and this
+// phone's place there); a network that can't be reached now is skipped.
+func (e *Engine) prepareExtras() []string {
+	var routes []string
+	var nets []*extraNet
+	for _, ld := range e.extraDirs() {
+		letter, dir := ld[0], ld[1]
+		raw, err := os.ReadFile(filepath.Join(dir, configFile))
+		var cfg Config
+		if err != nil || json.Unmarshal(raw, &cfg) != nil || cfg.P2P == nil {
+			continue
+		}
+		id, err := identity.LoadOrCreate(dir)
+		if err != nil {
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		src, closeSrc, rt, err := agent.BuildSource(ctx, agent.SourceOptions{
+			P2P: cfg.P2P, Name: cfg.Name, StateDir: dir, Iface: "tun-" + letter, Bluetooth: "off", ID: id,
+		}, e.logger)
+		if err != nil {
+			cancel()
+			e.logger.Warn("network", "letter", letter, "err", err)
+			continue
+		}
+		x := &extraNet{letter: letter, dir: dir, cfg: cfg, id: id, ctx: ctx, cancel: cancel, src: src, closeSrc: closeSrc, rt: rt,
+			m: mesh.NetMap{Net: netip.MustParsePrefix(agent.MeshRange), Local: localRange(letter)}, done: make(chan struct{})}
+		nets = append(nets, x)
+		routes = append(routes, x.m.Local.String())
+	}
+	e.mu.Lock()
+	e.extras = nets
+	e.mu.Unlock()
+	return routes
+}
+
+// startExtras runs each other network's WireGuard on its port of the
+// mux (before the mux runs).
+func (e *Engine) startExtras(mux *mesh.TUNMux) {
+	e.mu.Lock()
+	nets := e.extras
+	e.mu.Unlock()
+	for _, x := range nets {
+		dev, err := mesh.NewTUNDeviceMapped(mux.Port(x.m.Local), x.m)
+		if err != nil {
+			e.logger.Warn("network", "letter", x.letter, "err", err)
+			continue
+		}
+		port, err := agent.LoadOrCreateListenPort(x.dir)
+		if err != nil {
+			dev.Close()
+			continue
+		}
+		m := x.m
+		x.node = node.New(node.Config{
+			DeviceName: x.cfg.Name, InterfaceName: "tun-" + x.letter, ListenPort: port, MeshCIDR: 16,
+			SyncInterval: 15 * time.Second, Filter: dev.Filter(), Map: &m,
+		}, x.id, x.src, dev.Link("tun-"+x.letter), dev.Configurator(), e.logger)
+		if tr := agent.RelayTransport(x.ctx, x.src, e.logger); tr != nil {
+			x.fwd = relay.NewForwarder(port, tr, x.node.IsPeer, e.logger)
+			x.node.SetRelay(x.fwd)
+		}
+		x.api = agent.NewAPI(x.node, x.src, x.rt).Handler()
+		go func(x *extraNet) {
+			defer close(x.done)
+			if err := x.node.Run(x.ctx); err != nil && x.ctx.Err() == nil {
+				e.logger.Error("network stopped", "letter", x.letter, "err", err)
+			}
+		}(x)
+		e.logger.Info("connected", "network", strings.ToUpper(x.letter), "range", x.m.Local)
+	}
+}
+
+func (e *Engine) stopExtras() {
+	e.mu.Lock()
+	nets := e.extras
+	e.extras = nil
+	e.mu.Unlock()
+	for _, x := range nets {
+		x.cancel()
+		if x.node != nil {
+			select {
+			case <-x.done:
+			case <-time.After(5 * time.Second):
+			}
+			if x.fwd != nil {
+				x.fwd.Close()
+			}
+			x.node.Close()
+		}
+		if x.closeSrc != nil {
+			x.closeSrc()
+		}
+	}
+}
+
+// NetworkInfo is one network as op "networks" lists it.
+type NetworkInfo struct {
+	Network string `json:"network"` // A, B, …
+	Range   string `json:"range,omitempty"`
+	MeshIP  string `json:"mesh_ip,omitempty"`
+	Peers   int    `json:"peers"`
+	Online  int    `json:"online"`
+}
+
+// networks lists the phone's networks (op "networks").
+func (e *Engine) networks() []NetworkInfo {
+	out := []NetworkInfo{{Network: "A"}}
+	e.mu.Lock()
+	s, nets := e.sess, e.extras
+	e.mu.Unlock()
+	if s != nil && s.node != nil {
+		st := s.node.Status()
+		out[0].MeshIP, out[0].Peers = st.MeshIP, len(st.Peers)
+		for _, p := range st.Peers {
+			if p.Online {
+				out[0].Online++
+			}
+		}
+	}
+	running := map[string]*extraNet{}
+	for _, x := range nets {
+		running[x.letter] = x
+	}
+	for _, ld := range e.extraDirs() {
+		n := NetworkInfo{Network: strings.ToUpper(ld[0]), Range: localRange(ld[0]).String()}
+		if x := running[ld[0]]; x != nil && x.node != nil {
+			st := x.node.Status()
+			n.MeshIP, n.Peers = st.MeshIP, len(st.Peers)
+			for _, p := range st.Peers {
+				if p.Online {
+					n.Online++
+				}
+			}
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// netAPI is op "api" for another network (Request.Network: "B", …).
+func (e *Engine) netAPI(network, method, path string, body json.RawMessage) (APIResponse, error) {
+	e.mu.Lock()
+	var h http.Handler
+	for _, x := range e.extras {
+		if strings.EqualFold(x.letter, network) {
+			h = x.api
+		}
+	}
+	e.mu.Unlock()
+	if h == nil {
+		return APIResponse{}, fmt.Errorf("network %s isn't connected", network)
+	}
+	if method == "" {
+		method = http.MethodGet
+	}
+	req := httptest.NewRequest(method, "http://agent"+path, bytes.NewReader(body))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	out := APIResponse{Status: w.Code}
+	if b := w.Body.Bytes(); json.Valid(b) && len(b) > 0 {
+		out.Body = b
+	} else {
+		out.Text = strings.TrimSpace(string(b))
+	}
+	return out, nil
+}
