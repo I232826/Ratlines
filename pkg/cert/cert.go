@@ -38,7 +38,10 @@ type Certificate struct {
 	// Delegation is set when the owner's key (not a trust anchor) issued
 	// this certificate: the anchor-signed owner certificate (delegation.go).
 	Delegation *OwnerCert `json:"delegation,omitempty"`
-	Signature  string     `json:"signature"` // Ed25519 signature over the payload (hex)
+	// Mobile: a phone or tablet. Its owner's other machines don't take
+	// configuration from it (a lost phone mustn't reconfigure servers).
+	Mobile    bool   `json:"mobile,omitempty"`
+	Signature string `json:"signature"` // Ed25519 signature over the payload (hex)
 }
 
 // certPayload is the canonical form that gets signed — everything in a
@@ -56,6 +59,7 @@ type certPayload struct {
 	Owner      string     `json:"owner,omitempty"`
 	OwnerName  string     `json:"owner_name,omitempty"`
 	Delegation *OwnerCert `json:"delegation,omitempty"`
+	Mobile     bool       `json:"mobile,omitempty"`
 }
 
 func (c Certificate) payload() certPayload {
@@ -70,6 +74,7 @@ func (c Certificate) payload() certPayload {
 		Owner:      c.Owner,
 		OwnerName:  c.OwnerName,
 		Delegation: c.Delegation,
+		Mobile:     c.Mobile,
 	}
 }
 

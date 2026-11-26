@@ -644,6 +644,9 @@ func main() {
 		}
 		if anchors, err := cert.NewTrustAnchors(roots); err == nil {
 			sib := &agent.Siblings{N: n, Peer: peer, Anchors: anchors, Logger: logger}
+			// The owner sets up this machine's offers from their other
+			// devices too (not phones), and theirs from here.
+			sib.Manage, api.Remote = api.Handler(), sib.ManageRemote
 			go sib.Serve(ctx)
 			inv := &agent.Invites{N: n, Siblings: sib, StateDir: dir, Logger: logger}
 			if hs, ok := src.(*coord.HTTPSource); ok {

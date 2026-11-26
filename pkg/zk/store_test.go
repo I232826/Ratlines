@@ -188,3 +188,44 @@ func TestRekey(t *testing.T) {
 		t.Fatalf("stale: %v", l)
 	}
 }
+
+func TestReconcileWithdrawnNodes(t *testing.T) {
+	ctx := context.Background()
+	urls, _, srvs := nodes(t, 4)
+	home := t.TempDir()
+	s := &Store{Nodes: urls[:3], Token: "tok", K: 2, M: 1, Dir: home}
+	data := []byte(strings.Repeat("kept safe ", 1000))
+	if err := s.Put(ctx, "a.txt", bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	// One machine withdraws (its pieces are gone); another joins: the
+	// piece it held is rebuilt there.
+	srvs[0].Close()
+	if !s.SetNodes([]string{urls[1], urls[2], urls[3]}) {
+		t.Fatal("no change seen")
+	}
+	if dropped, err := s.Reconcile(ctx); err != nil || len(dropped) > 0 {
+		t.Fatalf("reconcile: %v %v", dropped, err)
+	}
+	var out bytes.Buffer
+	if err := s.Get(ctx, "a.txt", &out); err != nil || !bytes.Equal(out.Bytes(), data) {
+		t.Fatalf("after rebuild: %v", err)
+	}
+	// Two more go: too few pieces left, the file leaves the list.
+	srvs[1].Close()
+	srvs[2].Close()
+	s.SetNodes([]string{urls[3]})
+	dropped, err := s.Reconcile(ctx)
+	if err != nil || len(dropped) != 1 {
+		t.Fatalf("expected a.txt dropped: %v %v", dropped, err)
+	}
+	if l, _ := s.List(); len(l) != 0 {
+		t.Fatalf("a file that isn't there is listed: %v", l)
+	}
+	// A fresh client (restarted device) whose list was on machines that
+	// are all gone starts with an empty list instead of failing.
+	s2 := &Store{Nodes: []string{urls[3]}, Token: "tok", K: 2, M: 1, Dir: home}
+	if l, err := s2.List(); err != nil || len(l) != 0 {
+		t.Fatalf("fresh client: %v %v", l, err)
+	}
+}

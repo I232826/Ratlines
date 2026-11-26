@@ -36,11 +36,11 @@ type OwnResult struct {
 
 // JoinOwnP2P asks to be added as one of the owner's devices and waits
 // until they confirm.
-func JoinOwnP2P(ctx context.Context, node *p2p.Node, code Code, name, wgKey, signingKey, sealKey string) (OwnResult, error) {
+func JoinOwnP2P(ctx context.Context, node *p2p.Node, code Code, name, wgKey, signingKey, sealKey string, mobile bool) (OwnResult, error) {
 	if !code.Own || code.P2P == nil {
 		return OwnResult{}, errors.New("pair: that's not a code for adding your own device")
 	}
-	j := coord.PairJoin{Name: name, WireGuardKey: wgKey, SigningKey: signingKey, SealKey: sealKey}
+	j := coord.PairJoin{Name: name, WireGuardKey: wgKey, SigningKey: signingKey, SealKey: sealKey, Mobile: mobile}
 	j.MAC = code.JoinMAC(j)
 	for {
 		ans, err := p2p.TakeInvite(ctx, node, code.P2P.Bootstrap, p2p.InviteRequest{ID: code.ID(), Join: j})
@@ -63,7 +63,7 @@ func JoinOwnP2P(ctx context.Context, node *p2p.Node, code Code, name, wgKey, sig
 
 // FinishOwn installs the identity that came and certifies this device
 // with it (roles: what the owner gave, as narrowed by keep).
-func FinishOwn(stateDir string, seal *vault.SealKey, res OwnResult, name, wgKey, signingKey string, keep func([]string) []string) (cert.Certificate, error) {
+func FinishOwn(stateDir string, seal *vault.SealKey, res OwnResult, name, wgKey, signingKey string, keep func([]string) []string, mobile bool) (cert.Certificate, error) {
 	b, err := seal.Open(res.Identity)
 	if err != nil {
 		return cert.Certificate{}, errors.New("your identity didn't arrive intact")
@@ -78,6 +78,9 @@ func FinishOwn(stateDir string, seal *vault.SealKey, res OwnResult, name, wgKey,
 	roles := res.Roles
 	if keep != nil {
 		roles = keep(roles)
+	}
+	if mobile {
+		return cert.SignMobileCert(name, wgKey, signingKey, roles, time.Time{}, oi.Cert, oi.Key)
 	}
 	return cert.SignDeviceCert(name, wgKey, signingKey, roles, time.Time{}, oi.Cert, oi.Key)
 }

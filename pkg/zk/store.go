@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"ratlines/pkg/secretfile"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -47,11 +48,84 @@ type Store struct {
 }
 
 // SetNodes replaces the storage nodes (as machines start and stop
-// offering storage); pieces already stored keep their own node.
-func (s *Store) SetNodes(nodes []string) {
+// offering storage); pieces already stored keep their own node. It
+// reports whether the set changed (then Reconcile).
+func (s *Store) SetNodes(nodes []string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	old := map[string]bool{}
+	for _, n := range s.Nodes {
+		old[n] = true
+	}
+	changed := len(old) != len(nodes)
+	for _, n := range nodes {
+		changed = changed || !old[strings.TrimRight(n, "/")]
+	}
 	s.Nodes = append([]string(nil), nodes...)
+	for i := range s.Nodes {
+		s.Nodes[i] = strings.TrimRight(s.Nodes[i], "/")
+	}
+	return changed
+}
+
+// holds asks p's node whether it still has p (a proof with a fresh nonce;
+// only whether it can answer counts).
+func (s *Store) holds(ctx context.Context, p Piece) bool {
+	n := make([]byte, 16)
+	rand.Read(n)
+	_, err := s.prove(ctx, p.Node, p.Hash, hex.EncodeToString(n))
+	return err == nil
+}
+
+// Reconcile follows machines that stopped offering storage (their owner
+// withdrew it, and their pieces are gone): pieces they held are rebuilt
+// on the remaining nodes from the others; a file that can't be rebuilt
+// leaves the list. It reports the files dropped.
+func (s *Store) Reconcile(ctx context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.init(); err != nil {
+		return nil, err
+	}
+	have := map[string]bool{}
+	for _, n := range s.Nodes {
+		have[n] = true
+	}
+	var dropped []string
+	changed := false
+	for name, f := range s.man.Files {
+		ok := true
+		for si := range f.Segments {
+			sg := &f.Segments[si]
+			var gone []int
+			for pi, p := range sg.Pieces {
+				if !have[p.Node] || !s.holds(ctx, p) {
+					gone = append(gone, pi)
+				}
+			}
+			if len(gone) == 0 {
+				continue
+			}
+			changed = true
+			if len(sg.Pieces)-len(gone) < sg.K {
+				ok = false
+				break
+			}
+			if _, err := s.repair(ctx, sg, gone); err != nil {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			delete(s.man.Files, name)
+			s.deletePieces(ctx, f) // what's left of it, on the remaining nodes
+			dropped = append(dropped, name)
+		}
+	}
+	if changed {
+		return dropped, s.saveManifest(ctx)
+	}
+	return dropped, nil
 }
 
 // Manifest lists the files; it is stored encrypted like everything else.
@@ -147,10 +221,34 @@ func (s *Store) init() error {
 	}
 	blob, err := s.fetchAny(context.Background(), r.Hash, r.Nodes)
 	if err != nil {
-		return fmt.Errorf("zk: manifest: %w", err)
+		// Where the list was may be gone (its machines withdrew their
+		// storage): the slots on the nodes there are now say where it
+		// is; if none of the old places is still a node, it's lost with
+		// them, and a new list starts.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		found, ok := s.findRoot(ctx)
+		cancel()
+		if ok && found.Hash != r.Hash {
+			if blob, err = s.fetchAny(context.Background(), found.Hash, found.Nodes); err == nil {
+				r = found
+			}
+		}
+		if err != nil {
+			still := false
+			for _, n := range r.Nodes {
+				still = still || slices.Contains(s.Nodes, n)
+			}
+			if still {
+				s.man = nil
+				return fmt.Errorf("zk: manifest: %w", err)
+			}
+			os.Remove(filepath.Join(s.Dir, "zk.root"))
+			return nil // the empty list
+		}
 	}
 	plain, err := open(s.key[:], blob)
 	if err != nil {
+		s.man = nil
 		return fmt.Errorf("zk: manifest doesn't open with this key: %w", err)
 	}
 	return json.Unmarshal(plain, s.man)

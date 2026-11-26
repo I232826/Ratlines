@@ -187,6 +187,9 @@ type Server struct {
 	// DeviceGone is told when a device was reported lost or revoked from
 	// here (a new cloud key, when it was one of the owner's).
 	DeviceGone func(device, owner string)
+	// Remote forwards a request to another of the owner's machines' agent
+	// API (their offers: set up from here, not on the machine itself).
+	Remote func(ctx context.Context, device, method, path string, body []byte) (*http.Response, error)
 	// Invites: friends invited from this device (nil: needs a coordinator
 	// and the identity).
 	Invites InvitesControl
@@ -232,6 +235,9 @@ type ZKControl interface {
 	Put(ctx context.Context, name string, r io.Reader) error
 	Get(ctx context.Context, name string, w io.Writer) error
 	Delete(ctx context.Context, name string) error
+	// Storage is how many machines offer this device storage, and how
+	// many of them answer right now.
+	Storage(ctx context.Context) any
 }
 
 // CreditsControl is prepaid credits.
@@ -703,6 +709,35 @@ func (s *Server) Handler() http.Handler {
 		}
 		return true
 	}
+	mux.HandleFunc("/machines/{name}/manage/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		if s.Remote == nil {
+			http.Error(w, "not available here", http.StatusNotFound)
+			return
+		}
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		path := "/" + r.PathValue("path")
+		if r.URL.RawQuery != "" {
+			path += "?" + r.URL.RawQuery
+		}
+		resp, err := s.Remote(r.Context(), r.PathValue("name"), r.Method, path, body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		w.WriteHeader(resp.StatusCode)
+		io.Copy(w, io.LimitReader(resp.Body, 4<<20))
+	})
+	mux.HandleFunc("GET /zk/storage", func(w http.ResponseWriter, r *http.Request) {
+		if s.ZK == nil {
+			writeJSON(w, http.StatusOK, map[string]int{"nodes": 0, "usable": 0})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.ZK.Storage(r.Context()))
+	})
 	mux.HandleFunc("GET /zk/files", func(w http.ResponseWriter, r *http.Request) {
 		if zkOr(w) {
 			v, err := s.ZK.List()

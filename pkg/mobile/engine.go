@@ -351,6 +351,30 @@ func (e *Engine) keys() (Keys, error) {
 
 // importCert stores a certificate an owner signed for this device, after
 // checking that it certifies this device's own keys.
+// markMobile re-certifies this phone as mobile (certificates from before
+// the mark), when it carries its owner's key: the owner's other machines
+// don't take configuration from phones.
+func (e *Engine) markMobile() {
+	raw, err := os.ReadFile(filepath.Join(e.dir, "device.cert"))
+	if err != nil {
+		return
+	}
+	var c cert.Certificate
+	if json.Unmarshal(raw, &c) != nil || c.Mobile || c.Delegation == nil {
+		return
+	}
+	oi, err := cert.LoadOwnerIdentity(e.dir)
+	if err != nil || oi.Cert.Key != c.Delegation.Key {
+		return
+	}
+	nc, err := cert.SignMobileCert(c.Name, c.PublicKey, c.SigningKey, c.Roles, time.Time{}, oi.Cert, oi.Key)
+	if err != nil {
+		return
+	}
+	out, _ := json.Marshal(nc)
+	e.importCert(out)
+}
+
 func (e *Engine) importCert(raw json.RawMessage) (*cert.Certificate, error) {
 	var c cert.Certificate
 	if err := json.Unmarshal(raw, &c); err != nil || c.Name == "" {
@@ -483,7 +507,7 @@ func (e *Engine) join(codeText, name string) (*cert.Certificate, error) {
 	if code.Own {
 		return e.joinOwnP2P(ctx, code, strings.TrimSpace(name), k, seal)
 	}
-	res, err := pair.Join(ctx, code, strings.TrimSpace(name), k.WireGuardKey, k.SigningKey, seal.Public(), nil)
+	res, err := pair.JoinAs(ctx, code, coord.PairJoin{Name: strings.TrimSpace(name), WireGuardKey: k.WireGuardKey, SigningKey: k.SigningKey, SealKey: seal.Public(), Mobile: true})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil, errors.New("cancelled")
@@ -517,7 +541,7 @@ func (e *Engine) joinOwnP2P(ctx context.Context, code pair.Code, name string, k 
 	if err != nil {
 		return nil, err
 	}
-	res, err := pair.JoinOwnP2P(ctx, node, code, name, k.WireGuardKey, k.SigningKey, seal.Public())
+	res, err := pair.JoinOwnP2P(ctx, node, code, name, k.WireGuardKey, k.SigningKey, seal.Public(), true)
 	node.Close()
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -530,7 +554,7 @@ func (e *Engine) joinOwnP2P(ctx context.Context, code pair.Code, name string, k 
 			return []string{"mobile"}
 		}
 		return r
-	})
+	}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -582,6 +606,7 @@ func (e *Engine) prepare() (Prepared, error) {
 	if err != nil {
 		return Prepared{}, err
 	}
+	e.markMobile()
 	if cfg.Name == "" {
 		return Prepared{}, errors.New("this device has no name yet: enroll it or import its certificate")
 	}
@@ -1064,7 +1089,7 @@ func (e *Engine) acceptInvite(code pair.Code, name string) (*cert.Certificate, e
 	if slices.Contains(oc.Roles, "mobile") {
 		mobile = []string{"mobile"}
 	}
-	c, err := cert.SignDeviceCert(name, k.WireGuardKey, k.SigningKey, mobile, time.Time{}, oc, ownerKey)
+	c, err := cert.SignMobileCert(name, k.WireGuardKey, k.SigningKey, mobile, time.Time{}, oc, ownerKey)
 	if err != nil {
 		return nil, err
 	}

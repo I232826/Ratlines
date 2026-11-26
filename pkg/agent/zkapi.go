@@ -2,13 +2,17 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	mrand "math/rand/v2"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"ratlines/pkg/vault"
@@ -24,14 +28,7 @@ type ZKAPI struct {
 	found  func() []string
 }
 
-func (z ZKAPI) store() (*zk.Store, error) {
-	if z.s.Key == nil {
-		k, err := vault.CloudKey(z.s.Dir)
-		if err != nil {
-			return nil, fmt.Errorf("this device doesn't carry your identity, so it can't open your cloud: add it from a device that does, or restore your backup on it")
-		}
-		z.s.Key = k
-	}
+func (z ZKAPI) nodes() []string {
 	seen := map[string]bool{}
 	var nodes []string
 	for _, n := range append(append([]string(nil), z.static...), z.found()...) {
@@ -40,12 +37,66 @@ func (z ZKAPI) store() (*zk.Store, error) {
 			nodes = append(nodes, n)
 		}
 	}
-	if len(nodes) == 0 {
-		return nil, fmt.Errorf("no storage yet: nobody offers you storage (a machine's owner offers it under Machines)")
+	return nodes
+}
+
+// Storage is GET /zk/storage: the machines offering this device storage,
+// and how many answer (a quick dial each).
+func (z ZKAPI) Storage(ctx context.Context) any {
+	ns := z.nodes()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	usable := 0
+	for _, n := range ns {
+		u, err := url.Parse(n)
+		if err != nil {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d := net.Dialer{Timeout: 2 * time.Second}
+			if c, err := d.DialContext(ctx, "tcp", u.Host); err == nil {
+				c.Close()
+				mu.Lock()
+				usable++
+				mu.Unlock()
+			}
+		}()
 	}
-	z.s.SetNodes(nodes)
+	wg.Wait()
+	_, err := vault.CloudKey(z.s.Dir)
+	return map[string]any{"nodes": len(ns), "usable": usable, "identity": err == nil}
+}
+
+func (z ZKAPI) store() (*zk.Store, error) {
+	if z.s.Key == nil {
+		k, err := vault.CloudKey(z.s.Dir)
+		if err != nil {
+			return nil, fmt.Errorf("this device doesn't carry your identity, so it can't open your cloud: add it from a device that does, or restore your backup on it")
+		}
+		z.s.Key = k
+	}
+	nodes := z.nodes()
+	if len(nodes) == 0 {
+		z.s.SetNodes(nil) // so storage offered again counts as new (what was there is gone)
+		return nil, ErrNoStorage
+	}
+	if z.s.SetNodes(nodes) {
+		// A machine stopped (or started) offering storage: rebuild what it
+		// held elsewhere, drop what can't be.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		_, err := z.s.Reconcile(ctx)
+		cancel()
+		if err != nil && !strings.Contains(err.Error(), "no node took") {
+			return nil, err
+		}
+	}
 	return z.s, nil
 }
+
+// ErrNoStorage: nobody offers this device storage (right now).
+var ErrNoStorage = errors.New("no storage yet: nobody offers you storage (a machine's owner offers it under Machines)")
 
 func (z ZKAPI) List() (any, error) {
 	s, err := z.store()

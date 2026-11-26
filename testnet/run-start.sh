@@ -79,5 +79,13 @@ docker run -d --name "$P-pc" --network "$NET" --cap-add NET_ADMIN --device /dev/
 eventually "the PC reaches the founder" 90 docker exec "$P-pc" ping -c1 -W2 10.44.0.1
 
 echo
+echo "=== he sets up the PC from his laptop ==="
+eventually "storage on the PC, offered from the laptop" 60 api founder PUT /machines/rafe-pc/manage/offers/storage '{"gb":1}'
+check "the PC offers it" yes bash -c "docker exec $P-pc curl -sf --unix-socket /state/agent.sock http://agent/offers | jq -e '.storage.gb == 1'"
+check "the laptop sees it there" yes bash -c "docker exec $P-founder curl -sf --unix-socket /state/agent.sock http://agent/machines/rafe-pc/manage/offers | jq -e '.storage.gb == 1'"
+check "but not what isn't an offer (its identity)" no api founder POST /machines/rafe-pc/manage/identity/backup '{}'
+check "mara can't set up his PC" no api mara PUT /machines/rafe-pc/manage/offers/storage '{"gb":2}'
+
+echo
 echo "=== results: $PASS passed, $FAIL failed ==="
 [ "$FAIL" = 0 ]

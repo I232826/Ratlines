@@ -46,7 +46,9 @@ type PairJoin struct {
 	SealKey string `json:"seal_key,omitempty"`
 	// OwnerKey: an invited friend's own new owner key (public).
 	OwnerKey string `json:"owner_key,omitempty"`
-	MAC      string `json:"mac"` // HMAC with the QR secret (pkg/pair)
+	// Mobile: the device is a phone or tablet (its certificate says so).
+	Mobile bool   `json:"mobile,omitempty"`
+	MAC    string `json:"mac"` // HMAC with the QR secret (pkg/pair)
 }
 
 // PairResult is what the new device gets back.

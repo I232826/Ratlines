@@ -158,6 +158,9 @@ fun MachineScreen(vm: RatVM, name: String, back: () -> Unit) {
             Text(name, style = MaterialTheme.typography.headlineMedium)
             Dim(listOfNotNull(if (d.optBoolean("mine")) "yours" else d.optString("owner").substringBefore(" #").ifEmpty { null }?.let { "$it's" }, d.optString("mesh_ip").ifEmpty { null }).joinToString(" · "))
         }
+        if (d.optBoolean("mine") && !d.optBoolean("self")) item {
+            Dim("What it offers is set up from one of your computers. Your machines don't take that from phones, so a lost phone can't change them.")
+        }
         if (play != null) item { PlayCard(vm, play, d) { booking = true } }
         if (play != null) {
             val bs = play.optJSONArray("bookings").objects()

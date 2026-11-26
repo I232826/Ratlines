@@ -165,6 +165,16 @@ echo "=== withdrawing ==="
 check "withdraw the offer" yes api srv PUT /offers/storage 'null'
 eventually "srv's storage port closes" 20 sh -c "! docker exec $P-alice curl -s -m 2 -o /dev/null http://10.44.0.1:7174/health"
 eventually "alice's cloud has no storage again" 30 nocloud alice
+eventually "what others kept on srv is deleted" 20 docker exec "$P-srv" sh -c '! test -e /state/storage'
+check "her app sees no usable storage" yes sh -c "docker exec $P-alice curl -sf --unix-socket /state/agent.sock http://agent/zk/storage | jq -e '.usable == 0'"
+
+echo
+echo "=== offered again: no ghosts ==="
+check "srv offers storage again" yes api srv PUT /offers/storage '{"gb":1,"for":["login:alice","login:bob"]}'
+eventually "alice's storage is usable again" 60 sh -c "docker exec $P-alice curl -sf --unix-socket /state/agent.sock http://agent/zk/storage | jq -e '.usable == 1'"
+emptylist() { docker exec "$P-alice" curl -sf --unix-socket /state/agent.sock http://agent/zk/files | jq -e 'length == 0'; }
+eventually "her list doesn't show files that are gone" 60 emptylist
+check "and she stores a new one" yes put alice again.txt 1000
 
 echo
 echo "=== results: $PASS passed, $FAIL failed ==="

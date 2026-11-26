@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"errors"
+	"slices"
 	"strings"
 
 	"context"
@@ -38,6 +40,25 @@ type Siblings struct {
 	asks     map[string]func(device, arg string) any
 	opens    map[string]func(c *cert.Certificate, arg string) (any, int)
 	replays  coord.ReplayCache
+	// Manage is this machine's own agent API: the owner's other devices
+	// (not phones) configure what it offers through it (manageable).
+	Manage http.Handler
+}
+
+// manageable is what the owner may set up on this machine from another
+// device of theirs: its offers and who may use them.
+func manageable(method, path string) bool {
+	switch {
+	case method == http.MethodGet && (path == "/offers" || path == "/resources" || path == "/status"):
+		return true
+	case method == http.MethodPut && slices.Contains([]string{"/offers/storage", "/offers/containers", "/offers/play", "/offers/compute"}, path):
+		return true
+	case method == http.MethodPost && (path == "/offers" || path == "/grants"):
+		return true
+	case method == http.MethodDelete && (strings.HasPrefix(path, "/offers/") || strings.HasPrefix(path, "/grants/")):
+		return true
+	}
+	return false
 }
 
 // Open serves prefix+arg to any device of the network (not only the
@@ -108,6 +129,20 @@ func (s *Siblings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "only your own devices", http.StatusForbidden)
 		return
 	}
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/sibling/manage"); ok && s.Manage != nil {
+		switch {
+		case c.Mobile:
+			http.Error(w, "your machines don't take configuration from phones", http.StatusForbidden)
+		case !manageable(r.Method, rest):
+			http.Error(w, "that isn't configured from other devices", http.StatusForbidden)
+		default:
+			r2 := r.Clone(r.Context())
+			r2.URL.Path, r2.URL.RawPath, r2.RequestURI = rest, "", ""
+			s.Logger.Info("configured from another of your devices", "device", c.Name, "what", r.Method+" "+rest)
+			s.Manage.ServeHTTP(w, r2)
+		}
+		return
+	}
 	s.mu.Lock()
 	fn := s.handlers[r.URL.Path]
 	var ask func(string, string) any
@@ -146,6 +181,25 @@ func (s *Siblings) Serve(ctx context.Context) {
 		go func() { <-ctx.Done(); hs.Close() }()
 		hs.Serve(l)
 	}
+}
+
+// Manage forwards one request to another device of the owner's agent
+// API (manageable paths only; that device checks).
+func (s *Siblings) ManageRemote(ctx context.Context, device, method, path string, body []byte) (*http.Response, error) {
+	me := s.owner()
+	nw := s.N.Network()
+	d, ok := nw.Device(device)
+	switch {
+	case me == "" || s.Peer == nil:
+		return nil, errors.New("this device has no identity to ask with")
+	case !ok || d.Owner != me:
+		return nil, fmt.Errorf("%s isn't one of your machines", device)
+	case d.MeshIP == "" || nw.IsCutOff(d.PublicKey):
+		return nil, fmt.Errorf("%s can't be reached", device)
+	case s.Peer.DeviceCert() != nil && s.Peer.DeviceCert().Mobile:
+		return nil, errors.New("your machines don't take configuration from phones")
+	}
+	return s.Peer.PeerRequest(ctx, method, "http://"+net.JoinHostPort(d.MeshIP, strconv.Itoa(SiblingPort))+"/v1/sibling/manage"+path, body)
 }
 
 // Each calls fn with what every other device of the owner serves at path

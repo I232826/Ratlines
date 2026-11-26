@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -152,7 +153,6 @@ func (h *StorageHost) Run(ctx context.Context) {
 		if srv != nil {
 			srv.Close()
 			srv = nil
-			h.Logger.Info("storage offer withdrawn")
 		}
 	}
 	defer stop()
@@ -161,6 +161,9 @@ func (h *StorageHost) Run(ctx context.Context) {
 		ip := h.N.Status().MeshIP
 		if off == nil || ip == "" || (srv != nil && off.GB != gb) {
 			stop()
+		}
+		if off == nil {
+			h.clear() // withdrawn: what others kept here goes
 		}
 		if off != nil && ip != "" && srv == nil {
 			st, err := blobstore.NewOffered(filepath.Join(h.Dir, "storage"), h.who, int64(off.GB)<<30, h.perPerson)
@@ -179,6 +182,21 @@ func (h *StorageHost) Run(ctx context.Context) {
 		}
 		sleepCtx(ctx, 5*time.Second)
 	}
+}
+
+// clear deletes what others kept here, once the owner withdrew the
+// offer (their devices rebuild it elsewhere where they can).
+func (h *StorageHost) clear() {
+	dir := filepath.Join(h.Dir, "storage")
+	if _, err := os.Stat(dir); err != nil {
+		return
+	}
+	h.store = nil
+	if err := os.RemoveAll(dir); err != nil {
+		h.Logger.Warn("storage withdrawn, but its pieces stay", "err", err)
+		return
+	}
+	h.Logger.Info("storage offer withdrawn: what others kept here is deleted")
 }
 
 // StorageNodes are the storage nodes this device may use: machines whose

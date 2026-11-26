@@ -198,6 +198,15 @@ func (oc OwnerCert) verify(ta TrustAnchors, depth int) error {
 // SignDeviceCert certifies one of the owner's devices with the owner key.
 // Roles must be among those the owner certificate allows.
 func SignDeviceCert(name, wgPubKey, deviceSigningKey string, roles []string, expiresAt time.Time, oc OwnerCert, ownerKey *SigningIdentity) (Certificate, error) {
+	return signDevice(name, wgPubKey, deviceSigningKey, roles, expiresAt, oc, ownerKey, false)
+}
+
+// SignMobileCert is SignDeviceCert for a phone or tablet (marked Mobile).
+func SignMobileCert(name, wgPubKey, deviceSigningKey string, roles []string, expiresAt time.Time, oc OwnerCert, ownerKey *SigningIdentity) (Certificate, error) {
+	return signDevice(name, wgPubKey, deviceSigningKey, roles, expiresAt, oc, ownerKey, true)
+}
+
+func signDevice(name, wgPubKey, deviceSigningKey string, roles []string, expiresAt time.Time, oc OwnerCert, ownerKey *SigningIdentity, mobile bool) (Certificate, error) {
 	if ownerKey.PublicKeyHex() != oc.Key {
 		return Certificate{}, fmt.Errorf("cert: that's not the key the owner certificate names")
 	}
@@ -212,7 +221,7 @@ func SignDeviceCert(name, wgPubKey, deviceSigningKey string, roles []string, exp
 	}
 	// The delegation is part of what the owner signs.
 	d := oc
-	c.Delegation = &d
+	c.Delegation, c.Mobile = &d, mobile
 	payload, err := json.Marshal(c.payload())
 	if err != nil {
 		return Certificate{}, err

@@ -153,12 +153,12 @@ func joinOwnP2P(ctx context.Context, code pair.Code, name, stateDir, wgKey, sign
 	if err != nil {
 		return err
 	}
-	res, err := pair.JoinOwnP2P(ctx, node, code, name, wgKey, signingKey, seal.Public())
+	res, err := pair.JoinOwnP2P(ctx, node, code, name, wgKey, signingKey, seal.Public(), false)
 	node.Close()
 	if err != nil {
 		return fmt.Errorf("\n%w", err)
 	}
-	c, err := pair.FinishOwn(stateDir, seal, res, name, wgKey, signingKey, nil)
+	c, err := pair.FinishOwn(stateDir, seal, res, name, wgKey, signingKey, nil, false)
 	if err != nil {
 		return fmt.Errorf("\n%w", err)
 	}

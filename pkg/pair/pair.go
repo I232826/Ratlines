@@ -142,7 +142,11 @@ func (c Code) mac(parts ...string) string {
 
 // JoinMAC authenticates a join request.
 func (c Code) JoinMAC(j coord.PairJoin) string {
-	return c.mac("join", j.Name, j.WireGuardKey, j.SigningKey, strings.Join(j.Roles, ","), j.SealKey, j.OwnerKey)
+	parts := []string{"join", j.Name, j.WireGuardKey, j.SigningKey, strings.Join(j.Roles, ","), j.SealKey, j.OwnerKey}
+	if j.Mobile {
+		parts = append(parts, "mobile")
+	}
+	return c.mac(parts...)
 }
 
 // ResultMAC authenticates the certificate the main device approved, and
@@ -165,7 +169,11 @@ func (c Code) InviteMAC(oc cert.OwnerCert) string {
 // mesh address.
 // sealKey (pkg/vault) receives the owner's identity; "" asks for none.
 func Join(ctx context.Context, code Code, name, wgKey, signingKey, sealKey string, roles []string) (coord.PairResult, error) {
-	j := coord.PairJoin{Name: name, WireGuardKey: wgKey, SigningKey: signingKey, Roles: roles, SealKey: sealKey}
+	return JoinAs(ctx, code, coord.PairJoin{Name: name, WireGuardKey: wgKey, SigningKey: signingKey, Roles: roles, SealKey: sealKey})
+}
+
+// JoinAs is Join with the request filled in (Mobile for a phone).
+func JoinAs(ctx context.Context, code Code, j coord.PairJoin) (coord.PairResult, error) {
 	j.MAC = code.JoinMAC(j)
 	body, _ := json.Marshal(j)
 	base := code.Coordinator + "/v1/pair/" + code.ID()
@@ -206,7 +214,7 @@ func Join(ctx context.Context, code Code, name, wgKey, signingKey, sealKey strin
 		if !hmac.Equal([]byte(res.MAC), []byte(code.ResultMAC(res.Cert, res.Identity))) {
 			return res, errors.New("pair: the answer isn't from the device that showed the code")
 		}
-		if res.Cert.PublicKey != wgKey || res.Cert.SigningKey != signingKey || res.Cert.Name != name {
+		if res.Cert.PublicKey != j.WireGuardKey || res.Cert.SigningKey != j.SigningKey || res.Cert.Name != j.Name {
 			return res, errors.New("pair: the certificate is for another device")
 		}
 		return res, nil
@@ -384,7 +392,11 @@ func (m Main) Approve(ctx context.Context, code Code, j coord.PairJoin, roles []
 	if len(roles) == 0 {
 		return "", errors.New("pair: which roles should the device have?")
 	}
-	c, err := cert.SignDeviceCert(j.Name, j.WireGuardKey, j.SigningKey, roles, time.Time{}, m.Owner.Cert, m.Owner.Key)
+	sign := cert.SignDeviceCert
+	if j.Mobile {
+		sign = cert.SignMobileCert
+	}
+	c, err := sign(j.Name, j.WireGuardKey, j.SigningKey, roles, time.Time{}, m.Owner.Cert, m.Owner.Key)
 	if err != nil {
 		return "", err
 	}
