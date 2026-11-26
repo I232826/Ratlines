@@ -701,8 +701,8 @@ func (e *Engine) prepare() (Prepared, error) {
 			}
 		}
 	}
-	routes = append(routes, e.prepareExtras()...) // the phone's other networks
-	s.routes = routes
+	s.routes = routes                                                       // the first network's (what "state" compares)
+	routes = append(append([]string(nil), routes...), e.prepareExtras()...) // and the phone's other networks
 	return Prepared{Name: cfg.Name, Mode: mode, MeshIP: me.MeshIP, Prefix: meshPrefix, Route: route.String(), Routes: routes,
 		Exit: slices.Contains(routes, "0.0.0.0/0"), MTU: mesh.DefaultMTU}, nil
 }

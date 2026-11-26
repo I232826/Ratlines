@@ -183,15 +183,25 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     fun joinCancel() = act(busy = false) { io { Core.op("join.cancel") } }
 
     /** Joins another network as the same person, next to this one. */
-    fun joinAlso(code: String, name: String) = act(busy = false) {
+    fun joinAlso(code: String, name: String) {
+        if (_joining.value) return
+        _pairCode.value = "" // the dialog closes at once; the join runs on
         _joining.value = true
-        try {
-            val r = io { Core.op("join.also") { put("code", code.trim()); put("name", name.trim()) } } as? JSONObject
-            _pairCode.value = ""
-            loadNetworks()
-            notify("In network ${r?.optString("network") ?: "B"} too. Connect again to reach it.")
-        } finally {
-            _joining.value = false
+        notify("Joining the network…")
+        act(busy = false) {
+            try {
+                val r = io { Core.op("join.also") { put("code", code.trim()); put("name", name.trim()) } } as? JSONObject
+                loadNetworks()
+                notify("In network ${r?.optString("network") ?: "B"} too")
+                // Connected: again, with the new network on the same VPN.
+                if (vpn.value is RatlinesVpn.State.On) {
+                    disconnect()
+                    delay(1500)
+                    connect()
+                }
+            } finally {
+                _joining.value = false
+            }
         }
     }
 
@@ -199,7 +209,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     val networks: StateFlow<List<JSONObject>> = _networks
 
     fun loadNetworks() = act(busy = false) {
-        val a = io { Core.op("networks") } as? org.json.JSONArray ?: return@act
+        val a = io { Core.op("networks") } as? JSONArray ?: return@act
         _networks.value = (0 until a.length()).map { a.getJSONObject(it) }
     }
 
@@ -240,6 +250,8 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         try {
             val (code, body) = io { Core.api("GET", "/status") }
             if (code == 200 && body is JSONObject) _status.value = parseStatus(body)
+            val a = io { Core.op("networks") } as? JSONArray
+            if (a != null) _networks.value = (0 until a.length()).map { a.getJSONObject(it) }
         } catch (_: Exception) {
         }
     }

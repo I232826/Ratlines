@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"testing"
+	"time"
 
 	"golang.zx2c4.com/wireguard/tun"
 )
@@ -65,6 +66,19 @@ func TestTUNMux(t *testing.T) {
 	b.Write([][]byte{tcpPacket("10.101.0.5", "10.101.0.10")}, 0)
 	if p := <-f.written; netip.AddrFrom4([4]byte(p[12:16])).String() != "10.101.0.5" {
 		t.Fatal("write didn't reach the TUN")
+	}
+	// Closing a network's port lets its reader go at once (no deadlock
+	// when the phone disconnects).
+	done := make(chan error, 1)
+	go func() { _, err := b.Read([][]byte{make([]byte, 2000)}, []int{0}, 0); done <- err }()
+	b.Close()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("read after close")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a closed port's reader stays stuck")
 	}
 	close(f.out)
 }

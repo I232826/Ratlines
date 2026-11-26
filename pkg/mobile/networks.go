@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"ratlines/pkg/agent"
@@ -36,6 +37,8 @@ import (
 // destination (mesh.TUNMux).
 
 const netLetters = "bcdefghijklmnop"
+
+var joiningAlso sync.Mutex
 
 type extraNet struct {
 	letter, dir string
@@ -71,6 +74,10 @@ func (e *Engine) extraDirs() [][2]string {
 // joinAlso takes an invite into another network, as the person this phone
 // carries (op "join.also").
 func (e *Engine) joinAlso(codeText, name string) (any, error) {
+	if !joiningAlso.TryLock() {
+		return nil, errors.New("it's joining a network already")
+	}
+	defer joiningAlso.Unlock()
 	code, err := pair.Parse(codeText)
 	if err != nil {
 		return nil, err
@@ -153,7 +160,7 @@ func (e *Engine) joinAlso(codeText, name string) (any, error) {
 		return fail(err)
 	}
 	e.logger.Info("joined another network", "letter", letter, "as", oc.OwnerName)
-	return map[string]string{"network": strings.ToUpper(letter), "range": localRange(letter).String()}, nil
+	return map[string]string{"network": string(rune('A' + len(e.extraDirs()))), "range": localRange(letter).String()}, nil
 }
 
 // prepareExtras gets the other networks ready (their sources and this
@@ -172,10 +179,14 @@ func (e *Engine) prepareExtras() []string {
 		if err != nil {
 			continue
 		}
+		if len(cfg.P2P.Listen) == 0 {
+			// The first network has libp2p's usual port: a free one here.
+			cfg.P2P.Listen = []string{"/ip4/0.0.0.0/tcp/0", "/ip6/::/tcp/0"}
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		src, closeSrc, rt, err := agent.BuildSource(ctx, agent.SourceOptions{
 			P2P: cfg.P2P, Name: cfg.Name, StateDir: dir, Iface: "tun-" + letter, Bluetooth: "off", ID: id,
-		}, e.logger)
+		}, e.logger.With("network", strings.ToUpper(letter)))
 		if err != nil {
 			cancel()
 			e.logger.Warn("network", "letter", letter, "err", err)
@@ -198,7 +209,20 @@ func (e *Engine) startExtras(mux *mesh.TUNMux) {
 	e.mu.Lock()
 	nets := e.extras
 	e.mu.Unlock()
+	e.mu.Lock()
+	host := ""
+	if e.sess != nil {
+		host = e.sess.meshIP
+	}
+	e.mu.Unlock()
 	for _, x := range nets {
+		// One VPN address for all: the phone's address in the first
+		// network stands for its address in this one.
+		if h, err := netip.ParseAddr(host); err == nil {
+			if s, err := netip.ParseAddr(x.cfg.P2P.MeshIP); err == nil {
+				x.m.Host, x.m.Self = h, s
+			}
+		}
 		dev, err := mesh.NewTUNDeviceMapped(mux.Port(x.m.Local), x.m)
 		if err != nil {
 			e.logger.Warn("network", "letter", x.letter, "err", err)
@@ -213,7 +237,7 @@ func (e *Engine) startExtras(mux *mesh.TUNMux) {
 		x.node = node.New(node.Config{
 			DeviceName: x.cfg.Name, InterfaceName: "tun-" + x.letter, ListenPort: port, MeshCIDR: 16,
 			SyncInterval: 15 * time.Second, Filter: dev.Filter(), Map: &m,
-		}, x.id, x.src, dev.Link("tun-"+x.letter), dev.Configurator(), e.logger)
+		}, x.id, x.src, dev.Link("tun-"+x.letter), dev.Configurator(), e.logger.With("network", strings.ToUpper(x.letter)))
 		if tr := agent.RelayTransport(x.ctx, x.src, e.logger); tr != nil {
 			x.fwd = relay.NewForwarder(port, tr, x.node.IsPeer, e.logger)
 			x.node.SetRelay(x.fwd)
@@ -254,16 +278,28 @@ func (e *Engine) stopExtras() {
 
 // NetworkInfo is one network as op "networks" lists it.
 type NetworkInfo struct {
-	Network string `json:"network"` // A, B, …
-	Range   string `json:"range,omitempty"`
-	MeshIP  string `json:"mesh_ip,omitempty"`
-	Peers   int    `json:"peers"`
-	Online  int    `json:"online"`
+	Network string        `json:"network"` // A, B, … in the order joined
+	ID      string        `json:"id"`      // for op "api": "a", or the folder's letter
+	Range   string        `json:"range,omitempty"`
+	MeshIP  string        `json:"mesh_ip,omitempty"`
+	Peers   int           `json:"peers"`
+	Online  int           `json:"online"`
+	Devices []NetworkPeer `json:"devices,omitempty"`
+	Error   string        `json:"error,omitempty"`
+	Synced  time.Time     `json:"synced,omitempty"`
+}
+
+// NetworkPeer is a peer in another network, as this phone reaches it.
+type NetworkPeer struct {
+	Name    string `json:"name"`
+	MeshIP  string `json:"mesh_ip"`
+	Online  bool   `json:"online"`
+	Relayed bool   `json:"relayed,omitempty"`
 }
 
 // networks lists the phone's networks (op "networks").
 func (e *Engine) networks() []NetworkInfo {
-	out := []NetworkInfo{{Network: "A"}}
+	out := []NetworkInfo{{Network: "A", ID: "a"}}
 	e.mu.Lock()
 	s, nets := e.sess, e.extras
 	e.mu.Unlock()
@@ -281,14 +317,15 @@ func (e *Engine) networks() []NetworkInfo {
 		running[x.letter] = x
 	}
 	for _, ld := range e.extraDirs() {
-		n := NetworkInfo{Network: strings.ToUpper(ld[0]), Range: localRange(ld[0]).String()}
+		n := NetworkInfo{Network: string(rune('A' + len(out))), ID: ld[0], Range: localRange(ld[0]).String()}
 		if x := running[ld[0]]; x != nil && x.node != nil {
 			st := x.node.Status()
-			n.MeshIP, n.Peers = st.MeshIP, len(st.Peers)
+			n.MeshIP, n.Peers, n.Error, n.Synced = st.MeshIP, len(st.Peers), st.LastError, st.LastSync
 			for _, p := range st.Peers {
 				if p.Online {
 					n.Online++
 				}
+				n.Devices = append(n.Devices, NetworkPeer{Name: p.Name, MeshIP: p.MeshIP, Online: p.Online, Relayed: p.Relayed})
 			}
 		}
 		out = append(out, n)

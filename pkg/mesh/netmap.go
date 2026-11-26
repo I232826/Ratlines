@@ -12,6 +12,10 @@ import (
 // statelessly, both ways, and fixes the checksums (IPv4 header, TCP, UDP).
 type NetMap struct {
 	Net, Local netip.Prefix // same length, IPv4
+	// Host and Self: where the OS sends from one address for every network
+	// (Android gives a VPN one), this device's address there (Host) is its
+	// address in this network (Self), both ways.
+	Host, Self netip.Addr
 }
 
 // Valid reports whether the map can be used.
@@ -47,13 +51,16 @@ func swap(a netip.Addr, from, to netip.Prefix) netip.Addr {
 
 // Outbound rewrites a packet this device sends into the network: Local
 // addresses become Net ones.
-func (m NetMap) Outbound(p []byte) { m.rewrite(p, m.Local, m.Net) }
+func (m NetMap) Outbound(p []byte) { m.rewrite(p, m.Local, m.Net, m.Host, m.Self, true) }
 
 // Inbound rewrites a packet the network delivers here: Net addresses
 // become Local ones.
-func (m NetMap) Inbound(p []byte) { m.rewrite(p, m.Net, m.Local) }
+func (m NetMap) Inbound(p []byte) { m.rewrite(p, m.Net, m.Local, m.Self, m.Host, false) }
 
-func (m NetMap) rewrite(p []byte, from, to netip.Prefix) {
+// rewrite maps the prefix (from → to) in both addresses; and this
+// device's own address (own → as), in the source going out, in the
+// destination coming in.
+func (m NetMap) rewrite(p []byte, from, to netip.Prefix, own, as netip.Addr, out bool) {
 	if len(p) < 20 || p[0]>>4 != 4 {
 		return
 	}
@@ -64,6 +71,14 @@ func (m NetMap) rewrite(p []byte, from, to netip.Prefix) {
 	oldSrc, oldDst := [4]byte(p[12:16]), [4]byte(p[16:20])
 	src := swap(netip.AddrFrom4(oldSrc), from, to).As4()
 	dst := swap(netip.AddrFrom4(oldDst), from, to).As4()
+	if own.IsValid() && as.IsValid() {
+		if out && netip.AddrFrom4(oldSrc) == own {
+			src = as.As4()
+		}
+		if !out && netip.AddrFrom4(oldDst) == own {
+			dst = as.As4()
+		}
+	}
 	if src == oldSrc && dst == oldDst {
 		return
 	}

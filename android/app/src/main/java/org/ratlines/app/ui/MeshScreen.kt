@@ -27,6 +27,7 @@ fun MeshScreen(vm: RatVM, onConnect: () -> Unit) {
     val vpn by vm.vpn.collectAsState()
     val st by vm.status.collectAsState()
     val id by vm.identity.collectAsState()
+    val nets by vm.networks.collectAsState()
 
     LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
@@ -75,7 +76,7 @@ fun MeshScreen(vm: RatVM, onConnect: () -> Unit) {
         if (vpn is RatlinesVpn.State.On) item { OwesCard(vm) }
         val peers = st?.peers.orEmpty().sortedWith(compareBy({ !it.online }, { it.name }))
         if (vpn is RatlinesVpn.State.On) {
-            item { Text("Peers · ${peers.count { it.online }} of ${peers.size} connected", style = MaterialTheme.typography.titleMedium) }
+            item { Text((if (nets.size > 1) "Network A · " else "Peers · ") + "${peers.count { it.online }} of ${peers.size} connected", style = MaterialTheme.typography.titleMedium) }
             if (peers.isEmpty()) item { Dim("No peers yet. Devices appear here once your roles give you a tunnel to them.") }
             items(peers, key = { it.name }) { peer ->
                 BfCard {
@@ -88,6 +89,31 @@ fun MeshScreen(vm: RatVM, onConnect: () -> Unit) {
                         if (peer.relayed) Chip("relayed")
                     }
                     Dim(if (peer.online) "↓ ${size(peer.rx)}   ↑ ${size(peer.tx)}" else if (peer.lastHandshake != null) "last seen ${ago(peer.lastHandshake)}" else "never connected")
+                }
+            }
+        }
+        // The phone's other networks: the same you, kept apart.
+        if (vpn is RatlinesVpn.State.On) {
+            for (n in nets.drop(1)) {
+                val devs = n.optJSONArray("devices")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } }.orEmpty()
+                item(key = "net-" + n.optString("id")) {
+                    Column(Modifier.padding(top = 10.dp)) {
+                        Text("Network ${n.optString("network")} · ${devs.count { it.optBoolean("online") }} of ${devs.size} connected",
+                            style = MaterialTheme.typography.titleMedium)
+                        Dim(n.optString("mesh_ip").ifEmpty { "not connected" }.let { "You: $it · its devices are at ${n.optString("range")} here" })
+                    }
+                }
+                items(devs, key = { "net-" + n.optString("id") + it.optString("name") }) { d ->
+                    BfCard {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Dot(d.optBoolean("online"))
+                            Column(Modifier.weight(1f)) {
+                                Text(d.optString("name"), fontWeight = FontWeight.SemiBold)
+                                Dim(d.optString("mesh_ip"))
+                            }
+                            if (d.optBoolean("relayed")) Chip("relayed")
+                        }
+                    }
                 }
             }
         }

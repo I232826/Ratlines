@@ -65,3 +65,26 @@ func TestNetMap(t *testing.T) {
 		t.Fatal("exit traffic broken")
 	}
 }
+
+func TestNetMapOneHostAddress(t *testing.T) {
+	// Android: one VPN address (10.44.0.126, from network A) for all; in
+	// network B this phone is 10.44.0.57, B's devices at 10.103.x here.
+	m := NetMap{Net: netip.MustParsePrefix("10.44.0.0/16"), Local: netip.MustParsePrefix("10.103.0.0/16"),
+		Host: netip.MustParseAddr("10.44.0.126"), Self: netip.MustParseAddr("10.44.0.57")}
+	p := tcpPacket("10.44.0.126", "10.103.0.1")
+	m.Outbound(p)
+	if s, d := netip.AddrFrom4([4]byte(p[12:16])).String(), netip.AddrFrom4([4]byte(p[16:20])).String(); s != "10.44.0.57" || d != "10.44.0.1" {
+		t.Fatalf("out: %s → %s", s, d)
+	}
+	if checksum(p[:20], 0) != 0 || binary.BigEndian.Uint16(p[36:38]) != tcpSum(p) {
+		t.Fatal("checksums")
+	}
+	r := tcpPacket("10.44.0.1", "10.44.0.57")
+	m.Inbound(r)
+	if s, d := netip.AddrFrom4([4]byte(r[12:16])).String(), netip.AddrFrom4([4]byte(r[16:20])).String(); s != "10.103.0.1" || d != "10.44.0.126" {
+		t.Fatalf("in: %s → %s", s, d)
+	}
+	if binary.BigEndian.Uint16(r[36:38]) != tcpSum(r) {
+		t.Fatal("checksum in")
+	}
+}

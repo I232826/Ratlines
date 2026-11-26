@@ -34,7 +34,7 @@ func NewTUNMux(real tun.Device) *TUNMux {
 // Port is a TUN for one network: local is its range here (invalid: the
 // first network, which gets whatever no other range holds).
 func (m *TUNMux) Port(local netip.Prefix) tun.Device {
-	p := &muxPort{m: m, local: local, in: make(chan []byte, 256), events: make(chan tun.Event, 1)}
+	p := &muxPort{m: m, local: local, in: make(chan []byte, 256), events: make(chan tun.Event, 1), done: make(chan struct{})}
 	p.events <- tun.EventUp
 	if !local.IsValid() {
 		m.main = p
@@ -86,6 +86,8 @@ type muxPort struct {
 	local  netip.Prefix
 	in     chan []byte
 	events chan tun.Event
+	once   sync.Once
+	done   chan struct{} // closed: this network's WireGuard stopped
 }
 
 func (p *muxPort) File() *os.File { return nil }
@@ -99,6 +101,8 @@ func (p *muxPort) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 		sizes[0] = copy(bufs[0][offset:], pkt)
 		return 1, nil
 	case <-p.m.closed:
+		return 0, os.ErrClosed
+	case <-p.done:
 		return 0, os.ErrClosed
 	}
 }
@@ -116,7 +120,16 @@ func (p *muxPort) Name() (string, error) {
 }
 func (p *muxPort) Events() <-chan tun.Event { return p.events }
 func (p *muxPort) BatchSize() int           { return 1 }
-func (p *muxPort) Close() error             { return nil }
+
+// Close stops this port; the first network's closes the TUN too (the
+// others have stopped by then).
+func (p *muxPort) Close() error {
+	p.once.Do(func() { close(p.done) })
+	if p == p.m.main {
+		return p.m.real.Close()
+	}
+	return nil
+}
 
 // NewTUNDeviceMapped runs wireguard-go on t for a network with its own
 // local range here: the filter sees local addresses, WireGuard the
