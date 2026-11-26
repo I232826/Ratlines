@@ -243,6 +243,8 @@ type ZKControl interface {
 	// Storage is how many machines offer this device storage, and how
 	// many of them answer right now.
 	Storage(ctx context.Context) any
+	// Nodes are the storage machines this device may use here.
+	Nodes() []string
 }
 
 // CreditsControl is prepaid credits.
@@ -753,6 +755,13 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusAccepted, s.PlaySetup.State())
+	})
+	mux.HandleFunc("GET /zk/nodes", func(w http.ResponseWriter, r *http.Request) {
+		if s.ZK == nil {
+			writeJSON(w, http.StatusOK, []string{})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.ZK.Nodes())
 	})
 	mux.HandleFunc("GET /zk/storage", func(w http.ResponseWriter, r *http.Request) {
 		if s.ZK == nil {

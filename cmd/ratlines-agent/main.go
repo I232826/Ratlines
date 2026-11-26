@@ -593,7 +593,14 @@ func main() {
 	}
 	api.Identity = idAPI
 	api.PlaySetup = playSetupAPI{s: &agent.PlaySetup{Dir: dir, Logger: logger}, user: *sbUser}
-	zkAPI := agent.NewZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second), func() []string { return agent.StorageNodes(n) })
+	found := func() []string { return agent.StorageNodes(n) }
+	if *localRange == "" {
+		// The first network's agent keeps the one private cloud, on storage
+		// from the device's other networks too.
+		others := agent.OtherNetworksNodes(filepath.Dir(controlSocket(dir, *ctlSocket)))
+		found = func() []string { return append(agent.StorageNodes(n), others()...) }
+	}
+	zkAPI := agent.NewZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second), found)
 	api.ZK = zkAPI
 	go zkAPI.Keep(ctx, logger)
 	resources = agent.NewResources(ctx, n, src, dir)

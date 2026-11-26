@@ -87,6 +87,11 @@ class Settings:
 SETTINGS = None
 
 
+def main_socket():
+    """The first network's agent: it keeps the one private cloud."""
+    return networks()[0][1]
+
+
 def networks():
     """The networks this machine is in: (letter, control socket). The
     first is the main agent's; each further one runs as its own service
@@ -155,7 +160,7 @@ def zk_upload(path, progress):
     """Streams a file into the zero-knowledge cloud through the agent."""
     name = os.path.basename(path)
     size = os.path.getsize(path)
-    conn = UnixHTTPConnection(SETTINGS.socket_path(), timeout=1800)
+    conn = UnixHTTPConnection(main_socket(), timeout=1800)
     try:
         conn.putrequest("POST", "/zk/files?name=" + urllib.parse.quote(name))
         conn.putheader("Content-Length", str(size))
@@ -177,7 +182,7 @@ def zk_upload(path, progress):
 
 
 def zk_download(name, size, dest, progress):
-    conn = UnixHTTPConnection(SETTINGS.socket_path(), timeout=1800)
+    conn = UnixHTTPConnection(main_socket(), timeout=1800)
     tmp = dest + ".part"
     try:
         conn.request("GET", "/zk/files/" + urllib.parse.quote(name, safe=""))
@@ -895,7 +900,8 @@ class FilesPage(Page):
     def __init__(self, win):
         super().__init__(win)
         self.widget, self.box = page_scaffold("Files", "Your private cloud: encrypted on your devices with your identity's key, "
-                                                       "spread over the machines that offer storage. They hold pieces they can't read.")
+                                                       "spread over the machines that offer you storage, in all your networks. "
+                                                       "They hold pieces they can't read.")
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.box.append(self.body)
         self.busy = False
@@ -905,10 +911,10 @@ class FilesPage(Page):
             return
 
         def load():
-            st = agent("GET", "/zk/storage") or {}
+            st = agent_at(main_socket(), "GET", "/zk/storage") or {}
             if not st.get("usable"):
                 return st, None
-            return st, agent("GET", "/zk/files") or []
+            return st, agent_at(main_socket(), "GET", "/zk/files") or []
         run(load, lambda r: self.show(r[1], r[0]), self.fail)
 
     def show(self, zk, st=None):
@@ -954,7 +960,7 @@ class FilesPage(Page):
             dl.connect("clicked", lambda _b, f=f: self.pick_zk_download(f))
             rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Delete")
             rm.add_css_class("flat")
-            rm.connect("clicked", lambda _b, f=f: run(lambda: agent("DELETE", "/zk/files/" + urllib.parse.quote(f["name"], safe="")),
+            rm.connect("clicked", lambda _b, f=f: run(lambda: agent_at(main_socket(), "DELETE", "/zk/files/" + urllib.parse.quote(f["name"], safe="")),
                                                       lambda _r: self.done(f"Deleted {f['name']}"), lambda m, _s: self.win.toast(m)))
             row.add_suffix(dl)
             row.add_suffix(rm)

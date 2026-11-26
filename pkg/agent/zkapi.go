@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -188,5 +190,43 @@ func (z ZKAPI) Keep(ctx context.Context, logger *slog.Logger) {
 		default:
 			logger.Info("cloud check: every piece where it should be", "pieces", rep.Pieces)
 		}
+	}
+}
+
+// Nodes is GET /zk/nodes: the storage machines this device may use in
+// this network (as this device reaches them).
+func (z ZKAPI) Nodes() []string { return append(append([]string(nil), z.static...), z.found()...) }
+
+// OtherNetworksNodes are the storage machines this device may use in its
+// other networks (their agents' control sockets in runDir: b.sock, …),
+// so one private cloud spans them all. Asked at most every 30 seconds.
+func OtherNetworksNodes(runDir string) func() []string {
+	var mu sync.Mutex
+	var cached []string
+	var at time.Time
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Since(at) < 30*time.Second {
+			return cached
+		}
+		at = time.Now()
+		cached = nil
+		socks, _ := filepath.Glob(filepath.Join(runDir, "[b-p].sock"))
+		for _, sock := range socks {
+			c := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+				}}}
+			resp, err := c.Get("http://agent/zk/nodes")
+			if err != nil {
+				continue
+			}
+			var l []string
+			json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&l)
+			resp.Body.Close()
+			cached = append(cached, l...)
+		}
+		return cached
 	}
 }

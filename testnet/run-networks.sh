@@ -68,13 +68,21 @@ check "one cloud key in both" yes bash -c "docker run --rm -v '$WORK/carol:/stat
 docker run --rm -v "$WORK/carol:/state" "$IMAGE" sh -c 'jq ".listen = [\"/ip4/0.0.0.0/tcp/4002\"]" /state/b/p2p.json > /tmp/p && cp /tmp/p /state/b/p2p.json'
 docker run -d --name "$P-carol" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/carol:/state" "$IMAGE" sh -c \
   "ratlines-agent -name carol-pc -state-dir /state/a -p2p-config /state/a/p2p.json -iface ratA -port 51820 -advertise $P-carol:51820 -sync-interval 3s & \
-   ratlines-agent -name carol-pc -state-dir /state/b -p2p-config /state/b/p2p.json -iface ratB -port 51821 -advertise $P-carol:51821 -local-range 10.101.0.0/16 -sync-interval 3s & wait" >/dev/null
+   ratlines-agent -name carol-pc -state-dir /state/b -p2p-config /state/b/p2p.json -iface ratB -port 51821 -advertise $P-carol:51821 -local-range 10.101.0.0/16 -control-socket /state/a/b.sock -sync-interval 3s & wait" >/dev/null
 eventually "carol reaches alice (A, at 10.44.0.1)" 90 docker exec "$P-carol" ping -c1 -W2 10.44.0.1
 eventually "carol reaches bob (B, at 10.101.0.1 on her machine)" 90 docker exec "$P-carol" ping -c1 -W2 10.101.0.1
-check "in her B view bob is at 10.101.0.1" yes bash -c "docker exec $P-carol curl -sf --unix-socket /state/b/agent.sock http://agent/devices | jq -e '.[] | select(.name==\"bob\") | .mesh_ip == \"10.101.0.1\"'"
+check "in her B view bob is at 10.101.0.1" yes bash -c "docker exec $P-carol curl -sf --unix-socket /state/a/b.sock http://agent/devices | jq -e '.[] | select(.name==\"bob\") | .mesh_ip == \"10.101.0.1\"'"
 CBIP=$(docker run --rm -v "$WORK/carol:/state" "$IMAGE" jq -r .mesh_ip /state/b/p2p.json)
 eventually "bob reaches carol at her B address ($CBIP)" 60 docker exec "$P-bob" ping -c1 -W2 "$CBIP"
 check "she reaches both at once (A again)" yes docker exec "$P-carol" ping -c1 -W2 10.44.0.1
+
+echo
+echo "=== one private cloud across both ==="
+check "bob offers storage in B" yes api bob /state PUT /offers/storage '{"gb":1,"for":["*"]}'
+eventually "carol's cloud (kept by her A agent) finds bob's storage" 90 bash -c "docker exec $P-carol curl -sf --unix-socket /state/a/agent.sock http://agent/zk/storage | jq -e '.usable >= 1'"
+check "she stores a file there" yes docker exec "$P-carol" sh -c "echo 'across networks' > /tmp/x.txt && curl -sf --unix-socket /state/a/agent.sock -X POST --data-binary @/tmp/x.txt 'http://agent/zk/files?name=x.txt'"
+check "and gets it back" yes bash -c "docker exec $P-carol curl -sf --unix-socket /state/a/agent.sock http://agent/zk/files/x.txt | grep -q 'across networks'"
+check "its pieces are on bob's machine" yes bash -c "[ \$(docker exec $P-bob sh -c 'find /state/storage/blobs -type f | wc -l') -gt 0 ]"
 
 echo
 echo "=== the networks stay apart ==="
