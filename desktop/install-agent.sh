@@ -7,12 +7,16 @@
 #   sudo desktop/install-agent.sh                            keep what this machine has (p2p.json, or
 #                                                            --coordinator URL with a certificate)
 #
+# --public ADDRESS: this machine is reachable from the internet at ADDRESS
+# (your router forwards TCP+UDP 4001 and UDP 51820 to it): it then
+# helps others find each other, and they reach it directly.
+#
 # The agent comes from --agent FILE, or is built here (needs Go).
 # The desktop app: desktop/install.sh, as yourself.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 STATE=/var/lib/ratlines
-AGENT=""; START=""; INVITE=""; COORD=""
+AGENT=""; START=""; INVITE=""; COORD=""; PUBLIC=""
 DEVICE="$(hostname -s 2>/dev/null || hostname)"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -21,6 +25,7 @@ while [ $# -gt 0 ]; do
     --invite) INVITE=$2; shift ;;
     --coordinator) COORD=$2; shift ;;
     --name) DEVICE=$2; shift ;;
+    --public) PUBLIC=$2; shift ;;
     *) echo "unknown: $1" >&2; exit 2 ;;
   esac
   shift
@@ -45,6 +50,19 @@ elif [ -n "$INVITE" ]; then
 fi
 if [ -s "$STATE/p2p.json" ]; then
   ARGS="-p2p-config $STATE/p2p.json"
+  if [ -n "$PUBLIC" ]; then
+    case "$PUBLIC" in *:*) P="/ip6/$PUBLIC" ;; *[!0-9.]*) P="/dns/$PUBLIC" ;; *) P="/ip4/$PUBLIC" ;; esac
+    T="$(mktemp)"
+    python3 - "$STATE/p2p.json" "$P/tcp/4001" > "$T" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+c["announce"], c["dht_server"] = [sys.argv[2]], True
+print(json.dumps(c, indent=2))
+PY
+    install -m600 "$T" "$STATE/p2p.json"; rm -f "$T"
+    case "$PUBLIC" in *:*) EP="[$PUBLIC]:51820" ;; *) EP="$PUBLIC:51820" ;; esac
+    ARGS="$ARGS -port 51820 -advertise $EP"
+  fi
 elif [ -n "$COORD" ]; then
   ARGS="-coordinator $COORD"
 elif [ -s "$STATE/coordinator" ]; then
@@ -62,6 +80,7 @@ Wants=network-online.target
 
 [Service]
 ExecStart=/usr/local/bin/ratlines-agent -name $DEVICE -state-dir $STATE $ARGS -control-socket /run/ratlines/agent.sock -control-owner $USER_NAME
+RuntimeDirectory=ratlines
 Restart=on-failure
 RestartSec=5
 

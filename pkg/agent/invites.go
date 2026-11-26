@@ -45,6 +45,9 @@ type Invites struct {
 	Src      *coord.HTTPSource // with a coordinator: the meeting point
 	P2P      *InviteNet        // without one: friends' devices come over libp2p
 	Siblings *Siblings         // the owner's other devices know the invites too
+	// Own answers requests to add one of the owner's own devices (set
+	// by Pairing without a coordinator); ok: it was one.
+	Own      func(p2p.InviteRequest) (p2p.InviteAnswer, bool)
 	StateDir string
 	Logger   *slog.Logger
 
@@ -143,6 +146,11 @@ func (iv *Invites) Start(ctx context.Context) {
 
 // answer is a friend's device asking over libp2p.
 func (iv *Invites) answer(req p2p.InviteRequest) p2p.InviteAnswer {
+	if iv.Own != nil {
+		if a, ok := iv.Own(req); ok {
+			return a // one of the owner's own devices (Pairing)
+		}
+	}
 	iv.mu.Lock()
 	defer iv.mu.Unlock()
 	l := iv.load()
@@ -251,11 +259,7 @@ func (iv *Invites) create(ctx context.Context, name string, roles []string, days
 	if iv.P2P != nil {
 		code = pair.NewCode("")
 		code.Invite = true
-		policy, _ := json.Marshal(iv.P2P.Config.Policy)
-		boot := slices.DeleteFunc(append(iv.P2P.Gossip.OwnerAddrs(m.Owner.Cert.Owner), iv.P2P.Config.Bootstrap...), func(a string) bool {
-			return strings.HasPrefix(a, "/ip4/127.") || strings.HasPrefix(a, "/ip6/::1/") // useless to anyone else
-		})
-		code.P2P = &pair.P2PNetwork{NetworkKey: iv.P2P.Config.NetworkKey, Bootstrap: slices.Compact(boot), Anchors: iv.P2P.Config.TrustAnchors, Policy: policy}
+		code.P2P = iv.P2PNetwork(m.Owner.Cert.Owner)
 	} else {
 		if iv.Src == nil {
 			return Invite{}, errors.New("inviting needs the network")
@@ -455,3 +459,18 @@ func (iv *Invites) claimed(device, id string) any {
 	iv.claimedBy[id], iv.claimedAt[id] = device, time.Now()
 	return map[string]bool{"ok": true}
 }
+
+// P2PNetwork is what a new device needs to reach the network without a
+// coordinator: the network key, where owner's devices are, the anchors
+// and the policy.
+func (iv *Invites) P2PNetwork(owner string) *pair.P2PNetwork {
+	policy, _ := json.Marshal(iv.P2P.Config.Policy)
+	boot := slices.DeleteFunc(append(iv.P2P.Gossip.OwnerAddrs(owner), iv.P2P.Config.Bootstrap...), func(a string) bool {
+		return strings.HasPrefix(a, "/ip4/127.") || strings.HasPrefix(a, "/ip6/::1/") // useless to anyone else
+	})
+	slices.Sort(boot)
+	return &pair.P2PNetwork{NetworkKey: iv.P2P.Config.NetworkKey, Bootstrap: slices.Compact(boot), Anchors: iv.P2P.Config.TrustAnchors, Policy: policy}
+}
+
+// FreeIP is a free mesh address next to this device's.
+func (iv *Invites) FreeIP() string { return iv.freeIP() }

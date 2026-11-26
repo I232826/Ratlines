@@ -38,6 +38,9 @@ type P2PConfig struct {
 	// DHTServer makes this node serve DHT queries. Set on always-on
 	// nodes with stable addresses.
 	DHTServer bool `json:"dht_server,omitempty"`
+	// Announce: public addresses forwarded to this device (libp2p
+	// multiaddrs, e.g. /ip4/203.0.113.7/tcp/4001).
+	Announce []string `json:"announce,omitempty"`
 	// MeshIP is this device's address inside the mesh.
 	MeshIP string `json:"mesh_ip"`
 	// Roles this device claims.
@@ -96,6 +99,7 @@ func StartP2P(
 		ListenAddrs: cfg.Listen,
 		Bootstrap:   cfg.Bootstrap,
 		DHTServer:   cfg.DHTServer,
+		Announce:    cfg.Announce,
 	}, logger)
 	if err != nil {
 		return nil, nil, nil, err

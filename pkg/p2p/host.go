@@ -12,7 +12,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/routing"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
-	"github.com/multiformats/go-multiaddr"
+	ma "github.com/multiformats/go-multiaddr"
 )
 
 // Config configures the libp2p host.
@@ -32,6 +32,9 @@ type Config struct {
 	// always-on nodes with stable addresses; leave false on phones and
 	// laptops, which come and go.
 	DHTServer bool
+	// Announce are addresses this node is reachable at besides those it
+	// sees itself (a public address forwarded to it by a router).
+	Announce []string
 }
 
 // Node is a running libp2p host plus its DHT.
@@ -100,6 +103,19 @@ func NewNode(ctx context.Context, cfg Config, logger *slog.Logger) (*Node, error
 	}
 	if len(bootstrap) > 0 {
 		opts = append(opts, libp2p.EnableAutoRelayWithStaticRelays(bootstrap))
+	}
+	if len(cfg.Announce) > 0 {
+		var extra []ma.Multiaddr
+		for _, a := range cfg.Announce {
+			m, err := ma.NewMultiaddr(a)
+			if err != nil {
+				return nil, fmt.Errorf("p2p: announce %q: %w", a, err)
+			}
+			extra = append(extra, m)
+		}
+		opts = append(opts, libp2p.AddrsFactory(func(as []ma.Multiaddr) []ma.Multiaddr {
+			return append(append([]ma.Multiaddr(nil), extra...), as...)
+		}))
 	}
 
 	h, err := libp2p.New(opts...)
@@ -185,11 +201,11 @@ func parsePeers(addrs []string) ([]peer.AddrInfo, error) {
 		if s == "" {
 			continue
 		}
-		ma, err := multiaddr.NewMultiaddr(s)
+		m, err := ma.NewMultiaddr(s)
 		if err != nil {
 			return nil, fmt.Errorf("p2p: bad bootstrap address %q: %w", s, err)
 		}
-		info, err := peer.AddrInfoFromP2pAddr(ma)
+		info, err := peer.AddrInfoFromP2pAddr(m)
 		if err != nil {
 			return nil, fmt.Errorf("p2p: bootstrap address %q must include a peer ID: %w", s, err)
 		}

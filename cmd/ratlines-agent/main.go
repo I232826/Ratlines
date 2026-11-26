@@ -653,6 +653,12 @@ func main() {
 				inv.P2P = &agent.InviteNet{Node: rt.Node, Gossip: rt.Gossip(), Config: rt.Config}
 			}
 			api.Invites = inv
+			if api.Pair == nil && rt != nil {
+				// Adding own devices without a coordinator: over libp2p.
+				pr := &agent.Pairing{StateDir: dir, Invites: inv}
+				pr.Wire()
+				api.Pair = pr.API()
+			}
 			inv.Start(ctx)
 			// The owner's ways out, for all their devices and containers.
 			settings := &agent.Settings{Dir: dir, Siblings: sib}

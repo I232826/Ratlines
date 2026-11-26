@@ -40,8 +40,16 @@ type InviteAnswer struct {
 	// MeshIP is a free address in the network, as the answering device
 	// sees it (nobody hands them out without a coordinator).
 	MeshIP string `json:"mesh_ip,omitempty"`
-	Error  string `json:"error,omitempty"`
+	// Identity: adding one of the owner's own devices, their identity
+	// sealed to it, with the roles the owner gave it.
+	Identity []byte   `json:"identity,omitempty"`
+	Roles    []string `json:"roles,omitempty"`
+	Error    string   `json:"error,omitempty"`
 }
+
+// ErrInviteWaiting: the owner hasn't confirmed the new device yet; ask
+// again.
+const ErrInviteWaiting = "waiting for you to confirm on your other device"
 
 // HandleInvites answers invites with fn.
 func (n *Node) HandleInvites(fn func(InviteRequest) InviteAnswer) {
@@ -77,7 +85,7 @@ func TakeInvite(ctx context.Context, n *Node, addrs []string, req InviteRequest)
 		}
 		if ans.Error != "" {
 			lastErr = errors.New(ans.Error)
-			if ans.Error == ErrInviteUnknown {
+			if ans.Error == ErrInviteUnknown || ans.Error == ErrInviteWaiting {
 				continue // not one of the inviter's devices, or it hasn't heard yet: the next
 			}
 			return ans, lastErr

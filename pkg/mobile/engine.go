@@ -480,6 +480,9 @@ func (e *Engine) join(codeText, name string) (*cert.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
+	if code.Own {
+		return e.joinOwnP2P(ctx, code, strings.TrimSpace(name), k, seal)
+	}
 	res, err := pair.Join(ctx, code, strings.TrimSpace(name), k.WireGuardKey, k.SigningKey, seal.Public(), nil)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -504,6 +507,48 @@ func (e *Engine) join(codeText, name string) (*cert.Certificate, error) {
 	cfg, _ := e.config()
 	cfg.Coordinator, cfg.P2P, cfg.Name = code.Coordinator, nil, c.Name
 	return c, e.saveConfig(cfg)
+}
+
+// joinOwnP2P adds this phone to its owner's devices without a
+// coordinator: it asks their device over libp2p until they confirm,
+// takes the identity that comes and certifies itself.
+func (e *Engine) joinOwnP2P(ctx context.Context, code pair.Code, name string, k Keys, seal *vault.SealKey) (*cert.Certificate, error) {
+	node, err := p2p.NewNode(ctx, p2p.Config{StateDir: e.dir, NetworkKey: code.P2P.NetworkKey, Bootstrap: code.P2P.Bootstrap}, e.logger)
+	if err != nil {
+		return nil, err
+	}
+	res, err := pair.JoinOwnP2P(ctx, node, code, name, k.WireGuardKey, k.SigningKey, seal.Public())
+	node.Close()
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, errors.New("cancelled")
+		}
+		return nil, err
+	}
+	c, err := pair.FinishOwn(e.dir, seal, res, name, k.WireGuardKey, k.SigningKey, func(r []string) []string {
+		if slices.Contains(r, "mobile") {
+			return []string{"mobile"}
+		}
+		return r
+	})
+	if err != nil {
+		return nil, err
+	}
+	raw, _ := json.Marshal(c)
+	if _, err := e.importCert(raw); err != nil {
+		return nil, err
+	}
+	var pol roles.Policy
+	json.Unmarshal(code.P2P.Policy, &pol)
+	meshIP := res.MeshIP
+	if meshIP == "" {
+		meshIP = fmt.Sprintf("10.44.0.%d", 100+mrand.IntN(150))
+	}
+	cfg, _ := e.config()
+	cfg.Name, cfg.Coordinator = name, ""
+	cfg.P2P = &agent.P2PConfig{NetworkKey: code.P2P.NetworkKey, Bootstrap: code.P2P.Bootstrap,
+		MeshIP: meshIP, Roles: c.Roles, Policy: pol, TrustAnchors: code.P2P.Anchors}
+	return &c, e.saveConfig(cfg)
 }
 
 // --- connecting

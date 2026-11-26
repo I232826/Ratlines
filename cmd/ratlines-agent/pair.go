@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"ratlines/pkg/agentapi"
 	"ratlines/pkg/cert"
 	"ratlines/pkg/identity"
+	"ratlines/pkg/p2p"
 	"ratlines/pkg/pair"
 )
 
@@ -98,6 +101,9 @@ func runJoin(codeText, name, stateDir string, roles []string) error {
 	fmt.Printf("Asking to join as %q. Confirm on your other device", name)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
+	if code.Own {
+		return joinOwnP2P(ctx, code, name, stateDir, id.PublicKey.String(), signer.PublicKeyHex(), seal)
+	}
 	res, err := pair.Join(ctx, code, name, id.PublicKey.String(), signer.PublicKeyHex(), seal.Public(), roles)
 	if err != nil {
 		return fmt.Errorf("\n%w", err)
@@ -139,4 +145,41 @@ func agentCall(sock, method, path string, body any) (map[string]any, error) {
 	var out map[string]any
 	json.NewDecoder(resp.Body).Decode(&out)
 	return out, nil
+}
+
+// joinOwnP2P: one of your own devices, without a coordinator.
+func joinOwnP2P(ctx context.Context, code pair.Code, name, stateDir, wgKey, signingKey string, seal *vault.SealKey) error {
+	node, err := p2p.NewNode(ctx, p2p.Config{StateDir: stateDir, NetworkKey: code.P2P.NetworkKey, Bootstrap: code.P2P.Bootstrap}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		return err
+	}
+	res, err := pair.JoinOwnP2P(ctx, node, code, name, wgKey, signingKey, seal.Public())
+	node.Close()
+	if err != nil {
+		return fmt.Errorf("\n%w", err)
+	}
+	c, err := pair.FinishOwn(stateDir, seal, res, name, wgKey, signingKey, nil)
+	if err != nil {
+		return fmt.Errorf("\n%w", err)
+	}
+	raw, _ := json.MarshalIndent(c, "", "  ")
+	if err := os.WriteFile(filepath.Join(stateDir, "device.cert"), raw, 0o600); err != nil {
+		return err
+	}
+	meshIP := res.MeshIP
+	if meshIP == "" {
+		r := make([]byte, 1)
+		rand.Read(r)
+		meshIP = fmt.Sprintf("10.44.0.%d", 100+int(r[0])%150)
+	}
+	cfg := map[string]any{"network_key": code.P2P.NetworkKey, "bootstrap": code.P2P.Bootstrap,
+		"mesh_ip": meshIP, "roles": c.Roles, "policy": code.P2P.Policy, "trust_anchors": code.P2P.Anchors}
+	out, _ := json.MarshalIndent(cfg, "", "  ")
+	p := filepath.Join(stateDir, "p2p.json")
+	if err := os.WriteFile(p, out, 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("\n\nJoined as %q (%s), mesh address %s. Start the agent with:\n\n    ratlines-agent -name %s -p2p-config %s\n\n",
+		name, cert.Owner{ID: c.Owner, Name: c.OwnerName}, meshIP, name, p)
+	return nil
 }

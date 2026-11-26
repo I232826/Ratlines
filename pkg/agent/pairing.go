@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/hmac"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"ratlines/pkg/agentapi"
 	"ratlines/pkg/cert"
 	"ratlines/pkg/coord"
+	"ratlines/pkg/p2p"
 	"ratlines/pkg/pair"
 )
 
@@ -26,12 +28,58 @@ import (
 type Pairing struct {
 	Src      *coord.HTTPSource
 	StateDir string
+	// Invites, without a coordinator: the new device asks this one over
+	// libp2p (the invite protocol), and gets the identity once confirmed.
+	Invites *Invites
 
-	mu      sync.Mutex
-	code    *pair.Code
-	expires time.Time
-	joined  *coord.PairJoin
-	done    string // the paired device, once approved
+	mu       sync.Mutex
+	code     *pair.Code
+	expires  time.Time
+	joined   *coord.PairJoin
+	approved []string // roles, once the owner confirmed (without a coordinator)
+	done     string   // the paired device, once approved
+}
+
+// Wire lets the pairing answer over libp2p (no coordinator).
+func (p *Pairing) Wire() {
+	if p.Invites != nil {
+		p.Invites.Own = p.answerOwn
+	}
+}
+
+// answerOwn is the new device asking (again) over libp2p.
+func (p *Pairing) answerOwn(req p2p.InviteRequest) (p2p.InviteAnswer, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.code == nil || p.code.ID() != req.ID {
+		return p2p.InviteAnswer{}, false
+	}
+	code := *p.code
+	switch {
+	case time.Now().After(p.expires):
+		return p2p.InviteAnswer{Error: "that code has expired"}, true
+	case !hmac.Equal([]byte(req.Join.MAC), []byte(code.JoinMAC(req.Join))) || req.Join.SealKey == "":
+		return p2p.InviteAnswer{Error: "that's not the code's secret"}, true
+	case p.joined != nil && p.joined.WireGuardKey != req.Join.WireGuardKey:
+		return p2p.InviteAnswer{Error: "another device took that code"}, true
+	}
+	j := req.Join
+	p.joined = &j
+	if p.approved == nil {
+		return p2p.InviteAnswer{Error: p2p.ErrInviteWaiting}, true
+	}
+	b, err := vault.Load(p.StateDir)
+	if err != nil {
+		return p2p.InviteAnswer{Error: "this device doesn't carry your identity"}, true
+	}
+	sealed, err := b.Seal(j.SealKey)
+	if err != nil {
+		return p2p.InviteAnswer{Error: err.Error()}, true
+	}
+	roles := p.approved
+	oc := b.OwnerCert
+	p.code, p.joined, p.approved, p.done = nil, nil, nil, j.Name
+	return p2p.InviteAnswer{OwnerCert: &oc, Identity: sealed, Roles: roles, MAC: code.OwnMAC(oc, sealed, roles), MeshIP: p.Invites.FreeIP()}, true
 }
 
 // PairView is GET /pair: the code (and its QR code) while a pairing runs,
@@ -64,12 +112,15 @@ func (p *Pairing) Start(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	code, err := pair.Main{Src: p.Src, Owner: o}.Open(ctx)
-	if err != nil {
+	var code pair.Code
+	if p.Src == nil && p.Invites != nil && p.Invites.P2P != nil {
+		code = pair.NewCode("")
+		code.Own, code.P2P = true, p.Invites.P2PNetwork(o.Cert.Owner)
+	} else if code, err = (pair.Main{Src: p.Src, Owner: o}).Open(ctx); err != nil {
 		return nil, err
 	}
 	p.mu.Lock()
-	p.code, p.expires, p.joined, p.done = &code, time.Now().Add(10*time.Minute), nil, ""
+	p.code, p.expires, p.joined, p.approved, p.done = &code, time.Now().Add(10*time.Minute), nil, nil, ""
 	p.mu.Unlock()
 	return p.Status(ctx), nil
 }
@@ -86,7 +137,7 @@ func (p *Pairing) Status(ctx context.Context) any {
 	if code == nil || time.Now().After(expires) {
 		return v
 	}
-	if joined == nil {
+	if joined == nil && p.Src != nil {
 		if j, err := (pair.Main{Src: p.Src}).Pending(ctx, *code); err == nil && j != nil {
 			p.mu.Lock()
 			p.joined, joined = j, j
@@ -124,6 +175,9 @@ func (p *Pairing) Approve(ctx context.Context, roles []string) (any, error) {
 	if len(roles) == 0 && len(joined.Roles) == 0 {
 		roles = p.defaultRoles(o)
 	}
+	if p.Src == nil {
+		return p.approveOwn(ctx, *joined, roles)
+	}
 	var id *vault.Bundle
 	if b, err := vault.Load(p.StateDir); err == nil {
 		id = &b // the new device carries the identity too
@@ -136,6 +190,34 @@ func (p *Pairing) Approve(ctx context.Context, roles []string) (any, error) {
 	p.code, p.joined, p.done = nil, nil, joined.Name
 	p.mu.Unlock()
 	return map[string]string{"name": joined.Name, "mesh_ip": ip}, nil
+}
+
+// approveOwn: without a coordinator, the new device gets its answer when
+// it asks next (every few seconds); wait for that.
+func (p *Pairing) approveOwn(ctx context.Context, joined coord.PairJoin, roles []string) (any, error) {
+	if len(roles) == 0 {
+		roles = joined.Roles
+	}
+	if len(roles) == 0 {
+		return nil, errors.New("which roles?")
+	}
+	p.mu.Lock()
+	p.approved = roles
+	p.mu.Unlock()
+	for i := 0; i < 40; i++ {
+		p.mu.Lock()
+		done := p.done
+		p.mu.Unlock()
+		if done == joined.Name {
+			return map[string]string{"name": done}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return map[string]string{"name": joined.Name}, nil // it takes it when it asks next
 }
 
 // defaultRoles is what a device gets when nobody named roles: those of the

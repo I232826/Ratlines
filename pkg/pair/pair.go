@@ -54,12 +54,16 @@ type Code struct {
 	Invite      bool
 	// P2P: an invite into a network without a coordinator.
 	P2P *P2PNetwork
+	// Own: (with P2P) adding one of the owner's own devices, not a
+	// friend's.
+	Own bool
 }
 
 type codeV2 struct {
 	Coordinator string      `json:"c,omitempty"`
 	Secret      []byte      `json:"s"`
 	P2P         *P2PNetwork `json:"n,omitempty"`
+	Own         bool        `json:"o,omitempty"`
 }
 
 // NewCode makes a fresh code for coordinator.
@@ -71,8 +75,8 @@ func NewCode(coordinator string) Code {
 
 func (c Code) String() string {
 	b := base64.RawURLEncoding
-	if c.Invite && c.P2P != nil {
-		raw, _ := json.Marshal(codeV2{Coordinator: c.Coordinator, Secret: c.Secret, P2P: c.P2P})
+	if (c.Invite || c.Own) && c.P2P != nil {
+		raw, _ := json.Marshal(codeV2{Coordinator: c.Coordinator, Secret: c.Secret, P2P: c.P2P, Own: c.Own})
 		var z bytes.Buffer
 		w := gzip.NewWriter(&z)
 		w.Write(raw)
@@ -105,7 +109,7 @@ func Parse(s string) (Code, error) {
 		if json.Unmarshal(raw, &c) != nil || len(c.Secret) != 32 || (c.P2P == nil && !strings.HasPrefix(c.Coordinator, "http")) {
 			return Code{}, errors.New("pair: malformed invite")
 		}
-		return Code{Coordinator: c.Coordinator, Secret: c.Secret, Invite: true, P2P: c.P2P}, nil
+		return Code{Coordinator: c.Coordinator, Secret: c.Secret, Invite: !c.Own, P2P: c.P2P, Own: c.Own && c.P2P != nil}, nil
 	}
 	rest, ok := strings.CutPrefix(strings.TrimSpace(s), prefix)
 	invite := false
