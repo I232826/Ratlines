@@ -8,7 +8,7 @@
 #                                                            --coordinator URL with a certificate)
 #
 # --public ADDRESS: this machine is reachable from the internet at ADDRESS
-# (your router forwards TCP+UDP 4001 and UDP 51820 to it): it then
+# (your router forwards port 4001, TCP and UDP, to it): it then
 # helps others find each other, and they reach it directly.
 #
 # The agent comes from --agent FILE, or is built here (needs Go).
@@ -60,8 +60,8 @@ c["announce"], c["dht_server"] = [sys.argv[2]], True
 print(json.dumps(c, indent=2))
 PY
     install -m600 "$T" "$STATE/p2p.json"; rm -f "$T"
-    case "$PUBLIC" in *:*) EP="[$PUBLIC]:51820" ;; *) EP="$PUBLIC:51820" ;; esac
-    ARGS="$ARGS -port 51820 -advertise $EP"
+    case "$PUBLIC" in *:*) EP="[$PUBLIC]:4001" ;; *) EP="$PUBLIC:4001" ;; esac
+    ARGS="$ARGS -port 4001 -advertise $EP"
   fi
 elif [ -n "$COORD" ]; then
   ARGS="-coordinator $COORD"

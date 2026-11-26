@@ -11,6 +11,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	ma "github.com/multiformats/go-multiaddr"
 
 	"ratlines/pkg/cert"
@@ -67,17 +68,25 @@ func (n *Node) HandleInvites(fn func(InviteRequest) InviteAnswer) {
 // TakeInvite asks the devices at addrs, in turn, until one answers.
 func TakeInvite(ctx context.Context, n *Node, addrs []string, req InviteRequest) (InviteAnswer, error) {
 	var lastErr error = errors.New("none of the inviter's devices could be reached")
+	// One device has many addresses (LAN, public, IPv6, container
+	// bridges): dial each device with all of them at once, or a dead one
+	// first puts it in dial backoff and the good ones are never tried.
+	var ms []ma.Multiaddr
 	for _, a := range addrs {
-		m, err := ma.NewMultiaddr(a)
-		if err != nil {
-			continue
+		if m, err := ma.NewMultiaddr(a); err == nil {
+			ms = append(ms, m)
 		}
-		info, err := peer.AddrInfoFromP2pAddr(m)
-		if err != nil {
-			continue
+	}
+	infos, err := peer.AddrInfosFromP2pAddrs(ms...)
+	if err != nil {
+		return InviteAnswer{}, err
+	}
+	for _, info := range infos {
+		if sw, ok := n.host.Network().(*swarm.Swarm); ok {
+			sw.Backoff().Clear(info.ID)
 		}
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		ans, err := askInvite(cctx, n, *info, req)
+		ans, err := askInvite(cctx, n, info, req)
 		cancel()
 		if err != nil {
 			lastErr = err
