@@ -242,7 +242,7 @@ func runRestore(path, name, stateDir string) error {
 // its owner's own identity here (the keys never leave it), waits for the
 // inviting device to certify the owner key, signs its own certificate and
 // registers.
-func runAcceptInvite(codeText, name, stateDir string) error {
+func runAcceptInvite(codeText, name, stateDir, identityFrom string) error {
 	if name == "" {
 		return errors.New("-accept-invite needs -name (what this device should be called)")
 	}
@@ -255,6 +255,22 @@ func runAcceptInvite(codeText, name, stateDir string) error {
 	}
 	if _, err := cert.LoadOwnerKey(stateDir); err == nil {
 		return errors.New("this device already carries an identity")
+	}
+	if identityFrom != "" {
+		// Another network of yours: the same person (owner key) and the
+		// same private cloud (cloud key) here.
+		k, err := cert.LoadOwnerKey(identityFrom)
+		if err != nil {
+			return fmt.Errorf("no identity in %s", identityFrom)
+		}
+		if err := cert.SaveOwnerKey(stateDir, k); err != nil {
+			return err
+		}
+		if ck, err := vault.CloudKey(identityFrom); err == nil {
+			if err := vault.SetCloudKey(stateDir, ck, max(vault.CloudVersion(identityFrom), 1)); err != nil {
+				return err
+			}
+		}
 	}
 	ownerKey, err := cert.NewOwnerKey(stateDir)
 	if err != nil {

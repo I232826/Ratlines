@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -112,6 +113,8 @@ func main() {
 		jobClose     = flag.String("close-job-exit", "", "close a job exit (its name)")
 		jobAttach    = flag.String("attach-job", "", "(host, root) give the network namespace at this path the job exit in -job-config: its only way out")
 		jobConfig    = flag.String("job-config", "", "with -attach-job: the job exit config (JSON from -job-exit)")
+		identityFrom = flag.String("identity-from", "", "with -accept-invite: join as the person whose identity this state directory carries (another network of yours), not as someone new")
+		localRange   = flag.String("local-range", "", "this network's own address range on this device, e.g. 10.101.0.0/16, when the device is in another network using the same addresses (10.44.0.0/16) too")
 		sbUser       = flag.String("sandbox-user", "", "run others' granted jobs here, in rootless containers as this dedicated account (see COMPUTE.md)")
 		sbPodman     = flag.String("sandbox-podman", "podman", "with -sandbox-user: the podman binary")
 		offerComp    = flag.String("offer-compute", "", "offer compute: JSON {cpus, memory_mb, max_minutes, gpu, concurrent, images}, or off; grant it with -grant @compute")
@@ -223,7 +226,7 @@ func main() {
 		return
 	}
 	if *acceptInvite != "" {
-		if err := runAcceptInvite(*acceptInvite, *name, dir); err != nil {
+		if err := runAcceptInvite(*acceptInvite, *name, dir, *identityFrom); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -473,6 +476,16 @@ func main() {
 	}
 	link := mesh.NewLink(*iface)
 	link.Mode = *wgMode
+	var netMap *mesh.NetMap
+	if *localRange != "" {
+		lp, err := netip.ParsePrefix(*localRange)
+		m := mesh.NetMap{Net: netip.MustParsePrefix(agent.MeshRange), Local: lp}
+		if err != nil || !m.Valid() {
+			fatal(logger, fmt.Errorf("-local-range: a /16 other than %s, like 10.101.0.0/16", agent.MeshRange))
+		}
+		netMap, link.Map = &m, &m
+		*cidr = 16
+	}
 
 	if *useExit != "" {
 		// The agent's own connections (coordinator, relay) bypass the exit.
@@ -497,6 +510,7 @@ func main() {
 		fatal(logger, err)
 	}
 	n := node.New(node.Config{
+		Map:      netMap,
 		OnionKey: onionCtl.AnnouncedKey,
 		Offers: func() *coord.Offers {
 			if offers == nil {

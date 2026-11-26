@@ -405,7 +405,7 @@ func (iv *Invites) freeIP() string {
 	if len(free) == 0 {
 		return ""
 	}
-	return free[mrand.IntN(len(free))]
+	return iv.N.ToNet(free[mrand.IntN(len(free))]) // as the network knows it
 }
 
 // claim asks every other device of the owner that answers whether this one

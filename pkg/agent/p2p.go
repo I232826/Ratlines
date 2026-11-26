@@ -248,3 +248,6 @@ func (r *P2PRuntime) Bluetooth() *p2p.BTSync { return r.bt }
 
 // Chat is this node's chat.
 func (r *P2PRuntime) Chat() agentapi.Chat { return r.chat }
+
+// MeshRange is where networks keep their devices' addresses.
+const MeshRange = "10.44.0.0/16"

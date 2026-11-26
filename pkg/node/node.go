@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -56,6 +57,44 @@ type Config struct {
 	Offers func() *coord.Offers
 	// OnionKey, if set, is this device's onion relay key (announced).
 	OnionKey func() string
+	// Map gives this network its own local address range on this device
+	// (it shares the device with another network using the same
+	// addresses): the interface and everything the agent sees use the
+	// local addresses, WireGuard the network's own.
+	Map *mesh.NetMap
+}
+
+// ToLocal is ip as this device sees it (its network's local range).
+func (n *Node) ToLocal(ip string) string {
+	if n.cfg.Map == nil {
+		return ip
+	}
+	if a, err := netip.ParseAddr(ip); err == nil {
+		return n.cfg.Map.ToLocal(a).String()
+	}
+	return ip
+}
+
+// ToNet is a local address as the network knows it (to hand to others).
+func (n *Node) ToNet(ip string) string {
+	if n.cfg.Map == nil {
+		return ip
+	}
+	if a, err := netip.ParseAddr(ip); err == nil {
+		return n.cfg.Map.ToNet(a).String()
+	}
+	return ip
+}
+
+func (n *Node) localIPs(ips []net.IP) []net.IP {
+	if n.cfg.Map == nil {
+		return ips
+	}
+	out := make([]net.IP, len(ips))
+	for i, ip := range ips {
+		out[i] = net.ParseIP(n.ToLocal(ip.String()))
+	}
+	return out
 }
 
 // activityReporter is a gateway that knows when each user last moved
@@ -184,7 +223,7 @@ func (n *Node) bringUp(ctx context.Context) error {
 		return fmt.Errorf("node: this device (%q) is not enrolled in the network", n.cfg.DeviceName)
 	}
 
-	addr := fmt.Sprintf("%s/%d", me.MeshIP, n.cfg.MeshCIDR)
+	addr := fmt.Sprintf("%s/%d", n.ToLocal(me.MeshIP), n.cfg.MeshCIDR)
 	if err := n.link.Ensure(addr); err != nil {
 		return err
 	}
@@ -308,13 +347,16 @@ func (n *Node) Sync(ctx context.Context) error {
 	n.peerKeys = keys
 	n.peerMu.Unlock()
 
-	allowed := AllowedSources(state, n.cfg.DeviceName)
+	allowed := n.localIPs(AllowedSources(state, n.cfg.DeviceName))
 	if err := n.filter.Apply(allowed); err != nil {
 		n.logger.Warn("packet filter failed — directionality not enforced", "err", err)
 	}
 	// Netshare: forward what this device shares; route what it uses.
 	if n.cfg.Gateway != nil {
 		shares, users := ShareUsers(n.localOffers(state), n.cfg.DeviceName)
+		for k, v := range users {
+			users[k] = n.localIPs(v)
+		}
 		if err := n.cfg.Gateway.Apply(shares, users); err != nil {
 			n.logger.Warn("netshare gateway failed", "err", err)
 		}
@@ -382,7 +424,7 @@ func (n *Node) Status() Status {
 	}
 	st.Profile = state.Policy.Profile.Features()
 	if me, ok := state.Device(n.cfg.DeviceName); ok {
-		st.MeshIP, st.Roles = me.MeshIP, me.Roles
+		st.MeshIP, st.Roles = n.ToLocal(me.MeshIP), me.Roles
 		switch {
 		case state.IsRevoked(me.PublicKey):
 			st.CutOff = "revoked"
@@ -401,7 +443,7 @@ func (n *Node) Status() Status {
 	now := time.Now()
 	for _, p := range cur {
 		d := byKey[p.PublicKey.String()]
-		ps := PeerStatus{Name: d.Name, MeshIP: d.MeshIP, PublicKey: p.PublicKey.String(),
+		ps := PeerStatus{Name: d.Name, MeshIP: n.ToLocal(d.MeshIP), PublicKey: p.PublicKey.String(),
 			LastHandshake: p.LastHandshakeTime, RxBytes: p.ReceiveBytes, TxBytes: p.TransmitBytes}
 		if p.Endpoint != nil {
 			ps.Endpoint = p.Endpoint.String()
@@ -419,7 +461,17 @@ func (n *Node) Status() Status {
 func (n *Node) Network() coord.Network {
 	n.stMu.RLock()
 	defer n.stMu.RUnlock()
-	return n.last
+	if n.cfg.Map == nil {
+		return n.last
+	}
+	// Everything on this device sees the network in its local range.
+	out := n.last
+	out.Devices = make([]coord.Device, len(n.last.Devices))
+	for i, d := range n.last.Devices {
+		d.MeshIP = n.ToLocal(d.MeshIP)
+		out.Devices[i] = d
+	}
+	return out
 }
 
 // endpoint is an explicit address other nodes should use to reach this

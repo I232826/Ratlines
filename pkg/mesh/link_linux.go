@@ -35,6 +35,10 @@ type Link struct {
 	// routes are the share routes SetRoutes installed.
 	routes []netip.Prefix
 	exitOn bool
+	// Map: this network has its own local range on this device (another
+	// network uses its addresses here); wireguard-go then swaps them at
+	// the tunnel's edge.
+	Map *NetMap
 }
 
 // SetRoutes routes exactly these prefixes into the interface (the shares
@@ -111,7 +115,7 @@ func (l *Link) Close() {
 // create makes the interface, using the kernel module or wireguard-go
 // according to Mode.
 func (l *Link) create() error {
-	if l.Mode != ModeUserspace {
+	if l.Mode != ModeUserspace && l.Map == nil {
 		attrs := netlink.NewLinkAttrs()
 		attrs.Name = l.name
 		attrs.MTU = DefaultMTU
@@ -127,7 +131,7 @@ func (l *Link) create() error {
 		}
 		// Kernel has no WireGuard (EOPNOTSUPP or similar): fall back.
 	}
-	u, err := startUserspace(l.name, DefaultMTU)
+	u, err := startUserspace(l.name, DefaultMTU, l.Map)
 	if err != nil {
 		return err
 	}

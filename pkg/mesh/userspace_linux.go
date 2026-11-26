@@ -24,7 +24,7 @@ type userspaceDevice struct {
 	uapi net.Listener
 }
 
-func startUserspace(name string, mtu int) (*userspaceDevice, error) {
+func startUserspace(name string, mtu int, m *NetMap) (*userspaceDevice, error) {
 	t, err := tun.CreateTUN(name, mtu)
 	if err != nil {
 		return nil, fmt.Errorf("mesh: create tun %q: %w", name, err)
@@ -36,7 +36,11 @@ func startUserspace(name string, mtu int) (*userspaceDevice, error) {
 	}
 
 	logger := device.NewLogger(device.LogLevelError, fmt.Sprintf("wireguard-go(%s): ", realName))
-	dev := device.NewDevice(t, conn.NewDefaultBind(), logger)
+	var td tun.Device = t
+	if m != nil && m.Valid() {
+		td = &mappedTUN{Device: t, m: *m}
+	}
+	dev := device.NewDevice(td, conn.NewDefaultBind(), logger)
 
 	uapiFile, err := ipc.UAPIOpen(realName)
 	if err != nil {
@@ -70,4 +74,27 @@ func startUserspace(name string, mtu int) (*userspaceDevice, error) {
 func (u *userspaceDevice) Close() {
 	u.uapi.Close()
 	u.dev.Close()
+}
+
+// mappedTUN swaps a network's addresses for its local range on this
+// device (NetMap): reads are what this device sends, writes what the
+// network delivers.
+type mappedTUN struct {
+	tun.Device
+	m NetMap
+}
+
+func (t *mappedTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
+	n, err := t.Device.Read(bufs, sizes, offset)
+	for i := 0; i < n; i++ {
+		t.m.Outbound(bufs[i][offset : offset+sizes[i]])
+	}
+	return n, err
+}
+
+func (t *mappedTUN) Write(bufs [][]byte, offset int) (int, error) {
+	for _, b := range bufs {
+		t.m.Inbound(b[offset:])
+	}
+	return t.Device.Write(bufs, offset)
 }
