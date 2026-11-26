@@ -1281,6 +1281,11 @@ func (s *Server) Handler() http.Handler {
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
 		do := s.Identity.NewOwnerKey
+		if req.Key != "" && PeerUID(r.Context()) != 0 {
+			// Only the device's first network's agent (root) hands a key over.
+			http.Error(w, "a new owner key comes from this device's own agent only", http.StatusForbidden)
+			return
+		}
 		if req.Key != "" {
 			do = func(ctx context.Context) error { return s.Identity.NewOwnerKeyTo(ctx, req.Key) }
 		}
@@ -1484,7 +1489,7 @@ func Serve(ctx context.Context, h http.Handler, path, owner string) error {
 			return fmt.Errorf("agentapi: hand the socket to %s: %w", owner, err)
 		}
 	}
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, ConnContext: withPeerUID}
 	go func() {
 		<-ctx.Done()
 		srv.Close()

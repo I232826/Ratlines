@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"path"
 	"slices"
 	"strings"
 
@@ -135,7 +136,7 @@ func (s *Siblings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case c.Mobile:
 			http.Error(w, "your machines don't take configuration from phones", http.StatusForbidden)
-		case !manageable(r.Method, rest):
+		case path.Clean(rest) != rest || !manageable(r.Method, rest):
 			http.Error(w, "that isn't configured from other devices", http.StatusForbidden)
 		default:
 			r2 := r.Clone(r.Context())

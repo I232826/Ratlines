@@ -177,6 +177,17 @@ func (n *Node) askPublic(ctx context.Context) (netip.Addr, bool) {
 	if len(l) == 0 || (len(l) > 1 && l[0].n == l[1].n) {
 		return netip.Addr{}, false
 	}
+	// One peer alone could be wrong (or lie): two have to agree, or the
+	// one there is says the same a minute later.
+	if l[0].n < 2 && n.PublicAddr().IsValid() {
+		n.pubMu.Lock()
+		again := n.pending == l[0].ip
+		n.pending = l[0].ip
+		n.pubMu.Unlock()
+		if !again {
+			return netip.Addr{}, false
+		}
+	}
 	return l[0].ip, true
 }
 

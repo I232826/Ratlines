@@ -56,6 +56,7 @@ type Node struct {
 
 	pubMu    sync.Mutex
 	public   netip.Addr
+	pending  netip.Addr // a new address one peer reported, to confirm
 	onPublic []func(netip.Addr)
 }
 
