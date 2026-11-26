@@ -208,6 +208,18 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     private val _networks = MutableStateFlow<List<JSONObject>>(emptyList())
     val networks: StateFlow<List<JSONObject>> = _networks
 
+    /** Leaves one of the phone's further networks, then connects again (routes). */
+    fun leaveNetwork(id: String, label: String) = act {
+        io { Core.op("leave.network") { put("network", id) } }
+        loadNetworks()
+        notify("Left network $label")
+        if (vpn.value is RatlinesVpn.State.On) {
+            disconnect()
+            delay(1500)
+            connect()
+        }
+    }
+
     fun loadNetworks() = act(busy = false) {
         val a = io { Core.op("networks") } as? JSONArray ?: return@act
         _networks.value = (0 until a.length()).map { a.getJSONObject(it) }

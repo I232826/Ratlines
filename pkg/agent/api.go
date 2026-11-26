@@ -30,6 +30,15 @@ func NewAPI(n *node.Node, src coord.Source, rt *P2PRuntime) *agentapi.Server {
 		if rt != nil {
 			api.Mode, api.Chat, api.Safety = "p2p", rt.chat, p2pSafety{rt.gossip}
 			g := rt.gossip
+			// Leaving the network: this device revokes itself there (the rest
+			// is the caller's: stopping, deleting what it kept).
+			api.Leave = func() error {
+				if err := g.RevokeSelf("left the network"); err != nil {
+					return err
+				}
+				time.Sleep(PanicSpreadTime) // let it spread
+				return nil
+			}
 			// What this owner owes, from the statements hosts gossip.
 			api.UpkeepMine = func(ctx context.Context) (any, error) {
 				nw := n.Network()

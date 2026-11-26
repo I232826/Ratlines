@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"ratlines/pkg/pair"
 )
@@ -123,4 +127,42 @@ func withMeetingPoint(code, hostport string) string {
 		return code
 	}
 	return c.String()
+}
+
+// runLeaveNetwork leaves one of the further networks (letter: b, c, …):
+// the device revokes itself there, its service stops and goes, and what
+// it kept for that network is deleted. Your identity stays (the first
+// network's folder holds it); your cloud rebuilds what it kept there
+// elsewhere where it can.
+func runLeaveNetwork(letter, base string) error {
+	if os.Geteuid() != 0 {
+		return errors.New("leaving a network removes its service: run it as root (the app asks for your password)")
+	}
+	letter = strings.ToLower(strings.TrimSpace(letter))
+	if len(letter) != 1 || !strings.Contains(networkLetters, letter) {
+		return errors.New("which network? b, c, … (the first one is this machine's own: reset it instead)")
+	}
+	dir := filepath.Join(base, "networks", letter)
+	if _, err := os.Stat(dir); err != nil {
+		return fmt.Errorf("this machine isn't in a network %s", strings.ToUpper(letter))
+	}
+	sock := filepath.Join("/run/ratlines", letter+".sock")
+	c := http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		}}}
+	if resp, err := c.Post("http://agent/leave", "application/json", nil); err != nil {
+		fmt.Fprintf(os.Stderr, "Its agent didn't answer (%v): the others there see this machine go quiet instead.\n", err)
+	} else {
+		resp.Body.Close()
+	}
+	svc := "ratlines-agent-" + letter + ".service"
+	exec.Command("systemctl", "disable", "--now", svc).Run()
+	os.Remove(filepath.Join("/etc/systemd/system", svc))
+	exec.Command("systemctl", "daemon-reload").Run()
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	fmt.Printf("Left network %s.\n", strings.ToUpper(letter))
+	return nil
 }

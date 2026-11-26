@@ -189,6 +189,8 @@ type Server struct {
 	// DeviceGone is told when a device was reported lost or revoked from
 	// here (a new cloud key, when it was one of the owner's).
 	DeviceGone func(device, owner string)
+	// Leave: this device leaves the network (revokes itself there).
+	Leave func() error
 	// Meeting is whether others find the network through this machine
 	// (GET/PUT /meeting-point; decentralized mode).
 	Meeting interface {
@@ -1395,6 +1397,17 @@ func (s *Server) Handler() http.Handler {
 		}
 		return err
 	}))
+	mux.HandleFunc("POST /leave", func(w http.ResponseWriter, r *http.Request) {
+		if s.Leave == nil {
+			http.Error(w, "only without a coordinator", http.StatusNotImplemented)
+			return
+		}
+		if err := s.Leave(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /panic", func(w http.ResponseWriter, r *http.Request) {
 		if s.Safety == nil {
 			http.Error(w, "not available in this mode", http.StatusNotImplemented)

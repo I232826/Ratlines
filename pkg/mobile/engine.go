@@ -285,6 +285,8 @@ func (e *Engine) do(r Request) (any, error) {
 		return e.joinAlso(r.Code, r.Name)
 	case "networks":
 		return e.networks(), nil
+	case "leave.network":
+		return nil, e.leaveNetwork(r.Network)
 	case "enroll.cancel", "join.cancel":
 		e.mu.Lock()
 		if e.enroll != nil {

@@ -154,10 +154,21 @@ private fun NetworksCard(vm: RatVM) {
     BfCard {
         Text("Your networks", style = MaterialTheme.typography.titleLarge)
         Dim("The same you in each, with the same cloud. They stay apart: nothing passes between them.")
+        var leaving by remember { mutableStateOf<org.json.JSONObject?>(null) }
         for (n in nets) {
             val where = n.optString("mesh_ip").ifEmpty { "not connected" }
             val range = n.optString("range").let { if (it.isEmpty()) "" else " · reached here at $it" }
             Fact("Network ${n.optString("network")}", "$where · ${n.optInt("online")}/${n.optInt("peers")} online$range")
+            if (n.optString("id") != "a") Secondary("Leave network ${n.optString("network")}", { leaving = n })
+        }
+        leaving?.let { n ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { leaving = null },
+                title = { Text("Leave network ${n.optString("network")}?") },
+                text = { Text("This phone revokes itself there, and what it kept for that network is deleted. Coming back takes a new invite.") },
+                confirmButton = { androidx.compose.material3.TextButton({ vm.leaveNetwork(n.optString("id"), n.optString("network")); leaving = null }) { Text("Leave", color = LocalPalette.current.red) } },
+                dismissButton = { androidx.compose.material3.TextButton({ leaving = null }) { Text("Stay") } },
+            )
         }
     }
 }

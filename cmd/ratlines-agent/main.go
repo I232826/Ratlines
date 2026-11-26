@@ -115,6 +115,7 @@ func main() {
 		jobAttach    = flag.String("attach-job", "", "(host, root) give the network namespace at this path the job exit in -job-config: its only way out")
 		jobConfig    = flag.String("job-config", "", "with -attach-job: the job exit config (JSON from -job-exit)")
 		alsoJoin     = flag.String("also-join", "", "join another network with this invite, as the same person, as its own service next to this one (root; -state-dir: the first network's, default /var/lib/ratlines)")
+		leaveNet     = flag.String("leave-network", "", "leave one of this machine's further networks (b, c, …; root): it revokes itself there and its service goes")
 		meetingAt    = flag.String("meeting-point", "", "with -accept-invite, -also-join or -join: also try the network's meeting points at this address (host:port), when the invite's are out of date")
 		identityFrom = flag.String("identity-from", "", "with -accept-invite: join as the person whose identity this state directory carries (another network of yours), not as someone new")
 		localRange   = flag.String("local-range", "", "this network's own address range on this device, e.g. 10.101.0.0/16, when the device is in another network using the same addresses (10.44.0.0/16) too")
@@ -223,6 +224,17 @@ func main() {
 	}
 	if *startNet {
 		if err := runStartNetwork(*name, *ownerName, dir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *leaveNet != "" {
+		base := *stateDir
+		if base == "" {
+			base = "/var/lib/ratlines"
+		}
+		if err := runLeaveNetwork(*leaveNet, base); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

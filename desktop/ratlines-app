@@ -3093,8 +3093,21 @@ class IdentityPage(Page):
         self.show_keys(ident)
 
     def show_other_networks(self):
-        """Join another network as the same person (its own service)."""
+        """Join another network as the same person (its own service), or
+        leave one."""
         self.body.append(label("Other networks", ("section",)))
+        others = networks()[1:]
+        if others:
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
+            for letter, sock in others:
+                row = Adw.ActionRow(title=f"Network {letter}", subtitle="Its devices are at 10.%d.x.y here" % (100 + "BCDEFGHIJKLMNOP".index(letter) + 1))
+                b = Gtk.Button(label="Leave", valign=Gtk.Align.CENTER)
+                b.add_css_class("flat")
+                b.connect("clicked", lambda _b, l=letter, sk=sock: self.leave_network(l, sk))
+                row.add_suffix(b)
+                lst.append(row)
+            self.body.append(lst)
         c = card()
         c.append(label("Join another network", ("card-title",)))
         c.append(label("With an invite someone there made: you're the same person in both, with the same cloud. "
@@ -3127,6 +3140,35 @@ class IdentityPage(Page):
             run(go, lambda out: (code.set_text(""), self.win.toast(out or "Joined"), self.win.scan_networks()),
                 lambda m, _s: self.win.toast(m))
         b.connect("clicked", join)
+
+    def leave_network(self, letter, sock):
+        dlg = Adw.AlertDialog(heading=f"Leave network {letter}?",
+                              body="This machine revokes itself there, and what it kept for that network is deleted. "
+                                   "Coming back takes a new invite.")
+        dlg.add_response("stay", "Stay")
+        dlg.add_response("leave", "Leave")
+        dlg.set_response_appearance("leave", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def go(_d, r):
+            if r != "leave":
+                return
+            exe = shutil.which("ratlines-agent") or "/usr/local/bin/ratlines-agent"
+
+            def do():
+                p = subprocess.run(["pkexec", exe, "-leave-network", letter.lower()], capture_output=True, text=True, timeout=120)
+                if p.returncode != 0:
+                    raise ApiError((p.stderr or p.stdout).strip() or "It didn't work")
+                return p.stdout.strip()
+
+            def done(out):
+                if SETTINGS.socket_path() == sock:
+                    SETTINGS["socket"] = main_socket()
+                self.win.toast(out or f"Left network {letter}")
+                self.win.scan_networks()
+                self.refresh()
+            run(do, done, lambda m, _s: self.win.toast(m))
+        dlg.connect("response", go)
+        dlg.present(self.win)
 
     def show_keys(self, ident):
         """New keys: the old ones, and what only they signed, stop counting."""

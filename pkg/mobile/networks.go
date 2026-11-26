@@ -362,3 +362,52 @@ func (e *Engine) netAPI(network, method, path string, body json.RawMessage) (API
 	}
 	return out, nil
 }
+
+// leaveNetwork leaves one of the phone's further networks (its id: the
+// folder's letter): the phone revokes itself there, stops it and deletes
+// what it kept for it (op "leave.network"). The VPN needs connecting
+// again for its routes.
+func (e *Engine) leaveNetwork(id string) error {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if len(id) != 1 || !strings.Contains(netLetters, id) {
+		return errors.New("which network?")
+	}
+	dir := filepath.Join(e.dir, "networks", id)
+	if _, err := os.Stat(dir); err != nil {
+		return errors.New("this phone isn't in that network")
+	}
+	e.mu.Lock()
+	var x *extraNet
+	rest := e.extras[:0:0]
+	for _, n := range e.extras {
+		if n.letter == id {
+			x = n
+		} else {
+			rest = append(rest, n)
+		}
+	}
+	e.extras = rest
+	e.mu.Unlock()
+	if x != nil {
+		if x.api != nil {
+			req := httptest.NewRequest(http.MethodPost, "http://agent/leave", nil)
+			x.api.ServeHTTP(httptest.NewRecorder(), req) // revoked there; spreads for a moment
+		}
+		x.cancel()
+		if x.node != nil {
+			select {
+			case <-x.done:
+			case <-time.After(5 * time.Second):
+			}
+			if x.fwd != nil {
+				x.fwd.Close()
+			}
+			x.node.Close()
+		}
+		if x.closeSrc != nil {
+			x.closeSrc()
+		}
+	}
+	e.logger.Info("left a network", "network", strings.ToUpper(id))
+	return os.RemoveAll(dir)
+}

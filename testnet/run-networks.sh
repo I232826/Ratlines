@@ -116,6 +116,13 @@ docker run -d --name "$P-dave" --network "$NET" --cap-add NET_ADMIN --device /de
 eventually "dave reaches alice (A)" 90 docker exec "$P-dave" ping -c1 -W2 10.44.0.1
 eventually "and bob (B, 10.101.0.1)" 90 docker exec "$P-dave" ping -c1 -W2 10.101.0.1
 check "B's control socket answers" yes docker exec "$P-dave" curl -sf --unix-socket /run/ratlines/b.sock http://agent/identity
+DKEY=$(docker exec "$P-dave" curl -sf --unix-socket /run/ratlines/b.sock http://agent/status | jq -r .public_key)
+docker exec "$P-dave" ratlines-agent -leave-network b > "$WORK/leave.out" 2>&1
+grep -q "Left network B" "$WORK/leave.out" && ok "dave leaves B" || bad "leave: $(tail -2 "$WORK/leave.out")"
+eventually "bob's side sees dave revoked" 30 bash -c "docker exec $P-bob curl -sf --unix-socket /state/agent.sock http://agent/devices | jq -e --arg k '$DKEY' '.[] | select(.public_key == \$k) | .revoked'"
+check "what dave kept for B is gone" no docker exec "$P-dave" test -e /var/lib/ratlines/networks/b
+check "A goes on" yes docker exec "$P-dave" ping -c1 -W2 10.44.0.1
+check "the first network can't be left this way" no docker exec "$P-dave" ratlines-agent -leave-network a
 
 echo
 echo "=== results: $PASS passed, $FAIL failed ==="
