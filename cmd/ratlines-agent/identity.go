@@ -37,6 +37,17 @@ type identityAPI struct {
 	boot func(owner string) []string
 }
 
+func (a identityAPI) NewOwnerKeyTo(ctx context.Context, seed string) error {
+	if a.owner == nil || *a.owner == nil {
+		return errors.New("a new owner key needs your other devices in reach (and a network)")
+	}
+	nk, err := cert.SigningIdentityFromSeedHex(seed)
+	if err != nil {
+		return err
+	}
+	return (*a.owner).SucceedTo(ctx, "", nk)
+}
+
 func (a identityAPI) NewOwnerKey(ctx context.Context) error {
 	if a.owner == nil || *a.owner == nil {
 		return errors.New("a new owner key needs your other devices in reach (and a network)")

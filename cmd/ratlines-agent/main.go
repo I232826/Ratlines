@@ -723,6 +723,9 @@ func main() {
 			if rt != nil {
 				ownerKeys.Gossip = rt.Gossip()
 			}
+			if *localRange == "" {
+				ownerKeys.OtherNetworks = agent.TellOtherNetworks(filepath.Dir(controlSocket(dir, *ctlSocket)), logger)
+			}
 			ownerKeys.Start(ctx)
 			me := peer.DeviceCert().Owner
 			api.DeviceGone = func(device, owner string) {

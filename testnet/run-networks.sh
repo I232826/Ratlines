@@ -85,6 +85,14 @@ check "and gets it back" yes bash -c "docker exec $P-carol curl -sf --unix-socke
 check "its pieces are on bob's machine" yes bash -c "[ \$(docker exec $P-bob sh -c 'find /state/storage/blobs -type f | wc -l') -gt 0 ]"
 
 echo
+echo "=== a new owner key reaches both networks ==="
+OLDK=$(docker exec "$P-carol" curl -sf --unix-socket /state/a/agent.sock http://agent/identity | jq -r .key)
+check "carol replaces her key (in A)" yes docker exec "$P-carol" curl -sf --unix-socket /state/a/agent.sock -X POST http://agent/identity/new-owner-key
+sameKey() { a=$(docker exec "$P-carol" curl -sf --unix-socket /state/a/agent.sock http://agent/identity | jq -r .key); b=$(docker exec "$P-carol" curl -sf --unix-socket /state/a/b.sock http://agent/identity | jq -r .key); [ "$a" != "$OLDK" ] && [ "$a" = "$b" ]; }
+eventually "B has the same new key, certified there" 60 sameKey
+check "B's certificate succeeds the old key, from bob" yes bash -c "docker exec $P-carol jq -e --arg o '$OLDK' '.succeeds.key == \$o and .via.owner_name == \"bob\"' /state/b/owner.cert"
+
+echo
 echo "=== the networks stay apart ==="
 check "alice doesn't see bob" no bash -c "docker exec $P-alice curl -sf --unix-socket /state/agent.sock http://agent/devices | jq -e '.[] | select(.name==\"bob\")'"
 check "bob doesn't see alice" no bash -c "docker exec $P-bob curl -sf --unix-socket /state/agent.sock http://agent/devices | jq -e '.[] | select(.name==\"alice\")'"

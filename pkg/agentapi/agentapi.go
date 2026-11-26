@@ -312,6 +312,9 @@ type IdentityControl interface {
 	// only it signed, stops counting; the owner's other devices fetch the
 	// new one).
 	NewOwnerKey(ctx context.Context) error
+	// NewOwnerKeyTo replaces it with the key given (hex seed): another
+	// network of this device made it (only over the control socket).
+	NewOwnerKeyTo(ctx context.Context, seed string) error
 }
 
 // JobsControl runs this owner's jobs on other hosts.
@@ -1237,7 +1240,15 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "not available here", http.StatusNotFound)
 			return
 		}
-		if err := s.Identity.NewOwnerKey(r.Context()); err != nil {
+		var req struct {
+			Key string `json:"key"`
+		}
+		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+		do := s.Identity.NewOwnerKey
+		if req.Key != "" {
+			do = func(ctx context.Context) error { return s.Identity.NewOwnerKeyTo(ctx, req.Key) }
+		}
+		if err := do(r.Context()); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}

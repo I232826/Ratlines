@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"ratlines/pkg/cert"
@@ -40,6 +42,33 @@ type OwnerKeys struct {
 	Invites  *Invites
 	Anchors  cert.TrustAnchors
 	Logger   *slog.Logger
+	// OtherNetworks hands a new key to this device's other networks.
+	OtherNetworks func(ctx context.Context, nk *cert.SigningIdentity)
+}
+
+// TellOtherNetworks hands a new owner key to the agents of this device's
+// other networks (control sockets b.sock, … in runDir).
+func TellOtherNetworks(runDir string, logger *slog.Logger) func(context.Context, *cert.SigningIdentity) {
+	return func(ctx context.Context, nk *cert.SigningIdentity) {
+		socks, _ := filepath.Glob(filepath.Join(runDir, "[b-p].sock"))
+		body, _ := json.Marshal(map[string]string{"key": hex.EncodeToString(nk.Private.Seed())})
+		for _, sock := range socks {
+			c := http.Client{Timeout: 2 * time.Minute, Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+				}}}
+			resp, err := c.Post("http://agent/identity/new-owner-key", "application/json", bytes.NewReader(body))
+			if err != nil {
+				logger.Warn("new owner key in another network", "socket", sock, "err", err)
+				continue
+			}
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+			resp.Body.Close()
+			if resp.StatusCode >= 300 {
+				logger.Warn("new owner key in another network", "socket", sock, "err", strings.TrimSpace(string(msg)))
+			}
+		}
+	}
 }
 
 type succeedRequest struct {
@@ -194,16 +223,32 @@ func succeeds(oc cert.OwnerCert, key string) bool {
 // Succeed replaces the owner's key, because gone (a device name, or "")
 // is lost or revoked.
 func (k *OwnerKeys) Succeed(ctx context.Context, gone string) error {
+	nk, err := cert.NewSigningIdentity()
+	if err != nil {
+		return err
+	}
+	if err := k.SucceedTo(ctx, gone, nk); err != nil {
+		return err
+	}
+	// The same new key in this device's other networks (their agents).
+	if k.OtherNetworks != nil {
+		k.OtherNetworks(ctx, nk)
+	}
+	return nil
+}
+
+// SucceedTo replaces the owner's key with nk (made here, or in another
+// network of this device's, so the person keeps one key everywhere).
+func (k *OwnerKeys) SucceedTo(ctx context.Context, gone string, nk *cert.SigningIdentity) error {
 	o, err := cert.LoadOwnerIdentity(k.Dir)
 	if err != nil {
 		return errors.New("this device doesn't carry your identity")
 	}
+	if o.Cert.Key == nk.PublicKeyHex() {
+		return nil // already
+	}
 	if cert.Retired(o.Cert.Key) {
 		return errors.New("your key was replaced already; this device takes the new one from your others")
-	}
-	nk, err := cert.NewSigningIdentity()
-	if err != nil {
-		return err
 	}
 	nc, err := k.certify(ctx, o.Cert, nk.PublicKeyHex(), cert.HandOver(o.Key, o.Cert.Owner, nk.PublicKeyHex()))
 	if err != nil {
