@@ -4,6 +4,7 @@
 #
 #   sudo desktop/install-agent.sh --start-network YOURNAME   a new network, this machine its first
 #   sudo desktop/install-agent.sh --invite CODE              join with an invite someone made
+#   sudo desktop/install-agent.sh --join CODE                one of your own devices (code from "Add a device")
 #   sudo desktop/install-agent.sh                            keep what this machine has (p2p.json, or
 #                                                            --coordinator URL with a certificate)
 #
@@ -16,13 +17,14 @@
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 STATE=/var/lib/ratlines
-AGENT=""; START=""; INVITE=""; COORD=""; PUBLIC=""
+AGENT=""; START=""; INVITE=""; JOIN=""; COORD=""; PUBLIC=""
 DEVICE="$(hostname -s 2>/dev/null || hostname)"
 while [ $# -gt 0 ]; do
   case "$1" in
     --agent) AGENT=$2; shift ;;
     --start-network) START=$2; shift ;;
     --invite) INVITE=$2; shift ;;
+    --join) JOIN=$2; shift ;;
     --coordinator) COORD=$2; shift ;;
     --name) DEVICE=$2; shift ;;
     --public) PUBLIC=$2; shift ;;
@@ -47,6 +49,8 @@ if [ -n "$START" ]; then
   $A -start-network -name "$DEVICE" -owner-name "$START"
 elif [ -n "$INVITE" ]; then
   $A -accept-invite "$INVITE" -name "$DEVICE"
+elif [ -n "$JOIN" ]; then
+  $A -join "$JOIN" -name "$DEVICE"
 fi
 if [ -s "$STATE/p2p.json" ]; then
   ARGS="-p2p-config $STATE/p2p.json"
