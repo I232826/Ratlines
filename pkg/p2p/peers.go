@@ -91,7 +91,7 @@ func (n *Node) Remember(addrs []string) {
 		if err != nil || info.ID == n.host.ID() || len(info.Addrs) == 0 {
 			continue
 		}
-		if manet.IsIPLoopback(info.Addrs[0]) || manet.IsIPUnspecified(info.Addrs[0]) {
+		if manet.IsIPLoopback(info.Addrs[0]) || manet.IsIPUnspecified(info.Addrs[0]) || onMesh(info.Addrs[0]) {
 			continue
 		}
 		if len(byPeer[info.ID]) < maxAddrsPerPeer {

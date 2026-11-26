@@ -6,6 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -83,4 +86,39 @@ func FinishOwn(stateDir string, seal *vault.SealKey, res OwnResult, name, wgKey,
 		return cert.SignMobileCert(name, wgKey, signingKey, roles, time.Time{}, oi.Cert, oi.Key)
 	}
 	return cert.SignDeviceCert(name, wgKey, signingKey, roles, time.Time{}, oi.Cert, oi.Key)
+}
+
+// AddMeetingPoint adds an address typed in by hand (host:port, the
+// invite's addresses may be stale: a meeting point's public address
+// changed): every device the invite names is tried there too.
+func (c *Code) AddMeetingPoint(hostport string) error {
+	if c.P2P == nil {
+		return errors.New("pair: that invite is for a network with a coordinator")
+	}
+	host, port, err := net.SplitHostPort(strings.TrimSpace(hostport))
+	if err != nil {
+		return errors.New("pair: a meeting point is host:port, like 203.0.113.7:4001")
+	}
+	proto := "dns"
+	if ip, err := netip.ParseAddr(host); err == nil {
+		proto = "ip4"
+		if ip.Is6() {
+			proto = "ip6"
+		}
+	}
+	seen := map[string]bool{}
+	var add []string
+	for _, b := range c.P2P.Bootstrap {
+		i := strings.LastIndex(b, "/p2p/")
+		if i < 0 || seen[b[i:]] {
+			continue
+		}
+		seen[b[i:]] = true
+		add = append(add, fmt.Sprintf("/%s/%s/tcp/%s%s", proto, host, port, b[i:]))
+	}
+	if len(add) == 0 {
+		return errors.New("pair: the invite names no device to try there")
+	}
+	c.P2P.Bootstrap = append(add, c.P2P.Bootstrap...)
+	return nil
 }

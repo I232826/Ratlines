@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -114,6 +115,7 @@ func main() {
 		jobAttach    = flag.String("attach-job", "", "(host, root) give the network namespace at this path the job exit in -job-config: its only way out")
 		jobConfig    = flag.String("job-config", "", "with -attach-job: the job exit config (JSON from -job-exit)")
 		alsoJoin     = flag.String("also-join", "", "join another network with this invite, as the same person, as its own service next to this one (root; -state-dir: the first network's, default /var/lib/ratlines)")
+		meetingAt    = flag.String("meeting-point", "", "with -accept-invite, -also-join or -join: also try the network's meeting points at this address (host:port), when the invite's are out of date")
 		identityFrom = flag.String("identity-from", "", "with -accept-invite: join as the person whose identity this state directory carries (another network of yours), not as someone new")
 		localRange   = flag.String("local-range", "", "this network's own address range on this device, e.g. 10.101.0.0/16, when the device is in another network using the same addresses (10.44.0.0/16) too")
 		sbUser       = flag.String("sandbox-user", "", "run others' granted jobs here, in rootless containers as this dedicated account (see COMPUTE.md)")
@@ -231,14 +233,14 @@ func main() {
 		if base == "" {
 			base = "/var/lib/ratlines"
 		}
-		if err := runAlsoJoin(*alsoJoin, *name, base, *ctlOwner); err != nil {
+		if err := runAlsoJoin(withMeetingPoint(*alsoJoin, *meetingAt), *name, base, *ctlOwner); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
 	}
 	if *acceptInvite != "" {
-		if err := runAcceptInvite(*acceptInvite, *name, dir, *identityFrom); err != nil {
+		if err := runAcceptInvite(withMeetingPoint(*acceptInvite, *meetingAt), *name, dir, *identityFrom); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -263,7 +265,7 @@ func main() {
 		if *pairDev {
 			err = runPair(controlSocket(dir, *ctlSocket), rs)
 		} else {
-			err = runJoin(*joinCode, *name, dir, rs)
+			err = runJoin(withMeetingPoint(*joinCode, *meetingAt), *name, dir, rs)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -553,6 +555,16 @@ func main() {
 		AdvertiseEndpoint: *advertise,
 	}, id, src, link, wg, logger)
 	defer n.Close()
+	if rt != nil && rt.Node.MeetingPoint() {
+		// A meeting point's public address changes now and then: its
+		// WireGuard endpoint follows, and everyone hears at once.
+		rt.Node.OnPublicAddr(func(ip netip.Addr) {
+			ep := net.JoinHostPort(ip.String(), strconv.Itoa(listenPort))
+			n.SetAdvertise(ep)
+			rt.Gossip().SetEndpoint(ep)
+			rt.Gossip().PublishSoon()
+		})
+	}
 
 	if *useRelay {
 		if tr := agent.RelayTransport(ctx, src, logger); tr != nil {
@@ -569,6 +581,9 @@ func main() {
 	}
 
 	api := agent.NewAPI(n, src, rt)
+	if rt != nil && *p2pConf != "" {
+		api.Meeting = &agent.Meeting{ConfigPath: *p2pConf, Runtime: rt, Logger: logger}
+	}
 	var lostMode *agent.LostMode
 	var credits *agent.Credits
 	api.AfterPanic = func() {

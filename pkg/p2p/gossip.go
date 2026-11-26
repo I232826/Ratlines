@@ -64,6 +64,8 @@ type Record struct {
 	// nodes remember them and dial them directly, so the network stays
 	// connected when the bootstrap node goes away.
 	P2PAddrs []string `json:"p2p_addrs,omitempty"`
+	// MeetingPoint: others find the network through this device.
+	MeetingPoint bool `json:"meeting_point,omitempty"`
 	// ListenPort is the device's WireGuard port and LocalEndpoints its
 	// LAN addresses. Without -advertise, peers combine the port with the
 	// IP they see this device's libp2p connection come from (its NAT's
@@ -94,6 +96,7 @@ func (r Record) Device() coord.Device {
 		Roles:     r.Roles,
 
 		LocalEndpoints: r.LocalEndpoints,
+		MeetingPoint:   r.MeetingPoint,
 	}
 }
 
@@ -929,3 +932,6 @@ func (g *Gossip) ownsKeyLocked(owner, wg string) bool {
 	}
 	return false
 }
+
+// PublishSoon pushes this device's record out now (its addresses changed).
+func (g *Gossip) PublishSoon() { g.publishSoon() }

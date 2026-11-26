@@ -41,6 +41,7 @@ fun SetupScreen(vm: RatVM) {
     val scanned by vm.pairCode.collectAsState()
     val joining by vm.joining.collectAsState()
     var code by rememberSaveable { mutableStateOf("") }
+    var meet by rememberSaveable { mutableStateOf("") }
     androidx.compose.runtime.LaunchedEffect(scanned) { if (scanned.isNotEmpty()) code = scanned }
     val ctx = LocalContext.current
     val clip = LocalClipboardManager.current
@@ -69,7 +70,8 @@ fun SetupScreen(vm: RatVM) {
                     "On one of your devices, open Identity → Add a device and scan its QR code, or tap an invite link someone sent you.")
                 Field(code, { code = it }, "Code (ratlines-pair:… or ratlines-invite:…)", mono = true)
                 Field(name, { name = it }, "This phone's name")
-                Primary("Join", { vm.join(code, name) },
+                if (code.startsWith("ratlines-invite:v2:")) Field(meet, { meet = it }, "Meeting point, host:port (only if the invite's is out of date)")
+                Primary("Join", { vm.join(code, name, meet) },
                     enabled = !busy && (code.startsWith("ratlines-pair:") || invite) && name.isNotBlank())
             } else {
                 Dim(if (invite) "Getting you in…" else "Confirm on your other device…")

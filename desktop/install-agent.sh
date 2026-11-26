@@ -5,6 +5,9 @@
 #   sudo desktop/install-agent.sh --start-network YOURNAME   a new network, this machine its first
 #   sudo desktop/install-agent.sh --invite CODE              join with an invite someone made
 #   sudo desktop/install-agent.sh --join CODE                one of your own devices (code from "Add a device")
+#
+# --meeting-point HOST:PORT: with --invite or --join, when the invite's
+# addresses are out of date (a meeting point's public address changed).
 #   sudo desktop/install-agent.sh                            keep what this machine has (p2p.json, or
 #                                                            --coordinator URL with a certificate)
 #
@@ -17,7 +20,7 @@
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 STATE=/var/lib/ratlines
-AGENT=""; START=""; INVITE=""; JOIN=""; COORD=""; PUBLIC=""
+AGENT=""; START=""; INVITE=""; JOIN=""; COORD=""; PUBLIC=""; MEET=""
 DEVICE="$(hostname -s 2>/dev/null || hostname)"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -28,6 +31,7 @@ while [ $# -gt 0 ]; do
     --coordinator) COORD=$2; shift ;;
     --name) DEVICE=$2; shift ;;
     --public) PUBLIC=$2; shift ;;
+    --meeting-point) MEET=$2; shift ;;
     *) echo "unknown: $1" >&2; exit 2 ;;
   esac
   shift
@@ -48,9 +52,9 @@ A="/usr/local/bin/ratlines-agent -state-dir $STATE"
 if [ -n "$START" ]; then
   $A -start-network -name "$DEVICE" -owner-name "$START"
 elif [ -n "$INVITE" ]; then
-  $A -accept-invite "$INVITE" -name "$DEVICE"
+  $A -accept-invite "$INVITE" -name "$DEVICE" ${MEET:+-meeting-point "$MEET"}
 elif [ -n "$JOIN" ]; then
-  $A -join "$JOIN" -name "$DEVICE"
+  $A -join "$JOIN" -name "$DEVICE" ${MEET:+-meeting-point "$MEET"}
 fi
 if [ -s "$STATE/p2p.json" ]; then
   ARGS="-p2p-config $STATE/p2p.json"
@@ -60,7 +64,7 @@ if [ -s "$STATE/p2p.json" ]; then
     python3 - "$STATE/p2p.json" "$P/tcp/4001" > "$T" <<'PY'
 import json, sys
 c = json.load(open(sys.argv[1]))
-c["announce"], c["dht_server"] = [sys.argv[2]], True
+c["announce"], c["meeting_point"], c["public_port"] = [sys.argv[2]], True, 4001
 print(json.dumps(c, indent=2))
 PY
     install -m600 "$T" "$STATE/p2p.json"; rm -f "$T"

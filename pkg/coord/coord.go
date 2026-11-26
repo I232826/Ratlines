@@ -29,6 +29,8 @@ type Device struct {
 	PublicKey string `json:"public_key"`
 	// MeshIP is the address this device holds inside the mesh.
 	MeshIP string `json:"mesh_ip"`
+	// MeetingPoint: others find the network through it (decentralized).
+	MeetingPoint bool `json:"meeting_point,omitempty"`
 	// Endpoint is the last known reachable host:port, if any. Empty
 	// when unknown — the peer may still be reachable if it initiates,
 	// or via NAT traversal once the p2p layer lands.

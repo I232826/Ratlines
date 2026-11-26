@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/libp2p/go-libp2p"
@@ -35,14 +37,26 @@ type Config struct {
 	// Announce are addresses this node is reachable at besides those it
 	// sees itself (a public address forwarded to it by a router).
 	Announce []string
+	// MeetingPoint: others find the network through this node (a router
+	// forwards its port to it). It learns its public address from its
+	// peers and announces it as it changes (meeting.go).
+	MeetingPoint bool
+	// PublicPort is the port forwarded to it (default: its listen port).
+	PublicPort int
 }
 
 // Node is a running libp2p host plus its DHT.
 type Node struct {
-	host   host.Host
-	dht    *dht.IpfsDHT
-	logger *slog.Logger
-	book   *peerBook
+	host    host.Host
+	dht     *dht.IpfsDHT
+	logger  *slog.Logger
+	book    *peerBook
+	ann     *announced
+	meeting bool
+
+	pubMu    sync.Mutex
+	public   netip.Addr
+	onPublic []func(netip.Addr)
 }
 
 // NewNode starts a libp2p host.
@@ -104,19 +118,15 @@ func NewNode(ctx context.Context, cfg Config, logger *slog.Logger) (*Node, error
 	if len(bootstrap) > 0 {
 		opts = append(opts, libp2p.EnableAutoRelayWithStaticRelays(bootstrap))
 	}
-	if len(cfg.Announce) > 0 {
-		var extra []ma.Multiaddr
-		for _, a := range cfg.Announce {
-			m, err := ma.NewMultiaddr(a)
-			if err != nil {
-				return nil, fmt.Errorf("p2p: announce %q: %w", a, err)
-			}
-			extra = append(extra, m)
+	ann := &announced{}
+	for _, a := range cfg.Announce {
+		m, err := ma.NewMultiaddr(a)
+		if err != nil {
+			return nil, fmt.Errorf("p2p: announce %q: %w", a, err)
 		}
-		opts = append(opts, libp2p.AddrsFactory(func(as []ma.Multiaddr) []ma.Multiaddr {
-			return append(append([]ma.Multiaddr(nil), extra...), as...)
-		}))
+		ann.fixed = append(ann.fixed, m)
 	}
+	opts = append(opts, libp2p.AddrsFactory(ann.factory))
 
 	h, err := libp2p.New(opts...)
 	if err != nil {
@@ -132,9 +142,17 @@ func NewNode(ctx context.Context, cfg Config, logger *slog.Logger) (*Node, error
 		return nil, fmt.Errorf("p2p: bootstrap dht: %w", err)
 	}
 
-	n := &Node{host: h, dht: kad, logger: logger, book: loadPeerBook(cfg.StateDir)}
+	n := &Node{host: h, dht: kad, logger: logger, book: loadPeerBook(cfg.StateDir), ann: ann, meeting: cfg.MeetingPoint}
+	h.SetStreamHandler(whoamiProtocol, n.answerWhoami)
 	n.connectBootstrap(ctx, bootstrap)
 	go n.reconnectLoop(ctx)
+	if cfg.MeetingPoint {
+		port := cfg.PublicPort
+		if port == 0 {
+			port = listenPort(listen)
+		}
+		go n.trackPublicAddress(ctx, port)
+	}
 
 	logger.Info("p2p host started", "peer_id", h.ID().String(), "addrs", h.Addrs())
 	return n, nil

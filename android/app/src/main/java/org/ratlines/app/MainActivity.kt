@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -124,6 +125,7 @@ class MainActivity : ComponentActivity() {
                         SetupScreen(vm)
                     } else if (id.wgKey.isNotEmpty()) {
                         val code by vm.pairCode.collectAsState()
+                        var meet by rememberSaveable(code) { mutableStateOf("") }
                         if (code.startsWith("ratlines-invite:")) {
                             androidx.compose.material3.AlertDialog(
                                 onDismissRequest = { vm.setPairCode("") },
@@ -132,10 +134,12 @@ class MainActivity : ComponentActivity() {
                                     Column {
                                         Text("This phone is in a network already, as ${id.certName}. It can join this one too, as the same " +
                                                 "person with the same cloud. The networks stay apart: nothing passes between them.")
+                                        androidx.compose.material3.OutlinedTextField(meet, { meet = it }, singleLine = true,
+                                            label = { Text("Meeting point, host:port (only if the invite's is out of date)") })
                                         androidx.compose.material3.TextButton({ vm.reset() }) { Text("Leave the other network instead", color = p.red) }
                                     }
                                 },
-                                confirmButton = { androidx.compose.material3.TextButton({ vm.joinAlso(code, id.certName ?: "") }) { Text("Join this one too") } },
+                                confirmButton = { androidx.compose.material3.TextButton({ vm.joinAlso(code, id.certName ?: "", meet) }) { Text("Join this one too") } },
                                 dismissButton = { androidx.compose.material3.TextButton({ vm.setPairCode("") }) { Text("Not now") } },
                             )
                         }

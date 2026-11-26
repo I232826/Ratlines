@@ -168,10 +168,10 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     fun setPairCode(code: String) { _pairCode.value = code }
 
     /** Joins with the main device's code; waits until the owner approves there. */
-    fun join(code: String, name: String) = act(busy = false) {
+    fun join(code: String, name: String, meetingPoint: String = "") = act(busy = false) {
         _joining.value = true
         try {
-            io { Core.op("join") { put("code", code.trim()); put("name", name.trim()) } }
+            io { Core.op("join") { put("code", code.trim()); put("name", name.trim()); if (meetingPoint.isNotBlank()) put("meeting_point", meetingPoint.trim()) } }
             _pairCode.value = ""
             reload()
             notify("Joined. Welcome to the network.")
@@ -183,14 +183,14 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     fun joinCancel() = act(busy = false) { io { Core.op("join.cancel") } }
 
     /** Joins another network as the same person, next to this one. */
-    fun joinAlso(code: String, name: String) {
+    fun joinAlso(code: String, name: String, meetingPoint: String = "") {
         if (_joining.value) return
         _pairCode.value = "" // the dialog closes at once; the join runs on
         _joining.value = true
         notify("Joining the network…")
         act(busy = false) {
             try {
-                val r = io { Core.op("join.also") { put("code", code.trim()); put("name", name.trim()) } } as? JSONObject
+                val r = io { Core.op("join.also") { put("code", code.trim()); put("name", name.trim()); if (meetingPoint.isNotBlank()) put("meeting_point", meetingPoint.trim()) } } as? JSONObject
                 loadNetworks()
                 notify("In network ${r?.optString("network") ?: "B"} too")
                 // Connected: again, with the new network on the same VPN.

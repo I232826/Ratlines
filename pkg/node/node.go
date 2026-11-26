@@ -479,10 +479,17 @@ func (n *Node) Network() coord.Network {
 // sees this node's announcement come from, plus the announced listen
 // port — this node's public endpoint behind a port-preserving NAT.
 func (n *Node) endpoint() string {
-	if n.cfg.AdvertiseEndpoint != "" {
-		return n.cfg.AdvertiseEndpoint
-	}
-	return ""
+	n.stMu.RLock()
+	defer n.stMu.RUnlock()
+	return n.cfg.AdvertiseEndpoint
+}
+
+// SetAdvertise changes the endpoint others reach this device at (a
+// meeting point's public address changed); announced with the next sync.
+func (n *Node) SetAdvertise(ep string) {
+	n.stMu.Lock()
+	n.cfg.AdvertiseEndpoint = ep
+	n.stMu.Unlock()
 }
 
 // Close releases resources. It does not delete a kernel interface, so a

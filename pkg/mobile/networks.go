@@ -179,6 +179,8 @@ func (e *Engine) prepareExtras() []string {
 		if err != nil {
 			continue
 		}
+		no := false
+		cfg.P2P.MeetingPoint = &no
 		if len(cfg.P2P.Listen) == 0 {
 			// The first network has libp2p's usual port: a free one here.
 			cfg.P2P.Listen = []string{"/ip4/0.0.0.0/tcp/0", "/ip6/::/tcp/0"}

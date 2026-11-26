@@ -1114,6 +1114,54 @@ ratlines-agent ... -beacon-sink :9099 -beacon-dns :53 -beacon-domain lost.exampl
 - The desktop app does all of this on its Identity page; others' alerts
   show on its Overview, with a reply button.
 
+## Meeting points: no domain needed
+
+Without a coordinator, devices find each other through **meeting points**:
+machines others can reach from the internet, because the router forwards
+one port to them (4001, TCP and UDP: libp2p and WireGuard).
+
+- **Every server can be one.** The device that starts a network is, and
+  so is every server (role `server`) unless switched off: the machine's
+  page in the app (from any of your computers), `PUT /meeting-point`, or
+  `meeting_point` in its p2p config. `install-agent.sh --public ADDRESS`
+  sets one up. Phones never are.
+- **Changing addresses are fine.** A meeting point asks its peers which
+  address they see it at, announces that (libp2p and WireGuard), and when
+  it changes tells everyone it can reach at once. Every device keeps the
+  latest signed addresses of all members and passes them on: a phone that
+  comes home finds the meeting point on the LAN and carries its new
+  address to the others.
+- **Two are better than one.** With meeting points in two homes, one's
+  address changing never cuts the network off: they tell each other. The
+  app says so when a network has only one.
+- **By hand, as a last resort:** an invite whose addresses are out of date
+  works with the meeting point's current address typed in (the app's
+  invite screens, `-meeting-point HOST:PORT`).
+- libp2p never runs over the mesh itself: finding the mesh doesn't depend
+  on the mesh.
+
+`testnet/run-meeting.sh` covers an address change end to end.
+
+## Several networks, one you
+
+A device can be in several networks at once, as the same person (owner
+key) with the same private cloud, each network kept apart: nothing
+passes between them. Each network keeps its own addresses (10.44.x.y); on
+a device in more than one, each further network gets a local range of its
+own (10.101.0.0/16, 10.102.0.0/16, …) and the agent swaps the prefix at
+the tunnel's edge. Join another network from the Identity page (desktop),
+the invite dialog (phone: *Join this one too*), or `ratlines-agent
+-also-join CODE` (it runs as its own service). A new owner key reaches all
+of them. `testnet/run-networks.sh` covers it.
+
+## Setting up your machines from your computers
+
+What a machine offers (storage, containers, gaming, compute, services,
+meeting point) is set up on its page in the desktop app, also from
+another of your computers: a headless server needs no screen. Machines
+take that configuration from your computers only, never from phones (their
+certificates say so), so a lost phone can't change them.
+
 ## Known gaps
 
 - **NAT traversal relies on the relay for hard NATs.** Ordinary home

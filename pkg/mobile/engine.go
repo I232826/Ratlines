@@ -169,6 +169,9 @@ type Request struct {
 	Code   string          `json:"code,omitempty"` // join: the code from the main device
 	// Network: another network of the phone's ("B", …) for op "api".
 	Network string `json:"network,omitempty"`
+	// MeetingPoint: join, join.also: a meeting point's address typed in
+	// (host:port), when the invite's are out of date.
+	MeetingPoint string `json:"meeting_point,omitempty"`
 }
 
 // Response is the answer: Error set, or Result.
@@ -197,6 +200,16 @@ func (e *Engine) Call(req []byte) []byte {
 }
 
 func (e *Engine) do(r Request) (any, error) {
+	if r.MeetingPoint != "" && r.Code != "" {
+		c, err := pair.Parse(r.Code)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.AddMeetingPoint(r.MeetingPoint); err != nil {
+			return nil, err
+		}
+		r.Code = c.String()
+	}
 	switch r.Op {
 	case "unlock":
 		// The data key that seals this device's private keys on disk,
@@ -631,6 +644,10 @@ func (e *Engine) prepare() (Prepared, error) {
 		if _, err := e.bt(); err == nil {
 			bt = "android"
 		}
+	}
+	if cfg.P2P != nil {
+		no := false
+		cfg.P2P.MeetingPoint = &no // a phone comes and goes: never one
 	}
 	src, closeSrc, rt, err := agent.BuildSource(ctx, agent.SourceOptions{
 		StatePath: cfg.stateFile, Coordinator: cfg.Coordinator, P2P: cfg.P2P, Name: cfg.Name, Token: cfg.Token,

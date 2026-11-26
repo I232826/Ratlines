@@ -9,6 +9,8 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+
+	"ratlines/pkg/pair"
 )
 
 // Several networks on one machine: the first lives in the state dir as
@@ -108,4 +110,17 @@ WantedBy=multi-user.target
 	}
 	fmt.Printf("Network %s runs too (its addresses here: 10.%d.x.y).\n", strings.ToUpper(letter), 100+idx)
 	return nil
+}
+
+// withMeetingPoint adds an address typed in by hand to an invite (its own
+// may be out of date); the code as it was if that can't be done.
+func withMeetingPoint(code, hostport string) string {
+	if hostport == "" {
+		return code
+	}
+	c, err := pair.Parse(code)
+	if err != nil || c.AddMeetingPoint(hostport) != nil {
+		return code
+	}
+	return c.String()
 }

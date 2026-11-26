@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"ratlines/pkg/agentapi"
@@ -41,6 +42,11 @@ type P2PConfig struct {
 	// Announce: public addresses forwarded to this device (libp2p
 	// multiaddrs, e.g. /ip4/203.0.113.7/tcp/4001).
 	Announce []string `json:"announce,omitempty"`
+	// MeetingPoint: others find the network through this device (its
+	// router forwards PublicPort, or the listen port, to it). It follows
+	// its public address as it changes. Servers are by default.
+	MeetingPoint *bool `json:"meeting_point,omitempty"`
+	PublicPort   int   `json:"public_port,omitempty"`
 	// MeshIP is this device's address inside the mesh.
 	MeshIP string `json:"mesh_ip"`
 	// Roles this device claims.
@@ -94,12 +100,14 @@ func StartP2P(
 	logger *slog.Logger,
 ) (coord.Source, func() error, *P2PRuntime, error) {
 	host, err := p2p.NewNode(ctx, p2p.Config{
-		StateDir:    stateDir,
-		NetworkKey:  cfg.NetworkKey,
-		ListenAddrs: cfg.Listen,
-		Bootstrap:   cfg.Bootstrap,
-		DHTServer:   cfg.DHTServer,
-		Announce:    cfg.Announce,
+		StateDir:     stateDir,
+		NetworkKey:   cfg.NetworkKey,
+		ListenAddrs:  cfg.Listen,
+		Bootstrap:    cfg.Bootstrap,
+		DHTServer:    cfg.DHTServer || cfg.IsMeetingPoint(),
+		Announce:     cfg.Announce,
+		MeetingPoint: cfg.IsMeetingPoint(),
+		PublicPort:   cfg.PublicPort,
 	}, logger)
 	if err != nil {
 		return nil, nil, nil, err
@@ -159,7 +167,8 @@ func StartP2P(
 		Endpoint:  advertise,
 		Roles:     cfg.Roles,
 		// Always-on nodes relay WireGuard for members behind hard NATs.
-		Relay: cfg.DHTServer,
+		Relay:        cfg.DHTServer || cfg.IsMeetingPoint(),
+		MeetingPoint: cfg.IsMeetingPoint(),
 	}
 
 	gc := p2p.GossipConfig{
@@ -251,3 +260,12 @@ func (r *P2PRuntime) Chat() agentapi.Chat { return r.chat }
 
 // MeshRange is where networks keep their devices' addresses.
 const MeshRange = "10.44.0.0/16"
+
+// IsMeetingPoint: set explicitly, or by default every server (a device
+// with the server role).
+func (c P2PConfig) IsMeetingPoint() bool {
+	if c.MeetingPoint != nil {
+		return *c.MeetingPoint
+	}
+	return slices.Contains(c.Roles, "server")
+}

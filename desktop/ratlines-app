@@ -2185,6 +2185,10 @@ class MachinesPage(Page):
             self.body.append(grid)
         if not others:
             self.body.append(label("Nobody else's machines yet. They show up here once someone shares one with you.", ("dim",), wrap=True))
+        meet = [d["name"] for d in self.devices if d.get("meeting_point") and not d.get("revoked")]
+        if len(meet) == 1:
+            self.body.append(label(f"Others find this network through {meet[0]} alone. A second meeting point, in another home, "
+                                   "keeps it findable when one's internet address changes: any server can be one.", ("dim",), wrap=True))
 
     def machine_card(self, d, online):
         b = Gtk.Button()
@@ -2207,6 +2211,8 @@ class MachinesPage(Page):
             chips = Adw.WrapBox(child_spacing=6, line_spacing=6)
         else:
             chips = Gtk.Box(spacing=6)
+        if d.get("meeting_point"):
+            chips.append(label("Meeting point", ("chip",)))
         ps = self.play_state(d["name"]) if "play" in uses else None
         if ps:
             chips.append(label("Gaming · " + ps[0].lower(), ("chip", "chip-" + ps[1])))
@@ -2351,6 +2357,7 @@ class MachinesPage(Page):
             ]
             body.append(label("What it offers", ("section",)))
             body.append(self.action_list(rows))
+            self.meeting_row(body, panel)
             mine_play = [r for r in self.resources if r.get("host") == d["name"] and r.get("play")]
             if mine_play:
                 body.append(label("Its calendar", ("section",)))
@@ -2362,6 +2369,35 @@ class MachinesPage(Page):
             panel.show_onion()
             panel.show_ai()
         panel.load(then)
+
+    def meeting_row(self, body, panel):
+        """Whether others find the network through this machine."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        body.append(box)
+
+        def show(m):
+            if m is None:
+                return
+            box.append(label("In the network", ("section",)))
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
+            port = m.get("port") or 4001
+            sub = f"Others find the network through it: its router forwards port {port} (TCP and UDP) to it."
+            if m.get("public_addr"):
+                sub += f" Seen at {m['public_addr']}; it follows when that changes."
+            row = Adw.SwitchRow(title="Meeting point", subtitle=sub)
+            row.set_active(bool(m.get("on")))
+            row.connect("notify::active", lambda r, _p: panel.act("PUT", "/meeting-point", {"on": r.get_active(), "port": m.get("port") or 0},
+                                                                   ok="It starts again with that"))
+            lst.append(row)
+            box.append(lst)
+
+        def get():
+            try:
+                return panel.call("GET", "/meeting-point")
+            except ApiError:
+                return None
+        run(get, show, lambda *_: None)
 
     def fill_theirs(self, d, body, refresh, own=False):
         """Someone else's machine (or another of yours): what you can do on it."""
@@ -3066,6 +3102,9 @@ class IdentityPage(Page):
         code = Gtk.Entry(placeholder_text="ratlines-invite:…")
         code.add_css_class("bf-entry")
         c.append(code)
+        meet = Gtk.Entry(placeholder_text="Meeting point, host:port (only if the invite's is out of date)")
+        meet.add_css_class("bf-entry")
+        c.append(meet)
         b = pill_button("Join", primary=True)
         b.set_halign(Gtk.Align.START)
         c.append(b)
@@ -3079,7 +3118,8 @@ class IdentityPage(Page):
             exe = shutil.which("ratlines-agent") or "/usr/local/bin/ratlines-agent"
 
             def go():
-                r = subprocess.run(["pkexec", exe, "-also-join", text, "-control-owner", os.environ.get("USER", "")],
+                extra = ["-meeting-point", meet.get_text().strip()] if meet.get_text().strip() else []
+                r = subprocess.run(["pkexec", exe, "-also-join", text, "-control-owner", os.environ.get("USER", "")] + extra,
                                    capture_output=True, text=True, timeout=1800)
                 if r.returncode != 0:
                     raise ApiError((r.stderr or r.stdout).strip() or "It didn't work")

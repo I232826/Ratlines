@@ -73,6 +73,8 @@ type Device struct {
 	// Gives is what this device may use on it: "play", "compute",
 	// "storage", "containers", "services".
 	Gives []string `json:"gives,omitempty"`
+	// MeetingPoint: others find the network through it.
+	MeetingPoint bool `json:"meeting_point,omitempty"`
 }
 
 // gives is what me may use on device d.
@@ -187,6 +189,12 @@ type Server struct {
 	// DeviceGone is told when a device was reported lost or revoked from
 	// here (a new cloud key, when it was one of the owner's).
 	DeviceGone func(device, owner string)
+	// Meeting is whether others find the network through this machine
+	// (GET/PUT /meeting-point; decentralized mode).
+	Meeting interface {
+		View() any
+		Set(on bool, port int) error
+	}
 	// PlaySetup makes this machine ready for gaming (GET/POST /play/setup).
 	PlaySetup interface {
 		State() any
@@ -741,6 +749,32 @@ func (s *Server) Handler() http.Handler {
 		w.WriteHeader(resp.StatusCode)
 		io.Copy(w, io.LimitReader(resp.Body, 4<<20))
 	})
+	mux.HandleFunc("GET /meeting-point", func(w http.ResponseWriter, r *http.Request) {
+		if s.Meeting == nil {
+			http.Error(w, "only without a coordinator", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Meeting.View())
+	})
+	mux.HandleFunc("PUT /meeting-point", func(w http.ResponseWriter, r *http.Request) {
+		if s.Meeting == nil {
+			http.Error(w, "only without a coordinator", http.StatusNotFound)
+			return
+		}
+		var req struct {
+			On   bool `json:"on"`
+			Port int  `json:"port"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req) != nil || req.Port < 0 || req.Port > 65535 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if err := s.Meeting.Set(req.On, req.Port); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /play/setup", func(w http.ResponseWriter, r *http.Request) {
 		if s.PlaySetup == nil {
 			http.Error(w, "not available here", http.StatusNotFound)
@@ -1288,7 +1322,7 @@ func (s *Server) Handler() http.Handler {
 			out = append(out, Device{Name: d.Name, MeshIP: d.MeshIP, Roles: d.Roles, PublicKey: d.PublicKey, Endpoint: d.Endpoint,
 				Self: d.Name == self, Revoked: n.IsRevoked(d.PublicKey), Quarantined: n.IsQuarantined(d.PublicKey),
 				Owner: cert.Owner{ID: d.Owner, Name: d.OwnerName}.String(), Mine: d.Name == self || (d.Owner != "" && d.Owner == me.Owner),
-				Gives: gives(n, d, me)})
+				Gives: gives(n, d, me), MeetingPoint: d.MeetingPoint})
 		}
 		// A quarantined device that has gone quiet drops out of the
 		// device list; it's still quarantined, so still show it.

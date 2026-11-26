@@ -87,7 +87,7 @@ func runStartNetwork(name, ownerName, dir string) error {
 		return err
 	}
 	cfg := map[string]any{"network_key": psk, "bootstrap": []string{}, "listen": []string{"/ip4/0.0.0.0/tcp/4001", "/ip6/::/tcp/4001"},
-		"dht_server": true, "mesh_ip": "10.44.0.1", "roles": []string{"member"}, "policy": pol, "trust_anchors": []string{anchor.PublicKeyHex()}}
+		"dht_server": true, "meeting_point": true, "mesh_ip": "10.44.0.1", "roles": []string{"member"}, "policy": pol, "trust_anchors": []string{anchor.PublicKeyHex()}}
 	out, _ := json.MarshalIndent(cfg, "", "  ")
 	p := filepath.Join(dir, "p2p.json")
 	if err := os.WriteFile(p, out, 0o600); err != nil {
