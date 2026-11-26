@@ -115,6 +115,10 @@ func main() {
 		jobAttach    = flag.String("attach-job", "", "(host, root) give the network namespace at this path the job exit in -job-config: its only way out")
 		jobConfig    = flag.String("job-config", "", "with -attach-job: the job exit config (JSON from -job-exit)")
 		alsoJoin     = flag.String("also-join", "", "join another network with this invite, as the same person, as its own service next to this one (root; -state-dir: the first network's, default /var/lib/ratlines)")
+		serviceMode  = flag.Bool("service", false, "run as the packaged system service, with the settings -setup wrote (/var/lib/ratlines/service.json)")
+		setupHow     = flag.String("setup", "", "set this machine up as a system service (root): start (a new network), invite CODE, or join CODE (from another of your devices); with -name, -owner-name, -public ADDRESS, -for-user USER")
+		publicAddr   = flag.String("public", "", "with -setup: this machine is a meeting point, reachable at this address (its router forwards port 4001, TCP and UDP)")
+		forUser      = flag.String("for-user", "", "with -setup: who uses the app on this machine (default: who asked)")
 		leaveNet     = flag.String("leave-network", "", "leave one of this machine's further networks (b, c, …; root): it revokes itself there and its service goes")
 		meetingAt    = flag.String("meeting-point", "", "with -accept-invite, -also-join or -join: also try the network's meeting points at this address (host:port), when the invite's are out of date")
 		identityFrom = flag.String("identity-from", "", "with -accept-invite: join as the person whose identity this state directory carries (another network of yours), not as someone new")
@@ -169,6 +173,19 @@ func main() {
 		renewCert     = flag.String("renew-cert", "", "path to an existing device cert to renew (owner operation)")
 	)
 	flag.Parse()
+	if *serviceMode {
+		if err := applyService(name, stateDir, server, p2pConf, ctlSocket, ctlOwner, advertise, port); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	if *setupHow != "" {
+		if err := runSetup(*setupHow, flag.Arg(0), *name, *ownerName, *publicAddr, *forUser, *meetingAt); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 

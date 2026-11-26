@@ -1,0 +1,12 @@
+#!/bin/sh
+# After installing or upgrading: the service runs the new agent (if this
+# machine is set up; otherwise the app sets it up).
+systemctl daemon-reload >/dev/null 2>&1 || true
+if [ -e /var/lib/ratlines/service.json ]; then
+  systemctl enable ratlines-agent >/dev/null 2>&1 || true
+  systemctl try-restart ratlines-agent 'ratlines-agent-*' >/dev/null 2>&1 || true
+fi
+command -v fc-cache >/dev/null && fc-cache -f /usr/share/fonts/ratlines >/dev/null 2>&1 || true
+command -v update-desktop-database >/dev/null && update-desktop-database -q /usr/share/applications || true
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true
+exit 0

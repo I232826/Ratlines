@@ -1,0 +1,16 @@
+[Unit]
+Description=Ratlines agent
+After=network-online.target
+Wants=network-online.target
+# Set up from the app (or ratlines-agent -setup) first.
+ConditionPathExists=/var/lib/ratlines/service.json
+
+[Service]
+ExecStart=/usr/bin/ratlines-agent -service
+RuntimeDirectory=ratlines
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

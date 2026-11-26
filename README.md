@@ -1162,6 +1162,17 @@ another of your computers: a headless server needs no screen. Machines
 take that configuration from your computers only, never from phones (their
 certificates say so), so a lost phone can't change them.
 
+## Packages
+
+`packaging/build-deb.sh` builds `ratlines_<version>_{amd64,arm64}.deb`
+(dpkg-deb only): the agent, `rali`, the desktop app, its fonts and icon,
+and a system service that runs `ratlines-agent -service`. After
+installing, the app sets the machine up (start a network, an invite, or
+one of your devices; the password once, through the system's prompt), or
+`sudo ratlines-agent -setup start|invite CODE|join CODE`. Upgrading the
+package restarts the agent. `desktop/install-agent.sh` remains for
+running from a checkout.
+
 ## Known gaps
 
 - **NAT traversal relies on the relay for hard NATs.** Ordinary home

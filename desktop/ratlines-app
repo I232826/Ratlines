@@ -3786,6 +3786,98 @@ class SettingsPage(Page):
 # ── window ───────────────────────────────────────────────────────────────
 
 
+class SetupView:
+    """No agent on this machine yet: set it up here (the password once,
+    through the system's prompt), no terminal."""
+
+    def __init__(self, win):
+        self.win = win
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=40, margin_bottom=40,
+                      margin_start=24, margin_end=24, halign=Gtk.Align.CENTER)
+        box.set_size_request(min(560, 9999), -1)
+        scroll.set_child(box)
+        self.widget = scroll
+        box.append(label("Ratlines on this machine", ("title-1",)))
+        box.append(label("Start a network of your own, join one with an invite, or add this machine to your devices.",
+                         ("dim",), wrap=True))
+        self.info = label("", ("dim",), wrap=True)
+
+        start = card()
+        start.append(label("Start a network", ("card-title",)))
+        start.append(label("This machine is its first device, and where others find it.", ("dim",), wrap=True))
+        you = Gtk.Entry(placeholder_text="Your name, as others see it")
+        you.add_css_class("bf-entry")
+        start.append(you)
+        pub = Gtk.Entry(placeholder_text="Its public address, if your router forwards port 4001 to it (optional)")
+        pub.add_css_class("bf-entry")
+        start.append(pub)
+        b1 = pill_button("Start", primary=True)
+        b1.set_halign(Gtk.Align.START)
+        start.append(b1)
+        box.append(start)
+
+        inv = card()
+        inv.append(label("Join with an invite", ("card-title",)))
+        code = Gtk.Entry(placeholder_text="ratlines-invite:…")
+        code.add_css_class("bf-entry")
+        inv.append(code)
+        meet = Gtk.Entry(placeholder_text="Meeting point, host:port (only if the invite's is out of date)")
+        meet.add_css_class("bf-entry")
+        inv.append(meet)
+        b2 = pill_button("Join", primary=True)
+        b2.set_halign(Gtk.Align.START)
+        inv.append(b2)
+        box.append(inv)
+
+        own = card()
+        own.append(label("One of your devices", ("card-title",)))
+        own.append(label("On a device of yours: Identity → Add a device, then paste its code here and confirm there.",
+                         ("dim",), wrap=True))
+        pc = Gtk.Entry(placeholder_text="ratlines-invite:… or ratlines-pair:…")
+        pc.add_css_class("bf-entry")
+        own.append(pc)
+        b3 = pill_button("Add this machine", primary=True)
+        b3.set_halign(Gtk.Align.START)
+        own.append(b3)
+        box.append(own)
+        box.append(self.info)
+
+        b1.connect("clicked", lambda *_: self.setup(["-owner-name", you.get_text().strip()] +
+                                                     (["-public", pub.get_text().strip()] if pub.get_text().strip() else []), "start", None))
+        b2.connect("clicked", lambda *_: self.setup(["-meeting-point", meet.get_text().strip()] if meet.get_text().strip() else [],
+                                                     "invite", code.get_text().strip()))
+        b3.connect("clicked", lambda *_: self.setup([], "join", pc.get_text().strip(), "Confirm on your other device…"))
+        self.buttons = (b1, b2, b3)
+
+    def setup(self, flags, how, arg, waiting="Setting up…"):
+        if how != "start" and not arg:
+            self.win.toast("Paste the code first")
+            return
+        exe = shutil.which("ratlines-agent") or "/usr/bin/ratlines-agent"
+        cmd = ["pkexec", exe, "-for-user", os.environ.get("USER", "")] + flags + ["-setup", how] + ([arg] if arg else [])
+        for b in self.buttons:
+            b.set_sensitive(False)
+        self.info.set_label(waiting)
+
+        def do():
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+            if r.returncode != 0:
+                raise ApiError((r.stderr or r.stdout).strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else "It didn't work")
+            return r.stdout.strip()
+
+        def done(out):
+            self.info.set_label(out or "Set up")
+            SETTINGS["socket"] = "/run/ratlines/agent.sock"
+            GLib.timeout_add_seconds(3, lambda: (self.win.refresh_all(), False)[1])
+
+        def failed(m, _s):
+            for b in self.buttons:
+                b.set_sensitive(True)
+            self.info.set_label(m)
+        run(do, done, failed)
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Ratlines", default_width=1180, default_height=780)
@@ -3846,6 +3938,7 @@ class Window(Adw.ApplicationWindow):
 
         self.toasts.set_child(split)
         self.set_content(self.toasts)
+        self.main_view, self.setup_view = split, None
         self.nav = nav
         nav.select_row(nav.get_row_at_index(0))
 
@@ -3923,6 +4016,17 @@ class Window(Adw.ApplicationWindow):
 
     def set_status(self, st):
         self.status = st
+        # Nothing set up on this machine yet (no agent's socket): the setup
+        # screen, until there is.
+        packaged = os.path.exists("/usr/lib/systemd/system/ratlines-agent.service")
+        if st is None and packaged and not os.path.exists(main_socket()):
+            if self.setup_view is None:
+                self.setup_view = SetupView(self)
+                self.toasts.set_child(self.setup_view.widget)
+        elif self.setup_view is not None and st is not None:
+            self.setup_view = None
+            self.toasts.set_child(self.main_view)
+            self.scan_networks()
         for c in ("on", "off", "idle"):
             self.pill_dot.remove_css_class(c)
         if not st:

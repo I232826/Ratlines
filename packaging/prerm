@@ -1,0 +1,7 @@
+#!/bin/sh
+# Removing the package (not upgrading): the service stops. What this
+# machine keeps in /var/lib/ratlines (its identity) stays.
+case "$1" in
+  remove|0) systemctl disable --now ratlines-agent >/dev/null 2>&1 || true ;;
+esac
+exit 0
