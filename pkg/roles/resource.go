@@ -152,7 +152,7 @@ func (r Resource) OpenUntil(t time.Time) time.Time {
 
 // PlaySpec is how a resource's play sessions run.
 type PlaySpec struct {
-	// Image has ratlines-play as its entrypoint (play/Containerfile).
+	// Image has ratlines-play as its entrypoint (pkg/playsession/Containerfile).
 	Image   string   `json:"image"`
 	Width   int      `json:"width,omitempty"`   // default 1920
 	Height  int      `json:"height,omitempty"`  // default 1080

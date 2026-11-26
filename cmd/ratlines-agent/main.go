@@ -33,6 +33,7 @@ import (
 	"ratlines/pkg/netmark"
 	"ratlines/pkg/node"
 	"ratlines/pkg/p2p"
+	"ratlines/pkg/playsession"
 	"ratlines/pkg/rali"
 	"ratlines/pkg/relay"
 	"ratlines/pkg/sandbox"
@@ -44,8 +45,12 @@ import (
 var Version = "0.1.0-dev"
 
 func main() {
-	if filepath.Base(os.Args[0]) == "rali" { // the short command, as a link to this binary
+	switch filepath.Base(os.Args[0]) {
+	case "rali": // the short command, as a link to this binary
 		rali.Main()
+		return
+	case "ratlines-play": // inside the play image (agent.PlaySetup)
+		playsession.Main(os.Args[1:])
 		return
 	}
 	var (
@@ -174,6 +179,9 @@ func main() {
 	}
 
 	dir, err := resolveStateDir(*stateDir)
+	if err == nil && *sbUser == "" {
+		*sbUser = agent.SavedSandboxUser(dir) // set up from the app (PlaySetup)
+	}
 	if err != nil {
 		fatal(logger, err)
 	}
@@ -558,6 +566,7 @@ func main() {
 		idAPI.boot = rt.Gossip().OwnerAddrs
 	}
 	api.Identity = idAPI
+	api.PlaySetup = playSetupAPI{s: &agent.PlaySetup{Dir: dir, Logger: logger}, user: *sbUser}
 	zkAPI := agent.NewZKAPI(dir, *zkNodes, *zkK, *zkM, onionCtl.HTTPClient(60*time.Second), func() []string { return agent.StorageNodes(n) })
 	api.ZK = zkAPI
 	go zkAPI.Keep(ctx, logger)

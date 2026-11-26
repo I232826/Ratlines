@@ -187,6 +187,11 @@ type Server struct {
 	// DeviceGone is told when a device was reported lost or revoked from
 	// here (a new cloud key, when it was one of the owner's).
 	DeviceGone func(device, owner string)
+	// PlaySetup makes this machine ready for gaming (GET/POST /play/setup).
+	PlaySetup interface {
+		State() any
+		Start() error
+	}
 	// Remote forwards a request to another of the owner's machines' agent
 	// API (their offers: set up from here, not on the machine itself).
 	Remote func(ctx context.Context, device, method, path string, body []byte) (*http.Response, error)
@@ -730,6 +735,24 @@ func (s *Server) Handler() http.Handler {
 		}
 		w.WriteHeader(resp.StatusCode)
 		io.Copy(w, io.LimitReader(resp.Body, 4<<20))
+	})
+	mux.HandleFunc("GET /play/setup", func(w http.ResponseWriter, r *http.Request) {
+		if s.PlaySetup == nil {
+			http.Error(w, "not available here", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, s.PlaySetup.State())
+	})
+	mux.HandleFunc("POST /play/setup", func(w http.ResponseWriter, r *http.Request) {
+		if s.PlaySetup == nil {
+			http.Error(w, "not available here", http.StatusNotFound)
+			return
+		}
+		if err := s.PlaySetup.Start(); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, s.PlaySetup.State())
 	})
 	mux.HandleFunc("GET /zk/storage", func(w http.ResponseWriter, r *http.Request) {
 		if s.ZK == nil {

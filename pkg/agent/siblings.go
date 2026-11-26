@@ -49,7 +49,9 @@ type Siblings struct {
 // device of theirs: its offers and who may use them.
 func manageable(method, path string) bool {
 	switch {
-	case method == http.MethodGet && (path == "/offers" || path == "/resources" || path == "/status"):
+	case method == http.MethodGet && (path == "/offers" || path == "/resources" || path == "/status" || path == "/play/setup"):
+		return true
+	case method == http.MethodPost && path == "/play/setup":
 		return true
 	case method == http.MethodPut && slices.Contains([]string{"/offers/storage", "/offers/containers", "/offers/play", "/offers/compute"}, path):
 		return true

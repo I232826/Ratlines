@@ -338,3 +338,12 @@ func runAcceptInvite(codeText, name, stateDir string) error {
 		oc.OwnerName, cert.OwnerNumber(oc.Owner), name, out.MeshIP, name, code.Coordinator)
 	return nil
 }
+
+// playSetupAPI is the gaming setup for the app.
+type playSetupAPI struct {
+	s    *agent.PlaySetup
+	user string // the guest account the agent runs sessions as ("": none yet)
+}
+
+func (a playSetupAPI) State() any   { return a.s.State(a.user != "", a.user) }
+func (a playSetupAPI) Start() error { return a.s.Start() }

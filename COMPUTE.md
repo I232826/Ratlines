@@ -85,7 +85,7 @@ container and the release stops it:
 
 ## Play sessions as built
 
-- **The image** (`play/Containerfile`): Fedora 44 + RPM Fusion (Mesa's
+- **The image** (`pkg/playsession/Containerfile`): Fedora 44 + RPM Fusion (Mesa's
   H.264 VA encoder, Steam), gamescope, PipeWire, and `ratlines-play` as
   the entrypoint. It runs as uid 1000 inside (Steam refuses root) with a
   2 GB `/dev/shm` (Steam's UI is Chromium).

@@ -1299,11 +1299,51 @@ class OfferPanel:
     QUALITIES = [("1080p, 60 fps", 1920, 1080, 60, 20000), ("1080p, 120 fps", 1920, 1080, 120, 30000),
                  ("1440p, 60 fps", 2560, 1440, 60, 30000), ("4K, 30 fps", 3840, 2160, 30, 40000)]
 
+    def show_play_setup(self):
+        """The machine isn't ready for play sessions: one button sets it up."""
+        c = card()
+        c.append(label("Set it up for gaming", ("card-title",)))
+        c.append(label("One button, on the machine itself: Podman, a guest account for the sessions with access to the "
+                       "graphics card, and the play image (a few GB to download). You can leave this page meanwhile.",
+                       ("dim",), wrap=True))
+        btn = FillButton("Set up for gaming")
+        btn.set_halign(Gtk.Align.START)
+        c.append(btn)
+        info = label("", ("dim",), wrap=True)
+        c.append(info)
+        self.body.append(c)
+
+        def shown(st):
+            if not btn.get_root():
+                return False  # the page went away
+            steps = st.get("steps") or 5
+            if st.get("running"):
+                frac = (max(st.get("step", 1), 1) - 0.6) / steps
+                btn.set_progress(frac, st.get("what") or "Setting up…")
+                info.set_label(st.get("detail") or "")
+                GLib.timeout_add(1500, poll)
+            elif st.get("done"):
+                btn.set_progress(1.0, "Ready")
+                info.set_label("Starting again with it…")
+                GLib.timeout_add(8000, lambda: (self.refresh(), False)[1])
+            elif st.get("error"):
+                btn.done()
+                info.set_label("It stopped: " + st["error"])
+            return False
+
+        def poll():
+            run(lambda: self.call("GET", "/play/setup"), shown, lambda m, _s: GLib.timeout_add(3000, poll))
+            return False
+
+        btn.connect("clicked", lambda *_: (btn.set_progress(0.02, "Starting…"),
+                                           run(lambda: self.call("POST", "/play/setup"), shown,
+                                               lambda m, _s: (btn.done(), info.set_label(m)))))
+        poll()
+
     def show_gaming(self, v, names):
         """This machine shared for gaming: its owner decides, here."""
         if not v.get("can_play"):
-            self.body.append(label("This machine doesn't run play sessions yet: its agent needs a sandbox user "
-                                   "(-sandbox-user) and the play image (play/Containerfile).", ("dim",), wrap=True))
+            self.show_play_setup()
             return
         play = v.get("play")
         cur = (play or {}).get("play") or {}
@@ -2263,7 +2303,7 @@ class MachinesPage(Page):
                         ("everyone" if "*" in (play.get("for") or []) else f"{len(play.get('for') or [])} picked") +
                         (f" · turns of {play['turn_minutes'] / 60:g} h" if play.get("turn_minutes") else ""))
             if not v.get("can_play"):
-                play_sub = "Needs a sandbox user on this machine"
+                play_sub = "Not set up yet: one button"
             rows = [
                 ("input-gaming-symbolic", "Lend it for gaming", play_sub,
                  lambda: self.push_sub(d["name"], "Gaming", lambda b, r: OfferPanel(self.win, b, r, prefix).load(

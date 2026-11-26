@@ -529,10 +529,12 @@ their own session (their own Steam, saves and settings) streamed to their
 desktop or phone, with sound and a controller. No VMs: a rootless
 container on the host's own GPU (COMPUTE.md has the details).
 
-- **The host:**
-  - runs the agent with `-sandbox-user`;
-  - builds the play image (`play/Containerfile`, with `cmd/ratlines-play`
-    copied in) and loads it into the sandbox account's Podman.
+- **The host:** presses **Set up for gaming** on the machine's page in the
+  app (on the machine, or from another of their computers). The agent
+  installs Podman, makes a guest account with access to the GPU, builds
+  the play image (`pkg/playsession/Containerfile`, with the agent binary
+  as `ratlines-play`) and starts again using it. By hand: `-sandbox-user`
+  and the same image.
 - **The admin:**
   - adds a resource with a `play` setting: web admin → Resources → New
     play machine;
