@@ -19,7 +19,7 @@ PASS=0
 FAIL=0
 cleanup() {
   echo; echo "--- cleaning up ---"
-  for c in alice bob carol; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
+  for c in alice bob carol dave; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
   docker network rm "$NET" >/dev/null 2>&1 || true
   docker run --rm -v "$WORK:/w" alpine:3.20 sh -c 'rm -rf /w/*' >/dev/null 2>&1
   rm -rf "$WORK"
@@ -35,7 +35,7 @@ eventually() { local desc="$1" secs="$2"; shift 2
 api() { docker exec "$P-$1" curl -sf --unix-socket "$2/agent.sock" -X "$3" -H "Content-Type: application/json" ${5:+--data "$5"} "http://agent$4"; }
 
 echo "=== building ==="
-mkdir -p "$CTX/bin" "$WORK/alice" "$WORK/bob" "$WORK/carol/a" "$WORK/carol/b"
+mkdir -p "$CTX/bin" "$WORK/alice" "$WORK/bob" "$WORK/carol/a" "$WORK/carol/b" "$WORK/dave" "$WORK/units" "$WORK/fake"
 ( cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath -o "$CTX/bin/ratlines-agent" ./cmd/ratlines-agent ) || exit 1
 ( cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath -o "$CTX/bin/ratlines-coord" ./cmd/ratlines-coord ) || exit 1
 cp "$REPO_ROOT/testnet/Dockerfile" "$CTX/Dockerfile"
@@ -81,6 +81,25 @@ echo "=== the networks stay apart ==="
 check "alice doesn't see bob" no bash -c "docker exec $P-alice curl -sf --unix-socket /state/agent.sock http://agent/devices | jq -e '.[] | select(.name==\"bob\")'"
 check "bob doesn't see alice" no bash -c "docker exec $P-bob curl -sf --unix-socket /state/agent.sock http://agent/devices | jq -e '.[] | select(.name==\"alice\")'"
 check "alice can't reach into B through carol" no docker exec "$P-alice" ping -c1 -W2 10.101.0.1
+
+echo
+echo "=== dave: another network the way the app does it (-also-join) ==="
+printf '#!/bin/sh\nexit 0\n' > "$WORK/fake/systemctl"; chmod +x "$WORK/fake/systemctl"
+DA=$(api alice /state POST /invites '{"name":"dave","roles":["member"],"days":1}' | jq -r .code)
+DB=$(api bob /state POST /invites '{"name":"dave","roles":["member"],"days":1}' | jq -r .code)
+docker run --rm --network "$NET" -v "$WORK/dave:/var/lib/ratlines" "$IMAGE" ratlines-agent -state-dir /var/lib/ratlines -accept-invite "$DA" -name dave-pc >/dev/null 2>&1
+docker run --rm --network "$NET" -v "$WORK/dave:/var/lib/ratlines" -v "$WORK/units:/etc/systemd/system" -v "$WORK/fake/systemctl:/usr/local/bin/systemctl" "$IMAGE" \
+  ratlines-agent -also-join "$DB" -name dave-pc -control-owner root > "$WORK/dave.out" 2>&1
+grep -q "Network B runs too" "$WORK/dave.out" && ok "dave joins B next to A" || bad "also-join: $(tail -3 "$WORK/dave.out")"
+check "B's service: its own range, tunnel and socket" yes grep -q -- "-iface ratb -local-range 10.101.0.0/16 -control-socket /run/ratlines/b.sock" "$WORK/units/ratlines-agent-b.service"
+check "B's libp2p on its own port" yes bash -c "docker run --rm -v '$WORK/dave:/s' $IMAGE jq -e '.listen[0] == \"/ip4/0.0.0.0/tcp/4002\"' /s/networks/b/p2p.json"
+check "the same person in both" yes bash -c "docker run --rm -v '$WORK/dave:/s' $IMAGE sh -c '[ \"\$(jq -r .owner /s/owner.cert)\" = \"\$(jq -r .owner /s/networks/b/owner.cert)\" ]'"
+EXECB=$(grep '^ExecStart=' "$WORK/units/ratlines-agent-b.service" | cut -d= -f2-)
+docker run -d --name "$P-dave" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/dave:/var/lib/ratlines" "$IMAGE" sh -c \
+  "mkdir -p /run/ratlines; ratlines-agent -name dave-pc -state-dir /var/lib/ratlines -p2p-config /var/lib/ratlines/p2p.json -sync-interval 3s & $EXECB -sync-interval 3s & wait" >/dev/null
+eventually "dave reaches alice (A)" 90 docker exec "$P-dave" ping -c1 -W2 10.44.0.1
+eventually "and bob (B, 10.101.0.1)" 90 docker exec "$P-dave" ping -c1 -W2 10.101.0.1
+check "B's control socket answers" yes docker exec "$P-dave" curl -sf --unix-socket /run/ratlines/b.sock http://agent/identity
 
 echo
 echo "=== results: $PASS passed, $FAIL failed ==="

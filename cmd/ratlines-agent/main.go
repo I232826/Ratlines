@@ -113,6 +113,7 @@ func main() {
 		jobClose     = flag.String("close-job-exit", "", "close a job exit (its name)")
 		jobAttach    = flag.String("attach-job", "", "(host, root) give the network namespace at this path the job exit in -job-config: its only way out")
 		jobConfig    = flag.String("job-config", "", "with -attach-job: the job exit config (JSON from -job-exit)")
+		alsoJoin     = flag.String("also-join", "", "join another network with this invite, as the same person, as its own service next to this one (root; -state-dir: the first network's, default /var/lib/ratlines)")
 		identityFrom = flag.String("identity-from", "", "with -accept-invite: join as the person whose identity this state directory carries (another network of yours), not as someone new")
 		localRange   = flag.String("local-range", "", "this network's own address range on this device, e.g. 10.101.0.0/16, when the device is in another network using the same addresses (10.44.0.0/16) too")
 		sbUser       = flag.String("sandbox-user", "", "run others' granted jobs here, in rootless containers as this dedicated account (see COMPUTE.md)")
@@ -220,6 +221,17 @@ func main() {
 	}
 	if *startNet {
 		if err := runStartNetwork(*name, *ownerName, dir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *alsoJoin != "" {
+		base := *stateDir
+		if base == "" {
+			base = "/var/lib/ratlines"
+		}
+		if err := runAlsoJoin(*alsoJoin, *name, base, *ctlOwner); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

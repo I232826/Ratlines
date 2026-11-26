@@ -13,6 +13,8 @@ import json
 import math
 import os
 import socket
+import subprocess
+import shutil
 import ssl
 import struct
 import glob
@@ -85,6 +87,16 @@ class Settings:
 SETTINGS = None
 
 
+def networks():
+    """The networks this machine is in: (letter, control socket). The
+    first is the main agent's; each further one runs as its own service
+    (ratlines-agent -also-join) with a socket per letter."""
+    out = [("A", "/run/ratlines/agent.sock" if os.path.exists("/run/ratlines/agent.sock") else SETTINGS.socket_path())]
+    for p in sorted(glob.glob("/run/ratlines/[b-p].sock")):
+        out.append((os.path.basename(p)[0].upper(), p))
+    return out
+
+
 # ── talking to the agent and the cloud ───────────────────────────────────
 
 
@@ -108,7 +120,11 @@ class UnixHTTPConnection(http.client.HTTPConnection):
 
 def agent(method, path, body=None):
     """One request to the agent's control API; returns parsed JSON (or None)."""
-    sock = SETTINGS.socket_path()
+    return agent_at(SETTINGS.socket_path(), method, path, body)
+
+
+def agent_at(sock, method, path, body=None):
+    """agent(), at a given control socket (another network's)."""
     conn = UnixHTTPConnection(sock)
     try:
         payload = json.dumps(body).encode() if body is not None else None
@@ -2849,6 +2865,7 @@ class IdentityPage(Page):
             self.show_ways()
             self.show_backup(ident)
             self.show_invites(ident)
+            self.show_other_networks()
         else:
             self.body.append(notice("This device doesn't carry your identity: add it from one of your devices that does, "
                                     "or restore a backup on it.", "info"))
@@ -3032,6 +3049,38 @@ class IdentityPage(Page):
             dlg.save(self.win, None, picked)
         b.connect("clicked", save)
         self.show_keys(ident)
+
+    def show_other_networks(self):
+        """Join another network as the same person (its own service)."""
+        self.body.append(label("Other networks", ("section",)))
+        c = card()
+        c.append(label("Join another network", ("card-title",)))
+        c.append(label("With an invite someone there made: you're the same person in both, with the same cloud. "
+                       "The networks stay apart; nothing passes between them.", ("dim",), wrap=True))
+        code = Gtk.Entry(placeholder_text="ratlines-invite:…")
+        code.add_css_class("bf-entry")
+        c.append(code)
+        b = pill_button("Join", primary=True)
+        b.set_halign(Gtk.Align.START)
+        c.append(b)
+        self.body.append(c)
+
+        def join(*_):
+            text = code.get_text().strip()
+            if not text.startswith("ratlines-invite:"):
+                self.win.toast("That isn't an invite")
+                return
+            exe = shutil.which("ratlines-agent") or "/usr/local/bin/ratlines-agent"
+
+            def go():
+                r = subprocess.run(["pkexec", exe, "-also-join", text, "-control-owner", os.environ.get("USER", "")],
+                                   capture_output=True, text=True, timeout=1800)
+                if r.returncode != 0:
+                    raise ApiError((r.stderr or r.stdout).strip() or "It didn't work")
+                return r.stdout.strip()
+            run(go, lambda out: (code.set_text(""), self.win.toast(out or "Joined"), self.win.scan_networks()),
+                lambda m, _s: self.win.toast(m))
+        b.connect("clicked", join)
 
     def show_keys(self, ident):
         """New keys: the old ones, and what only they signed, stop counting."""
@@ -3667,6 +3716,13 @@ class Window(Adw.ApplicationWindow):
         brand.append(Gtk.Image(icon_name=APP_ID, pixel_size=32))
         brand.append(label("Ratlines", ("wordmark",)))
         side.append(brand)
+        # Several networks on this machine: pick which one the app shows.
+        self.net_pick = Gtk.DropDown(margin_start=12, margin_end=12, margin_top=8, visible=False)
+        self.net_pick.add_css_class("flat")
+        self.net_list = []
+        self.net_pick.connect("notify::selected", self.on_network)
+        side.append(self.net_pick)
+        self.scan_networks()
         self.pill = Gtk.Box(spacing=8, margin_start=16, margin_end=16, margin_top=10, margin_bottom=10)
         self.pill.add_css_class("conn-pill")
         self.pill_dot = dot("idle")
@@ -3740,6 +3796,42 @@ class Window(Adw.ApplicationWindow):
     def refresh_all(self):
         self.poll()
         self.current().refresh()
+
+    def scan_networks(self):
+        """Look for the networks this machine is in (again)."""
+        nets = networks()
+        self.net_list = nets
+        self.net_pick.set_model(Gtk.StringList.new([f"Network {l}" for l, _ in nets]))
+        cur = SETTINGS.socket_path()
+        for i, (_, sock) in enumerate(nets):
+            if sock == cur:
+                self.net_pick.set_selected(i)
+        self.net_pick.set_visible(len(nets) > 1)
+
+        def named(names):
+            if names and len(names) == len(nets):
+                sel = self.net_pick.get_selected()
+                self.net_pick.set_model(Gtk.StringList.new(names))
+                self.net_pick.set_selected(sel)
+            return False
+
+        def who():
+            names = []
+            for l, sock in nets:
+                try:
+                    devs = agent_at(sock, "GET", "/devices") or []
+                    people = sorted({owner_name(d["owner"]) for d in devs if d.get("owner") and not d.get("mine")})
+                    names.append(f"Network {l}" + (" · " + ", ".join(people[:2]) + ("…" if len(people) > 2 else "") if people else ""))
+                except Exception:
+                    names.append(f"Network {l}")
+            return names
+        run(who, named, lambda *_: None)
+
+    def on_network(self, dd, _p):
+        i = dd.get_selected()
+        if 0 <= i < len(self.net_list) and self.net_list[i][1] != SETTINGS.socket_path():
+            SETTINGS["socket"] = self.net_list[i][1]
+            self.refresh_all()
 
     def set_status(self, st):
         self.status = st

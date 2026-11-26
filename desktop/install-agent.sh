@@ -85,6 +85,7 @@ Wants=network-online.target
 [Service]
 ExecStart=/usr/local/bin/ratlines-agent -name $DEVICE -state-dir $STATE $ARGS -control-socket /run/ratlines/agent.sock -control-owner $USER_NAME
 RuntimeDirectory=ratlines
+RuntimeDirectoryPreserve=yes
 Restart=on-failure
 RestartSec=5
 
