@@ -6,8 +6,8 @@ import (
 	"io"
 	"net/url"
 
+	"github.com/anyrat/ratlines/pkg/agentapi"
 	"net/http"
-	"ratlines/pkg/agentapi"
 	"strings"
 )
 

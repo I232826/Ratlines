@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"ratlines/pkg/agentapi"
-	"ratlines/pkg/chat"
-	"ratlines/pkg/coord"
-	"ratlines/pkg/p2p"
+	"github.com/anyrat/ratlines/pkg/agentapi"
+	"github.com/anyrat/ratlines/pkg/chat"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/p2p"
 )
 
 // The agent API's backends: what chat, safety and admin mean in each mode.

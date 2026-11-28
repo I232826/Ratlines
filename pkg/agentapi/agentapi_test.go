@@ -13,10 +13,10 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"ratlines/pkg/coord"
-	"ratlines/pkg/identity"
-	"ratlines/pkg/mesh"
-	"ratlines/pkg/node"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/identity"
+	"github.com/anyrat/ratlines/pkg/mesh"
+	"github.com/anyrat/ratlines/pkg/node"
 )
 
 type fakeWG struct{}

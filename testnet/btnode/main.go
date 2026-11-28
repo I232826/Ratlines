@@ -19,9 +19,9 @@ import (
 	"syscall"
 	"time"
 
-	"ratlines/pkg/agent"
-	"ratlines/pkg/chat"
-	"ratlines/pkg/identity"
+	"github.com/anyrat/ratlines/pkg/agent"
+	"github.com/anyrat/ratlines/pkg/chat"
+	"github.com/anyrat/ratlines/pkg/identity"
 )
 
 func main() {

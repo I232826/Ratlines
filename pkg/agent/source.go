@@ -13,10 +13,10 @@ import (
 	"strconv"
 	"strings"
 
-	"ratlines/pkg/cert"
-	"ratlines/pkg/coord"
-	"ratlines/pkg/identity"
-	"ratlines/pkg/relay"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/identity"
+	"github.com/anyrat/ratlines/pkg/relay"
 )
 
 // SourceOptions select and configure a coordination backend.

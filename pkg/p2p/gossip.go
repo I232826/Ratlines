@@ -18,16 +18,16 @@ import (
 	manet "github.com/multiformats/go-multiaddr/net"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"ratlines/pkg/cert"
-	"ratlines/pkg/chat"
-	"ratlines/pkg/coord"
-	"ratlines/pkg/energy"
-	"ratlines/pkg/revocation"
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/chat"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/energy"
+	"github.com/anyrat/ratlines/pkg/revocation"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // deviceTopic is the pubsub topic device announcements travel on.
-const deviceTopic = "ratlines/devices/v1"
+const deviceTopic = "github.com/anyrat/ratlines/devices/v1"
 
 // republishInterval is how often a node re-announces itself. Records
 // expire, so a node that goes away stops appearing once its last record

@@ -8,9 +8,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/anyrat/ratlines/pkg/secretfile"
 	"os"
 	"path/filepath"
-	"ratlines/pkg/secretfile"
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 )

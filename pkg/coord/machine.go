@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // A machine's own calendar (decentralized mode): a gaming PC runs this

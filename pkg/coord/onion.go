@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"ratlines/pkg/onion"
+	"github.com/anyrat/ratlines/pkg/onion"
 )
 
 // Hidden services' descriptors (pkg/onion): where each waits. Signed by

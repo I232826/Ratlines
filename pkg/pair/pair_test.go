@@ -6,16 +6,16 @@ import (
 	"strings"
 
 	"context"
+	"github.com/anyrat/ratlines/pkg/vault"
 	"net/http/httptest"
-	"ratlines/pkg/vault"
 	"testing"
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"ratlines/pkg/cert"
-	"ratlines/pkg/coord"
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 func TestPairByCode(t *testing.T) {

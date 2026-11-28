@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"ratlines/pkg/blobstore"
+	"github.com/anyrat/ratlines/pkg/blobstore"
 )
 
 func nodes(t *testing.T, n int) ([]string, []string, []*httptest.Server) {

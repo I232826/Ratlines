@@ -10,10 +10,10 @@ import (
 	"strings"
 	"sync"
 
-	"ratlines/pkg/agentapi"
-	"ratlines/pkg/coord"
-	"ratlines/pkg/node"
-	"ratlines/pkg/presence"
+	"github.com/anyrat/ratlines/pkg/agentapi"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/node"
+	"github.com/anyrat/ratlines/pkg/presence"
 )
 
 // Resources is this device's side of exclusive resources: as the machine

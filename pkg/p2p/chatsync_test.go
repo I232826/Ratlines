@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"ratlines/pkg/chat"
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/chat"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 type chatPeer struct {

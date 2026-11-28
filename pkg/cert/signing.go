@@ -6,9 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/anyrat/ratlines/pkg/secretfile"
 	"os"
 	"path/filepath"
-	"ratlines/pkg/secretfile"
 )
 
 const signingKeyFile = "signing.key"

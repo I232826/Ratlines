@@ -6,7 +6,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"ratlines/pkg/relay"
+	"github.com/anyrat/ratlines/pkg/relay"
 )
 
 // handleRelay upgrades an authenticated device's request into its relay

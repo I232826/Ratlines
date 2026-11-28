@@ -12,7 +12,7 @@ import (
 	"slices"
 	"time"
 
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // Dead-man's switch (ARCHITECTURE.md §7).

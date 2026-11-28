@@ -20,9 +20,9 @@ import (
 	"syscall"
 	"time"
 
-	"ratlines/pkg/roles"
-	"ratlines/pkg/sandbox"
-	"ratlines/pkg/vpad"
+	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/sandbox"
+	"github.com/anyrat/ratlines/pkg/vpad"
 )
 
 // Play sessions (COMPUTE.md): a resource with a play spec runs its

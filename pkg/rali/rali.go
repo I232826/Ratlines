@@ -29,7 +29,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 
-	"ratlines/pkg/rshell"
+	"github.com/anyrat/ratlines/pkg/rshell"
 )
 
 func socket() string {

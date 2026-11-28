@@ -16,17 +16,17 @@ import (
 	"sync"
 	"time"
 
-	"ratlines/pkg/agent"
-	"ratlines/pkg/cert"
-	"ratlines/pkg/coord"
-	"ratlines/pkg/identity"
-	"ratlines/pkg/mesh"
-	"ratlines/pkg/node"
-	"ratlines/pkg/p2p"
-	"ratlines/pkg/pair"
-	"ratlines/pkg/relay"
-	"ratlines/pkg/roles"
-	"ratlines/pkg/vault"
+	"github.com/anyrat/ratlines/pkg/agent"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/identity"
+	"github.com/anyrat/ratlines/pkg/mesh"
+	"github.com/anyrat/ratlines/pkg/node"
+	"github.com/anyrat/ratlines/pkg/p2p"
+	"github.com/anyrat/ratlines/pkg/pair"
+	"github.com/anyrat/ratlines/pkg/relay"
+	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/vault"
 )
 
 // Several networks on the phone, like on a computer (cmd/ratlines-agent

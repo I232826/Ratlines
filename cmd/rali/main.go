@@ -2,6 +2,6 @@
 // too, when called by that name.
 package main
 
-import "ratlines/pkg/rali"
+import "github.com/anyrat/ratlines/pkg/rali"
 
 func main() { rali.Main() }

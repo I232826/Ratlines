@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"ratlines/pkg/agentapi"
+	"github.com/anyrat/ratlines/pkg/agentapi"
 )
 
 type jobsCLI struct {

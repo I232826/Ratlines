@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"ratlines/pkg/beacon"
-	"ratlines/pkg/cert"
-	"ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/beacon"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/coord"
 )
 
 // BeaconSink takes lost devices' reports at addresses the owner chose

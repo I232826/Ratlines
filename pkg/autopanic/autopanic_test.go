@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 type clock struct{ t time.Time }

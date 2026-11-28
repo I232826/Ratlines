@@ -26,8 +26,8 @@ import (
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/chacha20poly1305"
 
-	"ratlines/pkg/cert"
-	"ratlines/pkg/secretfile"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/secretfile"
 )
 
 const (

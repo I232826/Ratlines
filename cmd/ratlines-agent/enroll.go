@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"ratlines/pkg/cert"
-	"ratlines/pkg/enroll"
-	"ratlines/pkg/identity"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/enroll"
+	"github.com/anyrat/ratlines/pkg/identity"
 )
 
 // runEnroll is -enroll URL: sign in with GitHub/Google/Microsoft to get

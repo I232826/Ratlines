@@ -18,12 +18,12 @@ import (
 	"sync"
 	"time"
 
-	"ratlines/pkg/agentapi"
-	"ratlines/pkg/cert"
-	"ratlines/pkg/coord"
-	"ratlines/pkg/node"
-	"ratlines/pkg/roles"
-	"ratlines/pkg/sandbox"
+	"github.com/anyrat/ratlines/pkg/agentapi"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/node"
+	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/sandbox"
 )
 
 // JobPort is where a host takes jobs, on its mesh address.

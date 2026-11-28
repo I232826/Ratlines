@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/cert"
 )
 
 type testDir struct {

@@ -20,8 +20,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/sec"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 
-	"ratlines/pkg/bluetooth"
-	"ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/bluetooth"
+	"github.com/anyrat/ratlines/pkg/cert"
 )
 
 // Bluetooth gossip: network state over Bluetooth when IP is gone.

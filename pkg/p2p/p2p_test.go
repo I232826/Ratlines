@@ -10,11 +10,11 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
-	"ratlines/pkg/cert"
-	"ratlines/pkg/coord"
-	"ratlines/pkg/energy"
-	"ratlines/pkg/revocation"
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/energy"
+	"github.com/anyrat/ratlines/pkg/revocation"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 func quietLogger() *slog.Logger {

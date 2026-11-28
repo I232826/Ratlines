@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/cert"
 )
 
 func TestEscrowNeedsBothHalves(t *testing.T) {

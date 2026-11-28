@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"time"
 
-	"ratlines/pkg/coord"
-	"ratlines/pkg/node"
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/node"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // Attester reports the addresses this server sees its peers at (address

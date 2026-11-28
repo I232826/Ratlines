@@ -17,9 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"ratlines/pkg/cert"
-	"ratlines/pkg/coord"
-	"ratlines/pkg/node"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/node"
 )
 
 // SiblingPort is where an owner's devices talk among themselves, on their

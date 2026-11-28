@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/cert"
 )
 
 // Tombstone is a signed statement that a WireGuard public key must no

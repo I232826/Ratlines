@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/cert"
 )
 
 // Lost mode (SHARING.md 9b). Any other device of the same owner may report

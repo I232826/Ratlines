@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // testNetwork uses the default policy: server 15m quarantine, desktop

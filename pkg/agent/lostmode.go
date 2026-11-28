@@ -19,11 +19,11 @@ import (
 	"syscall"
 	"time"
 
-	"ratlines/pkg/agentapi"
-	"ratlines/pkg/beacon"
-	"ratlines/pkg/cert"
-	"ratlines/pkg/coord"
-	"ratlines/pkg/node"
+	"github.com/anyrat/ratlines/pkg/agentapi"
+	"github.com/anyrat/ratlines/pkg/beacon"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/node"
 )
 
 // Lost mode on the device itself (SHARING.md 9b): once it's reported lost,

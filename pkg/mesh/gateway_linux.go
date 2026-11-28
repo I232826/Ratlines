@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // Gateway forwards from the mesh to the things this device shares

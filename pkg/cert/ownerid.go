@@ -10,7 +10,7 @@ import (
 
 	"crypto/ed25519"
 
-	"ratlines/pkg/secretfile"
+	"github.com/anyrat/ratlines/pkg/secretfile"
 )
 
 // The owner identity on the main device: the owner key (owner.key, sealed

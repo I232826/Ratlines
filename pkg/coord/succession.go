@@ -5,7 +5,7 @@ import (
 	"io"
 	"net/http"
 
-	"ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/cert"
 )
 
 // handleSuccession takes in an owner's new key (cert/succession.go): it

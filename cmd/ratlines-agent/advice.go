@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"ratlines/pkg/energy"
+	"github.com/anyrat/ratlines/pkg/energy"
 )
 
 // energyAdvice is GET /energy/advice: the electricity price where this

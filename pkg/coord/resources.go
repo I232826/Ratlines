@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // Exclusive resources (roles.Resource): bookings, and who holds each

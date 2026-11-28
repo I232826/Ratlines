@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"ratlines/pkg/blindsig"
-	"ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/blindsig"
+	"github.com/anyrat/ratlines/pkg/cert"
 )
 
 // Anonymous tokens for hidden services (SHARING.md 8b): a client fetches

@@ -3,7 +3,7 @@ package coord
 import (
 	"time"
 
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // FilterFor reduces the network state to what the named device is

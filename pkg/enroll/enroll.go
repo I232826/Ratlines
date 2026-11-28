@@ -42,8 +42,8 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"ratlines/pkg/cert"
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // ProviderConfig is one sign-in provider. "github" uses GitHub's OAuth

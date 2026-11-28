@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/cert"
 )
 
 // Peer signs requests as this device for other devices' APIs (jobs, play,

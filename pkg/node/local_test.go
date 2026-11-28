@@ -4,7 +4,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/coord"
 )
 
 func TestChooseEndpoint(t *testing.T) {

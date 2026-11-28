@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // pair starts an owner gossip node and a desktop node that have

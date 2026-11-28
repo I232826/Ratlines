@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"ratlines/pkg/bluetooth"
-	"ratlines/pkg/chat"
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/bluetooth"
+	"github.com/anyrat/ratlines/pkg/chat"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 type btPeer struct {

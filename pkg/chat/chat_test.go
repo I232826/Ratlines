@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"ratlines/pkg/cert"
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 type dev struct {

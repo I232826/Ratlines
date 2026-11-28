@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"ratlines/pkg/agentapi"
-	"ratlines/pkg/coord"
-	"ratlines/pkg/node"
+	"github.com/anyrat/ratlines/pkg/agentapi"
+	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/anyrat/ratlines/pkg/node"
 )
 
 // BookingPort is where a machine that shares itself keeps its own

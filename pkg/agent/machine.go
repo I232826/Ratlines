@@ -19,9 +19,9 @@ import (
 	"strings"
 	"time"
 
-	"ratlines/pkg/cert"
-	"ratlines/pkg/node"
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/node"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // Machine is this machine's own housekeeping: its autopanic rules, its

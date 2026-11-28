@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"ratlines/pkg/vault"
+	"github.com/anyrat/ratlines/pkg/vault"
 )
 
 // CloudKeys gives the owner's private cloud a new key when a device that

@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"ratlines/pkg/agentapi"
-	"ratlines/pkg/autopanic"
-	"ratlines/pkg/node"
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/agentapi"
+	"github.com/anyrat/ratlines/pkg/autopanic"
+	"github.com/anyrat/ratlines/pkg/node"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // Guard runs autopanic for one device: it reads this device's settings

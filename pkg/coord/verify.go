@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"ratlines/pkg/cert"
-	"ratlines/pkg/roles"
-	"ratlines/pkg/verify"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/verify"
 )
 
 // Verification and co-ownership (SHARING.md 9a; pkg/verify).

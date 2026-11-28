@@ -8,8 +8,8 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"ratlines/pkg/relay"
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/relay"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 func TestWireGuardOverLibp2p(t *testing.T) {

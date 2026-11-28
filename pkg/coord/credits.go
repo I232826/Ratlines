@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"ratlines/pkg/energy"
+	"github.com/anyrat/ratlines/pkg/energy"
 )
 
 // Prepaid credits (SHARING.md 8). A guest tops up with a host — paying

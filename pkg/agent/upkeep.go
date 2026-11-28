@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"ratlines/pkg/cert"
-	"ratlines/pkg/energy"
-	"ratlines/pkg/node"
+	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/energy"
+	"github.com/anyrat/ratlines/pkg/node"
 )
 
 // Upkeep measures this machine's power and books who used it, for

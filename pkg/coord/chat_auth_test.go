@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"ratlines/pkg/cert"
+	"github.com/anyrat/ratlines/pkg/cert"
 )
 
 // authNet is a coordinator with cert auth on, an admin token, and a

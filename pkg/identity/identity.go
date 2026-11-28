@@ -3,9 +3,9 @@ package identity
 import (
 	"errors"
 	"fmt"
+	"github.com/anyrat/ratlines/pkg/secretfile"
 	"os"
 	"path/filepath"
-	"ratlines/pkg/secretfile"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )

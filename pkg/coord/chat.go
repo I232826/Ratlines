@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"ratlines/pkg/roles"
+	"github.com/anyrat/ratlines/pkg/roles"
 )
 
 // RoomPermissions controls who can read/post/manage a specific room.

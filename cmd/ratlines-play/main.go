@@ -6,7 +6,7 @@ package main
 import (
 	"os"
 
-	"ratlines/pkg/playsession"
+	"github.com/anyrat/ratlines/pkg/playsession"
 )
 
 func main() { playsession.Main(os.Args[1:]) }
