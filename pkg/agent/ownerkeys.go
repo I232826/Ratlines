@@ -98,6 +98,31 @@ func (k *OwnerKeys) Start(ctx context.Context) {
 	go k.run(ctx)
 }
 
+// RunMobile is the phone app's part (it serves nothing to siblings): it
+// lets go of the owner key once a stationary machine of the owner holds
+// it, and takes the owner's new certificate after a succession.
+func (k *OwnerKeys) RunMobile(ctx context.Context) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		if o, err := cert.LoadOwnerIdentity(k.Dir); err == nil {
+			if cert.Retired(o.Cert.Key) {
+				cert.DropOwnerKey(k.Dir)
+				k.fetchCert(ctx, o.Cert)
+			} else {
+				k.dropIfHeldElsewhere(ctx, o)
+			}
+		} else if oc, err := cert.LoadOwnerCert(k.Dir); err == nil && cert.Retired(oc.Key) {
+			k.fetchCert(ctx, oc)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 // ownerCert is the owner certificate this device has (mobile devices
 // take a new one from here after a succession: they get no key).
 func (k *OwnerKeys) ownerCert() any {

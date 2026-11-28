@@ -808,6 +808,9 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 			sib := &agent.Siblings{N: s.node, Peer: peer, Anchors: anchors, Logger: e.logger}
 			settings := &agent.Settings{Dir: e.dir, Siblings: sib}
 			go settings.Run(s.ctx)
+			// A phone is mobile: it lets go of the owner key once one of
+			// the owner's stationary machines holds it.
+			go (&agent.OwnerKeys{Dir: e.dir, N: s.node, Siblings: sib, Peer: peer, Anchors: anchors, Logger: e.logger}).RunMobile(s.ctx)
 			api.Settings = settings
 			ways := &agent.Ways{N: s.node, Settings: settings, Peer: peer, Logger: e.logger}
 			api.ExitCandidates = ways.Candidates

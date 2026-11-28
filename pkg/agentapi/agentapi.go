@@ -215,6 +215,21 @@ type Server struct {
 	// ExitCandidates the devices that could be one.
 	Settings       OwnerSettingsControl
 	ExitCandidates func() any
+	// Machine is this machine's housekeeping: autopanic rules, name and
+	// roles, restart, update, further networks (GET/PUT/POST /machine...).
+	Machine MachineControl
+}
+
+// MachineControl is this machine's own housekeeping (pkg/agent/machine.go).
+type MachineControl interface {
+	View() any
+	SetAutopanic(a *roles.Autopanic) error
+	InstallCert(c cert.Certificate) error
+	Recertify(ctx context.Context, device, name string, roles []string) (any, error)
+	Restart() error
+	UpdateFrom(ctx context.Context, from string, force bool) (any, error)
+	JoinNetwork(ctx context.Context, invite, meeting string) (any, error)
+	LeaveNetwork(ctx context.Context, letter string) error
 }
 
 // LostControl is lost mode, the owner's side: report a device lost,
@@ -1402,6 +1417,80 @@ func (s *Server) Handler() http.Handler {
 		}
 		return err
 	}))
+	machine := func(fn func(w http.ResponseWriter, r *http.Request)) func(w http.ResponseWriter, r *http.Request) {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if s.Machine == nil {
+				http.Error(w, "not available on this machine", http.StatusNotImplemented)
+				return
+			}
+			fn(w, r)
+		}
+	}
+	mux.HandleFunc("GET /machine", machine(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.Machine.View())
+	}))
+	mux.HandleFunc("PUT /machine/autopanic", machine(func(w http.ResponseWriter, r *http.Request) {
+		var a *roles.Autopanic
+		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&a) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		reply(w, nil, badIf(s.Machine.SetAutopanic(a)))
+	}))
+	mux.HandleFunc("PUT /machine/cert", machine(func(w http.ResponseWriter, r *http.Request) {
+		var c cert.Certificate
+		if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&c) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		reply(w, nil, badIf(s.Machine.InstallCert(c)))
+	}))
+	// Another name or other roles for one of the owner's machines (or this
+	// one): this machine certifies it with the owner key.
+	mux.HandleFunc("POST /machine/recertify", machine(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Device string   `json:"device"`
+			Name   string   `json:"name"`
+			Roles  []string `json:"roles"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		v, err := s.Machine.Recertify(r.Context(), req.Device, req.Name, req.Roles)
+		reply(w, v, badIf(err))
+	}))
+	mux.HandleFunc("POST /machine/restart", machine(func(w http.ResponseWriter, r *http.Request) {
+		reply(w, nil, s.Machine.Restart())
+	}))
+	mux.HandleFunc("POST /machine/update", machine(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			From  string `json:"from"`
+			Force bool   `json:"force"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil || req.From == "" {
+			http.Error(w, "update from which of your machines?", http.StatusBadRequest)
+			return
+		}
+		v, err := s.Machine.UpdateFrom(r.Context(), req.From, req.Force)
+		reply(w, v, badIf(err))
+	}))
+	mux.HandleFunc("POST /machine/networks", machine(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Invite       string `json:"invite"`
+			MeetingPoint string `json:"meeting_point"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req) != nil || req.Invite == "" {
+			http.Error(w, "join with which invite?", http.StatusBadRequest)
+			return
+		}
+		v, err := s.Machine.JoinNetwork(r.Context(), req.Invite, req.MeetingPoint)
+		reply(w, v, badIf(err))
+	}))
+	mux.HandleFunc("DELETE /machine/networks/{letter}", machine(func(w http.ResponseWriter, r *http.Request) {
+		reply(w, nil, badIf(s.Machine.LeaveNetwork(r.Context(), r.PathValue("letter"))))
+	}))
+
 	mux.HandleFunc("POST /leave", func(w http.ResponseWriter, r *http.Request) {
 		if s.Leave == nil {
 			http.Error(w, "only without a coordinator", http.StatusNotImplemented)
@@ -1442,8 +1531,25 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
+// ErrBadRequest marks what the caller asked wrong (400, not 502).
+var ErrBadRequest = errors.New("bad request")
+
+type badReqErr struct{ error }
+
+func (e badReqErr) Unwrap() []error { return []error{e.error, ErrBadRequest} }
+
+// badIf marks err as the caller's (it answers 400).
+func badIf(err error) error {
+	if err == nil {
+		return nil
+	}
+	return badReqErr{err}
+}
+
 func reply(w http.ResponseWriter, v any, err error) {
 	switch {
+	case errors.Is(err, ErrBadRequest):
+		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, ErrNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
 	case errors.Is(err, ErrForbidden):

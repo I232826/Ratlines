@@ -11,7 +11,16 @@ import (
 // the owner's other machines: they're the ones that get lost or stolen.
 // Unknown counts as stationary only when the firmware says so; a machine
 // with a battery and no answer counts as mobile.
+//
+// RATLINES_CHASSIS=mobile|stationary decides instead (firmware that
+// reports nonsense; tests).
 func MobileChassis() bool {
+	switch os.Getenv("RATLINES_CHASSIS") {
+	case "mobile":
+		return true
+	case "stationary":
+		return false
+	}
 	raw, err := os.ReadFile("/sys/class/dmi/id/chassis_type")
 	if err == nil {
 		switch strings.TrimSpace(string(raw)) {

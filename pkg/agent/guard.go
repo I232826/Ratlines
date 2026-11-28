@@ -2,6 +2,10 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"log/slog"
 	"slices"
 	"sync"
@@ -34,6 +38,9 @@ type Guard struct {
 	// Contact, if set, is when this device last heard from the network
 	// by other means (decentralized mode: gossip received).
 	Contact func() time.Time
+	// Dir, if set, keeps this machine's own rules (autopanic.json): the
+	// owner's, over what its roles say.
+	Dir string
 
 	mu             sync.Mutex
 	sawQuarantined bool
@@ -54,6 +61,47 @@ func NewGuard(n *node.Node, api *agentapi.Server, supports []string, logger *slo
 	}
 	api.Autopanic = g
 	return g
+}
+
+func (g *Guard) ownPath() string { return filepath.Join(g.Dir, "autopanic.json") }
+
+// Own is this machine's own rules (nil: its roles' only).
+func (g *Guard) Own() *roles.Autopanic {
+	if g.Dir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(g.ownPath())
+	if err != nil {
+		return nil
+	}
+	var a roles.Autopanic
+	if json.Unmarshal(raw, &a) != nil {
+		return nil
+	}
+	return &a
+}
+
+// SetOwn sets this machine's own rules; nil goes back to its roles'.
+func (g *Guard) SetOwn(a *roles.Autopanic) error {
+	if g.Dir == "" {
+		return errors.New("this machine keeps no rules of its own")
+	}
+	if a == nil {
+		if err := os.Remove(g.ownPath()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		g.logger.Info("autopanic: back to what the roles say")
+		return nil
+	}
+	if err := a.Validate(); err != nil {
+		return err
+	}
+	raw, _ := json.MarshalIndent(a, "", "  ")
+	if err := writeFileAtomic(g.ownPath(), raw, 0o600); err != nil {
+		return err
+	}
+	g.logger.Info("autopanic: this machine's own rules set")
+	return nil
 }
 
 // Note passes an event the platform observed (unlock, SIM, ...).
@@ -94,6 +142,9 @@ func (g *Guard) step(ctx context.Context) {
 	st := g.n.Status()
 	net := g.n.Network()
 	cfg := net.Policy.AutopanicFor(st.Roles)
+	if own := g.Own(); own != nil {
+		cfg = cfg.Over(*own)
+	}
 	// Only what this platform can observe.
 	if !g.supports["no_unlock"] {
 		cfg.NoUnlock = nil

@@ -2315,6 +2315,7 @@ class MachinesPage(Page):
             if not panel.offers_anything(v):
                 body.append(notice("This device doesn't forward anything (its agent runs with -share=false, or it isn't Linux), "
                                    "so it can't offer anything to others.", "info"))
+                self.machine_section(body, d, prefix)
                 return
             self.offers = v
             names = v.get("names") or {}
@@ -2358,6 +2359,7 @@ class MachinesPage(Page):
             body.append(label("What it offers", ("section",)))
             body.append(self.action_list(rows))
             self.meeting_row(body, panel)
+            self.machine_section(body, d, prefix)
             mine_play = [r for r in self.resources if r.get("host") == d["name"] and r.get("play")]
             if mine_play:
                 body.append(label("Its calendar", ("section",)))
@@ -2369,6 +2371,161 @@ class MachinesPage(Page):
             panel.show_onion()
             panel.show_ai()
         panel.load(then)
+
+    AUTOPANIC_CHOICES = [
+        ("From its roles", None),
+        ("Server: wipe after 2 min unseen", {"preset": "server"}),
+        ("Desktop: quarantine after 3 days unseen", {"preset": "desktop"}),
+        ("Laptop: quarantine after 2 days unseen", {"preset": "laptop"}),
+        ("Phone", {"preset": "phone"}),
+        ("Off", {"unseen": {"action": "off"}, "untrusted": {"action": "off"}, "no_unlock": {"action": "off"},
+                 "sim_change": {"action": "off"}, "failed_unlocks": {"action": "off"}}),
+    ]
+
+    def machine_section(self, body, d, prefix=""):
+        """The machine itself: name and roles, autopanic, restart, and (from
+        another of yours) updating its agent and its further networks."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        body.append(box)
+        who = d["name"]
+
+        def get():
+            here = agent("GET", "/machine")
+            there = agent("GET", prefix + "/machine") if prefix else here
+            return here, there
+
+        def act(method, path, payload=None, ok=None, after=None):
+            run(lambda: agent(method, path, payload),
+                lambda r: (self.win.toast(ok(r) if callable(ok) else ok) if ok else None, after() if after else None),
+                lambda m, _s: self.win.toast(m))
+
+        def show(pair):
+            here, m = pair
+            if not m:
+                return
+            box.append(label("The machine", ("section",)))
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
+            kind = "mobile" if m.get("mobile") else "stationary"
+            row = Adw.ActionRow(title=GLib.markup_escape_text(m.get("name") or who),
+                                subtitle=GLib.markup_escape_text(" · ".join([kind] + (m.get("roles") or []))))
+            if not here.get("mobile"):
+                b = Gtk.Button(label="Rename", valign=Gtk.Align.CENTER)
+                b.connect("clicked", lambda *_: self.rename_machine(m, who if prefix else ""))
+                row.add_suffix(b)
+            lst.append(row)
+
+            names = [c[0] for c in self.AUTOPANIC_CHOICES]
+            cur = m.get("autopanic")
+            idx = next((i for i, c in enumerate(self.AUTOPANIC_CHOICES) if c[1] == cur), None)
+            if idx is None:
+                names.append("Own rules (set elsewhere)")
+                idx = len(names) - 1
+            ap = Adw.ComboRow(title="Autopanic", model=Gtk.StringList.new(names))
+            ap.set_selected(idx)
+
+            def ap_changed(r, _p):
+                i = r.get_selected()
+                if i < len(self.AUTOPANIC_CHOICES) and i != idx:
+                    act("PUT", prefix + "/machine/autopanic", self.AUTOPANIC_CHOICES[i][1], ok="Autopanic set")
+            ap.connect("notify::selected", ap_changed)
+            lst.append(ap)
+
+            v, hv = m.get("version") or {}, here.get("version") or {}
+            vrow = Adw.ActionRow(title="Agent", subtitle=GLib.markup_escape_text(self.version_text(v, hv if prefix else None)))
+            if prefix and hv.get("arch") == v.get("arch") and hv.get("commit") and hv.get("commit") != v.get("commit") \
+                    and (hv.get("time") or "") > (v.get("time") or ""):
+                ub = Gtk.Button(label="Update", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+                ub.connect("clicked", lambda *_: act("POST", prefix + "/machine/update", {"from": here.get("name")},
+                                                     ok="Updated: it starts again"))
+                vrow.add_suffix(ub)
+            rb = Gtk.Button(label="Restart", valign=Gtk.Align.CENTER)
+            rb.connect("clicked", lambda *_: act("POST", prefix + "/machine/restart", ok="It starts again"))
+            vrow.add_suffix(rb)
+            lst.append(vrow)
+            box.append(lst)
+            if prefix:
+                self.machine_networks(box, m, prefix, act)
+
+        run(get, show, lambda *_: None)
+
+    @staticmethod
+    def version_text(v, here=None):
+        def one(x):
+            c = (x.get("commit") or "")[:7] or "unknown build"
+            t = (x.get("time") or "")[:10]
+            return f"{c} ({t})" if t else c
+        out = one(v)
+        if here is not None:
+            out += " · this machine " + one(here)
+        return out
+
+    def machine_networks(self, box, m, prefix, act):
+        """Another of yours: the further networks it's in."""
+        box.append(label("Its other networks", ("section",)))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for letter in m.get("networks") or []:
+            row = Adw.ActionRow(title=f"Network {letter.upper()}")
+            b = Gtk.Button(label="Leave", valign=Gtk.Align.CENTER, css_classes=["destructive-action"])
+
+            def leave(_b, l=letter):
+                dlg = Adw.AlertDialog(heading=f"{m.get('name')} leaves network {l.upper()}?",
+                                      body="It revokes itself there; what it kept for that network is deleted.")
+                dlg.add_response("cancel", "Cancel")
+                dlg.add_response("leave", "Leave")
+                dlg.set_response_appearance("leave", Adw.ResponseAppearance.DESTRUCTIVE)
+                dlg.connect("response", lambda _d, r: act("DELETE", f"{prefix}/machine/networks/{l}", ok=f"Left network {l.upper()}",
+                                                          after=self.refresh_list_only) if r == "leave" else None)
+                dlg.present(self.win)
+            b.connect("clicked", leave)
+            row.add_suffix(b)
+            lst.append(row)
+        jr = Adw.ActionRow(title="Join another network", subtitle="With an invite")
+        jr.set_activatable(True)
+        jr.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+
+        def join(*_):
+            dlg = Adw.AlertDialog(heading=f"{m.get('name')} joins a network", body="Paste the invite.")
+            code, meet = entry_row("Invite"), entry_row("Meeting point (optional, host:port)")
+            bx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            bx.append(code)
+            bx.append(meet)
+            dlg.set_extra_child(bx)
+            dlg.add_response("cancel", "Cancel")
+            dlg.add_response("join", "Join")
+            dlg.set_response_appearance("join", Adw.ResponseAppearance.SUGGESTED)
+            dlg.connect("response", lambda _d, r: act("POST", prefix + "/machine/networks",
+                                                      {"invite": code.get_text().strip(), "meeting_point": meet.get_text().strip()},
+                                                      ok=lambda res: (res or {}).get("result") or "Joined", after=self.refresh_list_only)
+                        if r == "join" and code.get_text().strip() else None)
+            dlg.present(self.win)
+        jr.connect("activated", join)
+        lst.append(jr)
+        box.append(lst)
+
+    def rename_machine(self, m, device):
+        """Another name or other roles: this machine certifies it anew."""
+        dlg = Adw.AlertDialog(heading=f"Rename {m.get('name')}", body="It starts again under the new name.")
+        name = entry_row("Name", m.get("name") or "")
+        roles = entry_row("Roles (comma separated)", ", ".join(m.get("roles") or []))
+        bx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        bx.append(name)
+        bx.append(roles)
+        dlg.set_extra_child(bx)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("save", "Save")
+        dlg.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+
+        def chosen(_d, r):
+            if r != "save":
+                return
+            rs = [x.strip() for x in roles.get_text().split(",") if x.strip()]
+            run(lambda: agent("POST", "/machine/recertify", {"device": device, "name": name.get_text().strip(), "roles": rs}),
+                lambda _r: (self.win.toast("Saved: it starts again"), self.refresh_list_only()),
+                lambda msg, _s: self.win.toast(msg))
+        dlg.connect("response", chosen)
+        dlg.present(self.win)
 
     def meeting_row(self, body, panel):
         """Whether others find the network through this machine."""
@@ -2403,8 +2560,7 @@ class MachinesPage(Page):
         """Someone else's machine (or another of yours): what you can do on it."""
         gives = d.get("gives") or []
         if own:
-            body.append(label("You set up what it offers from here: your machines take that from your computers, "
-                              "never from phones, so a lost phone can't change them.", ("dim",), wrap=True))
+            body.append(label("Set up from here.", ("dim",), wrap=True))
             sub = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
             body.append(sub)
             self.fill_this(d, sub, refresh, prefix=f"/machines/{urllib.parse.quote(d['name'], safe='')}/manage")

@@ -65,3 +65,37 @@ func TestAutopanicValidation(t *testing.T) {
 		}
 	}
 }
+
+// A machine's own rules replace the roles' trigger by trigger.
+func TestAutopanicOver(t *testing.T) {
+	roles := Autopanic{
+		Unseen:    &Trigger{After: Duration(2 * time.Minute), Action: ActionWipe},
+		SimChange: &Trigger{Action: ActionPanic},
+	}
+	own := Autopanic{
+		Unseen:         &Trigger{Action: ActionOff},
+		Untrusted:      &Trigger{After: Duration(time.Hour), Action: ActionWarn},
+		TrustedDevices: []string{"stag"},
+	}
+	if err := own.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	got := roles.Over(own)
+	if got.Unseen != nil {
+		t.Fatal("off didn't switch the roles' trigger off")
+	}
+	if got.SimChange == nil || got.SimChange.Action != ActionPanic {
+		t.Fatal("a trigger the machine didn't set was lost")
+	}
+	if got.Untrusted == nil || got.Untrusted.Action != ActionWarn || len(got.TrustedDevices) != 1 {
+		t.Fatal("the machine's own trigger wasn't added")
+	}
+	// A preset on the machine counts as its own rules.
+	if p := (Autopanic{}).Over(Autopanic{Preset: "server"}); p.Unseen == nil || p.Unseen.Action != ActionWipe {
+		t.Fatal("preset not applied")
+	}
+	bad := Autopanic{Unseen: &Trigger{Action: "explode", After: 1}}
+	if bad.Validate() == nil {
+		t.Fatal("unknown action accepted")
+	}
+}

@@ -187,6 +187,39 @@ func (p Policy) AutopanicFor(roleNames []string) Autopanic {
 	return out
 }
 
+// Over is a with a machine's own rules on top: each trigger the owner
+// set for the machine (off included) replaces what the roles say; the
+// trusted lists too, when set.
+func (a Autopanic) Over(own Autopanic) Autopanic {
+	o := own.Effective()
+	out := a
+	pick := func(cur, mine *Trigger) *Trigger {
+		if mine == nil {
+			return cur
+		}
+		if mine.Action == ActionOff {
+			return nil
+		}
+		c := *mine
+		return &c
+	}
+	out.Unseen = pick(a.Unseen, o.Unseen)
+	out.NoUnlock = pick(a.NoUnlock, o.NoUnlock)
+	out.SimChange = pick(a.SimChange, o.SimChange)
+	out.FailedUnlocks = pick(a.FailedUnlocks, o.FailedUnlocks)
+	out.Untrusted = pick(a.Untrusted, o.Untrusted)
+	if o.TrustedDevices != nil {
+		out.TrustedDevices = o.TrustedDevices
+	}
+	if o.TrustedWiFi != nil {
+		out.TrustedWiFi = o.TrustedWiFi
+	}
+	return out
+}
+
+// Validate checks one machine's own rules.
+func (a *Autopanic) Validate() error { return a.validate("this machine") }
+
 // minDur is the smaller of two durations, where zero means "unset".
 func minDur(a, b Duration) Duration {
 	if a == 0 {

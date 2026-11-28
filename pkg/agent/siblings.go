@@ -38,6 +38,7 @@ type Siblings struct {
 
 	mu       sync.Mutex
 	handlers map[string]func() any
+	raws     map[string]http.HandlerFunc
 	asks     map[string]func(device, arg string) any
 	opens    map[string]func(c *cert.Certificate, arg string) (any, int)
 	replays  coord.ReplayCache
@@ -61,6 +62,16 @@ func manageable(method, path string) bool {
 	case method == http.MethodPost && (path == "/offers" || path == "/grants"):
 		return true
 	case method == http.MethodDelete && (strings.HasPrefix(path, "/offers/") || strings.HasPrefix(path, "/grants/")):
+		return true
+	// The machine itself: autopanic rules, a new certificate (name,
+	// roles), restart, update, further networks.
+	case method == http.MethodGet && (path == "/machine" || path == "/autopanic"):
+		return true
+	case method == http.MethodPut && (path == "/machine/autopanic" || path == "/machine/cert"):
+		return true
+	case method == http.MethodPost && slices.Contains([]string{"/machine/restart", "/machine/update", "/machine/networks"}, path):
+		return true
+	case method == http.MethodDelete && strings.HasPrefix(path, "/machine/networks/") && strings.Count(path, "/") == 3:
 		return true
 	}
 	return false
@@ -95,6 +106,17 @@ func (s *Siblings) StationaryOnly(prefix string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stationary = append(s.stationary, prefix)
+}
+
+// ShareRaw serves h at path to the owner's other devices (a file, not
+// JSON).
+func (s *Siblings) ShareRaw(path string, h http.HandlerFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.raws == nil {
+		s.raws = map[string]http.HandlerFunc{}
+	}
+	s.raws[path] = h
 }
 
 // Share serves what fn returns at path to the owner's other devices.
@@ -170,6 +192,11 @@ func (s *Siblings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	fn := s.handlers[r.URL.Path]
+	if raw := s.raws[r.URL.Path]; raw != nil {
+		s.mu.Unlock()
+		raw(w, r)
+		return
+	}
 	var ask func(string, string) any
 	var arg string
 	for prefix, f := range s.asks {

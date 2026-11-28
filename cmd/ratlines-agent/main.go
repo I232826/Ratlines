@@ -470,6 +470,22 @@ func main() {
 		runRenewCert(logger, dir, *renewCert, *certExpiry)
 		return
 	}
+	// The certificate names the machine (it may have been renamed from
+	// another of the owner's machines since the service was set up).
+	if cp := *certFile; true {
+		if cp == "" {
+			cp = filepath.Join(dir, "device.cert")
+		}
+		if raw, err := os.ReadFile(cp); err == nil {
+			var c cert.Certificate
+			if json.Unmarshal(raw, &c) == nil && c.Name != "" && c.Name != *name {
+				if *name != "" {
+					logger.Info("named by its certificate", "name", c.Name, "was", *name)
+				}
+				*name = c.Name
+			}
+		}
+	}
 	if *name == "" {
 		fatal(logger, fmt.Errorf("-name is required"))
 	}
@@ -610,6 +626,16 @@ func main() {
 	}
 
 	api := agent.NewAPI(n, src, rt)
+	machine := &agent.Machine{Dir: dir, CertPath: *certFile, P2PPath: *p2pConf, Owner: *ctlOwner, N: n, Logger: logger,
+		Exit: func() { logger.Info("restarting: the service starts the agent again"); os.Exit(75) }}
+	if machine.CertPath == "" {
+		machine.CertPath = filepath.Join(dir, "device.cert")
+	}
+	if *localRange == "" {
+		machine.Base = dir // the first network; further ones live in networks/<letter>
+	} else {
+		machine.Base = filepath.Dir(filepath.Dir(dir))
+	}
 	if rt != nil && *p2pConf != "" {
 		api.Meeting = &agent.Meeting{ConfigPath: *p2pConf, Runtime: rt, Logger: logger}
 	}
@@ -733,6 +759,9 @@ func main() {
 			// The owner sets up this machine's offers from their other
 			// devices too (not phones), and theirs from here.
 			sib.Manage, api.Remote = api.Handler(), sib.ManageRemote
+			sib.ShareRaw("/v1/sibling/agent", agent.ServeAgent)
+			machine.Peer, machine.Siblings, machine.Anchors = peer, sib, anchors
+			api.Machine = machine
 			go sib.Serve(ctx)
 			inv := &agent.Invites{N: n, Siblings: sib, StateDir: dir, Logger: logger}
 			if hs, ok := src.(*coord.HTTPSource); ok {
@@ -860,6 +889,7 @@ func main() {
 	}
 	guard := agent.NewGuard(n, api, agent.LinuxTriggers, logger)
 	guard.SSID = currentSSID
+	guard.Dir, machine.Guard = dir, guard
 	if rt != nil {
 		guard.Contact = rt.Gossip().LastHeard
 	}
