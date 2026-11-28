@@ -1100,6 +1100,13 @@ class OfferPanel:
     def call(self, method, path, body=None):
         return agent(method, self.prefix + path, body)
 
+    def machine_name(self):
+        """The machine this panel sets up: this one, or another of yours
+        (its name is in the prefix, /machines/NAME/manage)."""
+        if self.prefix:
+            return urllib.parse.unquote(self.prefix.split("/")[2])
+        return (self.win.status or {}).get("name", "")
+
     def load(self, then):
         """GET /offers plus what the sections need, then then(v)."""
         def all_():
@@ -1109,7 +1116,25 @@ class OfferPanel:
                 except ApiError:
                     setattr(self, attr, None)
             return self.call("GET", "/offers")
-        run(all_, then, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+
+        def failed(m, _s):
+            clear(self.body)
+            self.body.append(notice(m, "warn"))
+            # Another machine that's restarting (after its gaming setup, an
+            # update, a new name) answers again in a moment: ask again while
+            # its page is on screen, and show it as soon as it does.
+            tries = getattr(self, "_tries", 0)
+            if self.prefix and "reachable" in m and tries < 30:
+                self._tries = tries + 1
+                self.body.append(label("Trying again…", ("dim",)))
+
+                def again():
+                    if self.body.get_root() is not None and self.body.get_mapped():
+                        self.load(then)
+                    return False
+                GLib.timeout_add_seconds(4, again)
+        self._tries = getattr(self, "_tries", 0)
+        run(all_, lambda v: (setattr(self, "_tries", 0), then(v)), failed)
 
     def show_ai(self):
         ai = getattr(self, "ai", None)
@@ -1456,7 +1481,7 @@ class OfferPanel:
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
         name = Adw.EntryRow(title="Name")
-        name.set_text((play or {}).get("name") or ((self.win.status or {}).get("name", "") + "-play"))
+        name.set_text((play or {}).get("name") or (self.machine_name() + "-play"))
         lst.append(name)
         qual = Adw.ComboRow(title="Picture", model=Gtk.StringList.new([q[0] for q in self.QUALITIES]))
         for i, q in enumerate(self.QUALITIES):
