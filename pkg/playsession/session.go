@@ -59,6 +59,12 @@ var (
 // started as ratlines-play).
 func Main(args []string) {
 	fs.Parse(args)
+	// What happens also goes to the session's folder on the host, which
+	// outlives the container: a session that ends at once says why.
+	if f, err := os.Create(filepath.Join(filepath.Dir(*sock), "play.log")); err == nil {
+		logw = io.MultiWriter(os.Stderr, f)
+		log.SetOutput(logw)
+	}
 	app := fs.Args()
 	if len(app) == 0 {
 		app = []string{"steam", "-gamepadui"}
@@ -141,6 +147,9 @@ func Main(args []string) {
 // soundOK: the virtual sound device exists.
 var soundOK bool
 
+// logw is where the session's own lines and the game's go.
+var logw io.Writer = os.Stderr
+
 var nodeRE = regexp.MustCompile(`stream available on node ID: (\d+)`)
 
 // startGamescope runs the game in headless gamescope and returns the
@@ -152,7 +161,7 @@ func startGamescope(ctx context.Context, app []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	cmd.Stdout = os.Stdout
+	cmd.Stdout = logw
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("gamescope: %w", err)
 	}
@@ -161,7 +170,7 @@ func startGamescope(ctx context.Context, app []string) (int, error) {
 		s := bufio.NewScanner(out)
 		for s.Scan() {
 			line := s.Text()
-			fmt.Fprintln(os.Stderr, line)
+			fmt.Fprintln(logw, line)
 			if m := nodeRE.FindStringSubmatch(line); m != nil {
 				n, _ := strconv.Atoi(m[1])
 				select {

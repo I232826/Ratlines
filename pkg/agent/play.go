@@ -111,6 +111,21 @@ func (h *JobHost) play(w http.ResponseWriter, r *http.Request, m roles.Member, o
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
+	// The session's first line (its picture) before the player gets the
+	// stream: a session that dies first is told, with why.
+	br := bufio.NewReader(sc)
+	sc.SetReadDeadline(time.Now().Add(2 * time.Minute))
+	first, err := br.ReadBytes('\n')
+	sc.SetReadDeadline(time.Time{})
+	if err != nil {
+		msg := "the session ended at once"
+		if tail := logTail(filepath.Join(s.dir, "play.log"), 8); tail != "" {
+			msg += ":\n" + tail
+		}
+		h.Logger.Warn("play session ended at once", "resource", resource)
+		http.Error(w, msg, http.StatusBadGateway)
+		return
+	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "no streaming here", http.StatusInternalServerError)
@@ -122,6 +137,11 @@ func (h *JobHost) play(w http.ResponseWriter, r *http.Request, m roles.Member, o
 	}
 	defer c.Close()
 	io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ratlines-play\r\n\r\n")
+	c.Write(first)
+	if n := br.Buffered(); n > 0 {
+		rest, _ := br.Peek(n)
+		c.Write(rest)
+	}
 	h.Logger.Info("player connected", "resource", resource, "for", dev)
 	pipeBoth(c, buf.Reader, sc)
 }
@@ -472,4 +492,17 @@ func (h *JobHost) launcherOf(owner string) string {
 		return "lutris"
 	}
 	return "steam"
+}
+
+// logTail is the last n lines of a log file ("" when there's none).
+func logTail(path string, n int) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
