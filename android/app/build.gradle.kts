@@ -19,6 +19,8 @@ android {
 
     buildTypes {
         release {
+            // -PidSuffix=.x installs a release build next to the app (testing).
+            (project.findProperty("idSuffix") as String?)?.let { applicationIdSuffix = it }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
