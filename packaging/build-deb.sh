@@ -31,7 +31,7 @@ Installed-Size: $SIZE
 Depends: python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, iptables, pkexec | policykit-1
 Section: net
 Priority: optional
-Homepage: https://github.com/ratlines/ratlines
+Homepage: https://github.com/I232826/Ratlines
 Description: people's devices in one private mesh
  Ratlines puts your devices and your people's in one private network
  and lets them share what they have (storage, containers, gaming PCs,

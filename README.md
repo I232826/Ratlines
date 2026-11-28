@@ -25,7 +25,10 @@ desktop/install.sh                                     # the desktop app, as you
 ```
 
 Then, in the app: **Identity → Invite people** makes an installer for
-someone's Linux PC (or a link for their phone). They run it and they're
+someone's Linux PC (or a link for their phone): a small one (a few KB)
+that downloads Ratlines from this project's GitHub releases and installs
+it only if it matches the SHA-256 the installer carries, or, with
+*Works offline*, a complete one with Ratlines inside. They run it and they're
 in, with an identity of their own made on their device. Your own other
 devices join by QR code (Identity → Add a device) and carry your
 identity too (mobile devices without the owner key). **Identity → Backup** saves it to a drive.
@@ -1196,6 +1199,11 @@ one of your devices; the password once, through the system's prompt), or
 `sudo ratlines-agent -setup start|invite CODE|join CODE`. Upgrading the
 package restarts the agent. `desktop/install-agent.sh` remains for
 running from a checkout.
+
+`packaging/release-linux.sh` builds what a GitHub release carries for
+Linux: `ratlines-<version>-linux-{amd64,arm64}.tar.gz` (the agent and the
+desktop app) and `SHA256SUMS`, which the small invite installers fetch.
+`testnet/run-installer.sh` covers both kinds of installer.
 
 ## Known gaps
 

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Builds what a GitHub release carries for Linux, into packaging/dist:
+#   ratlines-<version>-linux-amd64.tar.gz, ratlines-<version>-linux-arm64.tar.gz
+#     ratlines-agent (also rali), desktop/ (the app, its installer, icon, fonts)
+#   SHA256SUMS
+# The small installers an invite makes (the app, "Make installer…") fetch
+# these and check them against the sums they carry. Needs Go.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$HERE/.."
+VERSION="${VERSION:-$(cd "$ROOT" && git describe --tags --always 2>/dev/null | sed 's/^v//')}"
+DIST="$HERE/dist"
+mkdir -p "$DIST"
+rm -f "$DIST"/ratlines-*-linux-*.tar.gz "$DIST/SHA256SUMS"
+for ARCH in amd64 arm64; do
+  NAME="ratlines-$VERSION-linux-$ARCH"
+  PKG="$HERE/build/$NAME"
+  rm -rf "$PKG"
+  mkdir -p "$PKG/desktop/fonts"
+  ( cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath \
+      -ldflags "-s -w -X main.Version=$VERSION" -o "$PKG/ratlines-agent" ./cmd/ratlines-agent )
+  install -m755 "$ROOT/desktop/ratlines-app" "$ROOT/desktop/install.sh" "$PKG/desktop/"
+  install -m644 "$ROOT/desktop/org.ratlines.Ratlines.desktop" "$ROOT/desktop/org.ratlines.Ratlines.svg" "$PKG/desktop/"
+  install -m644 "$ROOT"/desktop/fonts/* "$PKG/desktop/fonts/"
+  install -m644 "$ROOT/LICENSE" "$PKG/"
+  # Reproducible archive: fixed owner, order and times.
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00Z' \
+      -C "$PKG" -cf - . | gzip -n -9 > "$DIST/$NAME.tar.gz"
+done
+( cd "$DIST" && sha256sum ratlines-"$VERSION"-linux-*.tar.gz > SHA256SUMS )
+cat "$DIST/SHA256SUMS"

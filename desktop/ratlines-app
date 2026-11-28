@@ -12,6 +12,7 @@ import http.cookies
 import json
 import math
 import os
+import re
 import socket
 import subprocess
 import shutil
@@ -2969,16 +2970,21 @@ if [ "$(id -u)" != 0 ]; then
   echo "Ratlines needs to install a system service: asking for your password."
   exec sudo sh "$0" "$@"
 fi
+if ! command -v systemctl >/dev/null 2>&1; then
+  echo "Ratlines runs as a systemd service, and this system has no systemd."
+  exit 1
+fi
 USER_NAME="${SUDO_USER:-$(logname 2>/dev/null || echo root)}"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-sed -n '/^__PAYLOAD__$/,$p' "$0" | tail -n +2 | base64 -d | tar xz -C "$TMP"
+@UNPACK@
 install -m755 "$TMP/ratlines-agent" /usr/local/bin/ratlines-agent
 ln -sf ratlines-agent /usr/local/bin/rali
 mkdir -p /var/lib/ratlines && chmod 700 /var/lib/ratlines
 if [ ! -s /var/lib/ratlines/device.cert ]; then
   /usr/local/bin/ratlines-agent -state-dir /var/lib/ratlines -accept-invite "$INVITE" -name "$DEVICE"
 fi
+mkdir -p /etc/systemd/system
 cat > /etc/systemd/system/ratlines-agent.service <<UNIT
 [Unit]
 Description=Ratlines agent
@@ -3002,14 +3008,108 @@ fi
 echo
 echo "Done: you're in. Open \"Ratlines\" from your apps."
 exit 0
-__PAYLOAD__
 """
 
+# The complete installer carries Ratlines itself (works offline).
+UNPACK_OFFLINE = r"""sed -n '/^__PAYLOAD__$/,$p' "$0" | tail -n +2 | base64 -d | tar xz -C "$TMP"
+"""
 
-def build_installer(dest, invite, agent_bin):
-    """A shell script that brings someone in on a Linux PC: the agent from
-    this machine, this app, and the invite."""
+# The small one fetches a release and installs it only if it is exactly
+# what the installer was made for (its SHA-256, taken when it was made).
+UNPACK_ONLINE = r"""case "$(uname -m)" in
+  x86_64|amd64) URL='@URL_amd64@'; SUM='@SUM_amd64@' ;;
+  aarch64|arm64) URL='@URL_arm64@'; SUM='@SUM_arm64@' ;;
+  *) echo "Ratlines has no build for $(uname -m) yet: ask for the complete installer."; exit 1 ;;
+esac
+if [ -z "$URL" ]; then echo "This release has no build for $(uname -m): ask for the complete installer."; exit 1; fi
+echo "Downloading Ratlines @TAG@…"
+if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$TMP/ratlines.tar.gz" "$URL"
+elif command -v wget >/dev/null 2>&1; then wget -qO "$TMP/ratlines.tar.gz" "$URL"
+else echo "Downloading needs curl or wget: install one, or ask for the complete installer."; exit 1; fi
+if ! echo "$SUM  $TMP/ratlines.tar.gz" | sha256sum -c - >/dev/null 2>&1; then
+  echo "The download isn't what this installer was made for: not installing it."
+  exit 1
+fi
+tar xzf "$TMP/ratlines.tar.gz" -C "$TMP"
+"""
+
+# Where the small installers get Ratlines: this project's GitHub releases.
+RELEASES_REPO = "I232826/Ratlines"
+
+
+def fetch_release():
+    """The newest release with Linux builds: its tag, and for each
+    processor the download and its SHA-256. RATLINES_RELEASE_BASE (a URL
+    holding SHA256SUMS and the archives) stands in for GitHub (tests)."""
+    import urllib.request
+    def get(url):
+        req = urllib.request.Request(url, headers={"User-Agent": "ratlines-app", "Accept": "application/vnd.github+json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.read()
+        except OSError as e:
+            raise ApiError(f"GitHub can't be reached ({getattr(e, 'reason', e)}): turn on Works offline for a complete installer.")
+    base = os.environ.get("RATLINES_RELEASE_BASE")
+    if base:
+        tag, sums_text = "test", get(base.rstrip("/") + "/SHA256SUMS").decode()
+        url_of = lambda f: base.rstrip("/") + "/" + f
+    else:
+        rels = json.loads(get(f"https://api.github.com/repos/{RELEASES_REPO}/releases?per_page=20"))
+        rel = next((r for r in rels if not r.get("draft") and any(a["name"] == "SHA256SUMS" for a in r.get("assets") or [])), None)
+        if not rel:
+            raise ApiError("No release on GitHub has Linux builds yet: make the complete installer.")
+        assets = {a["name"]: a["browser_download_url"] for a in rel["assets"]}
+        tag, sums_text = rel["tag_name"], get(assets["SHA256SUMS"]).decode()
+        url_of = lambda f: assets.get(f, "")
+    out = {"tag": tag, "arch": {}}
+    for line in sums_text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+            m = re.fullmatch(r"ratlines-.+-linux-(amd64|arm64)\.tar\.gz", parts[1].lstrip("*"))
+            if m and url_of(parts[1].lstrip("*")):
+                out["arch"][m.group(1)] = (url_of(parts[1].lstrip("*")), parts[0])
+    if not out["arch"]:
+        raise ApiError("That release lists no Linux builds: make the complete installer.")
+    return out
+
+
+def build_installer(dest, invite, agent_bin=None, release=None):
+    """A shell script that brings someone in on a Linux PC, with the
+    invite: complete (the agent from this machine and this app inside,
+    works offline), or small (release: it downloads Ratlines from
+    GitHub and checks it against the sums it carries)."""
     import base64
+    code = invite["code"]
+    if code.startswith("ratlines-invite:v2:"):
+        import gzip
+        v2 = json.loads(gzip.decompress(base64.urlsafe_b64decode(code.split(":", 2)[2] + "==")))
+        args = "-coordinator " + v2["c"] if v2.get("c") else "-p2p-config /var/lib/ratlines/p2p.json"
+    else:
+        args = "-coordinator " + base64.urlsafe_b64decode(code.split(":")[2] + "==").decode()
+    me = (SETTINGS_ME.get("owner_name") or "someone")
+    if release is None:
+        unpack = UNPACK_OFFLINE
+    else:
+        unpack = UNPACK_ONLINE.replace("@TAG@", release["tag"])
+        for arch in ("amd64", "arm64"):
+            url, sha = release["arch"].get(arch, ("", ""))
+            if "'" in url:
+                raise ApiError("odd download address")
+            unpack = unpack.replace(f"@URL_{arch}@", url).replace(f"@SUM_{arch}@", sha)
+    head = (INSTALLER.replace("@UNPACK@", unpack).replace("@NAME@", invite["name"]).replace("@FROM@", me)
+            .replace("@INVITE@", code).replace("@ARGS@", args).replace("@FILE@", os.path.basename(dest)))
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
+    with os.fdopen(fd, "wb") as f:
+        f.write(head.encode())
+        if release is None:
+            f.write(b"__PAYLOAD__\n")
+            f.write(base64.encodebytes(installer_payload(agent_bin)))
+    return dest
+
+
+def installer_payload(agent_bin):
+    """The complete installer's payload: the agent and this app, as the
+    release archives hold them."""
     import io
     import tarfile
     here = os.path.dirname(os.path.realpath(__file__))
@@ -3047,21 +3147,7 @@ mkdir -p "$HOME/.local/share/fonts/ratlines"; [ -d "$HERE/fonts" ] && cp "$HERE"
             ti = tarfile.TarInfo("desktop/install.sh")
             ti.size, ti.mode = len(sh), 0o755
             tar.addfile(ti, io.BytesIO(sh))
-    code = invite["code"]
-    if code.startswith("ratlines-invite:v2:"):
-        import gzip
-        v2 = json.loads(gzip.decompress(base64.urlsafe_b64decode(code.split(":", 2)[2] + "==")))
-        args = "-coordinator " + v2["c"] if v2.get("c") else "-p2p-config /var/lib/ratlines/p2p.json"
-    else:
-        args = "-coordinator " + base64.urlsafe_b64decode(code.split(":")[2] + "==").decode()
-    me = (SETTINGS_ME.get("owner_name") or "someone")
-    head = (INSTALLER.replace("@NAME@", invite["name"]).replace("@FROM@", me).replace("@INVITE@", code)
-            .replace("@ARGS@", args).replace("@FILE@", os.path.basename(dest)))
-    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
-    with os.fdopen(fd, "wb") as f:
-        f.write(head.encode())
-        f.write(base64.encodebytes(buf.getvalue()))
-    return dest
+    return buf.getvalue()
 
 
 SETTINGS_ME = {}
@@ -3210,6 +3296,9 @@ class IdentityPage(Page):
         days.set_title("Valid for (days)")
         days.set_value(3)
         lst.append(days)
+        offline = Adw.SwitchRow(title="Works offline",
+                                subtitle="Ratlines inside the installer (about 60 MB). Off: a small file that downloads it from GitHub and checks it.")
+        lst.append(offline)
         c.append(lst)
         b = pill_button("Make installer…", primary=True)
         link = pill_button("Link for a phone")
@@ -3243,12 +3332,19 @@ class IdentityPage(Page):
                 except GLib.Error:
                     return
 
+                full = offline.get_active()
+
                 def work():
+                    # The release first: no invite is spent if GitHub can't be reached.
+                    rel = None if full else fetch_release()
                     inv = agent("POST", "/invites", {"name": who, "roles": [mine[role.get_selected()]], "days": int(days.get_value())})
-                    binary, arch = agent_raw("/installer/agent")
-                    build_installer(dest, inv, binary)
-                    return arch
-                run(work, lambda arch: (name.set_text(""), self.win.toast(f"Installer saved ({arch or 'this kind of PC'})"), self.refresh()),
+                    if full:
+                        binary, arch = agent_raw("/installer/agent")
+                        build_installer(dest, inv, binary)
+                        return f"complete, for {arch or 'this kind of PC'}"
+                    build_installer(dest, inv, release=rel)
+                    return f"small, gets Ratlines {rel['tag']} from GitHub"
+                run(work, lambda what: (name.set_text(""), self.win.toast(f"Installer saved ({what})"), self.refresh()),
                     lambda m, _s: self.win.toast(m))
             dlg.save(self.win, None, picked)
         b.connect("clicked", make)
