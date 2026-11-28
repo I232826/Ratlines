@@ -2127,6 +2127,32 @@ class MachinesPage(Page):
         if self.open and self.nav.get_visible_page().get_tag() != "root":
             self.open[1]()
 
+    def refresh_quiet(self):
+        """The list again, drawn anew only when something changed (who's
+        online, machines, bookings, offers), and only while it's shown:
+        a machine's own page keeps what's being typed in it."""
+        if self.nav.get_visible_page().get_tag() != "root":
+            return
+
+        def load():
+            devs = agent("GET", "/devices") or []
+            try:
+                res = agent("GET", "/resources") or []
+            except ApiError:
+                res = []
+            try:
+                off = agent("GET", "/offers")
+            except ApiError:
+                off = None
+            return devs, res, off
+
+        def maybe(result):
+            key = json.dumps([result, self.online()], sort_keys=True, default=str)
+            if key != getattr(self, "_shown_key", None):
+                self.show(result)
+        run(load, maybe, lambda *_: None)
+        self.refresh_banners()
+
     def refresh_banners(self):
         def load():
             out = {}
@@ -2191,6 +2217,7 @@ class MachinesPage(Page):
         return None
 
     def show(self, result):
+        self._shown_key = json.dumps([result, self.online()], sort_keys=True, default=str)
         self.devices, self.resources, self.offers = result
         clear(self.body)
         on = self.online()
@@ -4189,7 +4216,7 @@ class Window(Adw.ApplicationWindow):
         elif isinstance(page, ChatPage):
             page.load_messages()
         elif isinstance(page, MachinesPage):
-            page.refresh_banners()
+            page.refresh_quiet()
         return True
 
     def refresh_all(self):
