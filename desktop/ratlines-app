@@ -2902,10 +2902,14 @@ class PlayerWindow(Adw.Window):
             self.sock = s
             f = s.makefile("rb")
             status = f.readline().decode(errors="replace").strip()
-            while f.readline() not in (b"\r\n", b""):
-                pass
+            length = 1000
+            while (line := f.readline()) not in (b"\r\n", b""):
+                k, _, v = line.decode(errors="replace").partition(":")
+                if k.strip().lower() == "content-length" and v.strip().isdigit():
+                    length = min(int(v), 4000)
             if not status.endswith("200 OK"):
-                raise ApiError(f.read(1000).decode(errors="replace").strip() or status)
+                # Just this answer's own text (the connection may carry more).
+                raise ApiError(f.read(length).decode(errors="replace").strip() or status)
             hdr = json.loads(f.readline())
             if "error" in hdr:
                 raise ApiError(hdr["error"])

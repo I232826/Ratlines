@@ -31,6 +31,11 @@ func TestPlaySpace(t *testing.T) {
 	if !mounted(folder) {
 		t.Fatal("the space isn't mounted")
 	}
+	var fst, lst syscall.Stat_t
+	syscall.Stat(folder, &fst)
+	if syscall.Stat(filepath.Join(folder, "lost+found"), &lst) == nil && lst.Uid != fst.Uid {
+		t.Fatal("lost+found isn't the player's: the sandbox can't hand the space over")
+	}
 	if b, _ := os.ReadFile(filepath.Join(folder, "save.dat")); string(b) != "level 9" {
 		t.Fatal("what the plain folder held didn't move into the space")
 	}

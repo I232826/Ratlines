@@ -87,6 +87,7 @@ func (p *PlaySpaces) Ensure(guest, folder string, gb, totalGB int) error {
 		}
 	}
 	if mounted(folder) {
+		givePlayer(folder)
 		// In use (a session runs, or ran since the agent started): it
 		// can only grow now.
 		if fi, err := os.Stat(img); err == nil && fi.Size() < want {
@@ -143,7 +144,21 @@ func (p *PlaySpaces) Ensure(guest, folder string, gb, totalGB int) error {
 		}
 		os.RemoveAll(old)
 	}
-	return os.Chown(folder, int(st.Uid), int(st.Gid))
+	if err := os.Chown(folder, int(st.Uid), int(st.Gid)); err != nil {
+		return err
+	}
+	givePlayer(folder)
+	return nil
+}
+
+// givePlayer hands ext4's lost+found to whoever owns the space: the
+// sandbox (rootless Podman) maps every file in it to the player and
+// stops at one it can't open.
+func givePlayer(folder string) {
+	var st syscall.Stat_t
+	if syscall.Stat(folder, &st) == nil {
+		os.Lchown(filepath.Join(folder, "lost+found"), int(st.Uid), int(st.Gid))
+	}
 }
 
 func (p *PlaySpaces) create(img string, size int64, uid, gid uint32) error {
