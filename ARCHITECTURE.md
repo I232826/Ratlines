@@ -116,8 +116,11 @@ No passwords, no key files. Chain: trust anchor → owner certificate
   coordinator's address and a 32-byte secret; the coordinator only sees
   its hash. HMACs with the secret authenticate the join and the signed
   result; the coordinator checks the chain before registering.
-- **Identity on every device** (`pkg/vault`): the owner key, its
-  certificate and the cloud key travel together. Pairing seals them to
+- **Identity on the owner's devices** (`pkg/vault`): the owner key, its
+  certificate and the cloud key travel together; mobile devices
+  (phones, tablets, laptops) get the bundle without the owner key and
+  are certified by the stationary machine that adds them, so a stolen
+  one can't certify anything. Pairing seals them to
   the new device's seal key: X25519 and ML-KEM-768 together, the two
   shared secrets through HKDF-SHA256 (bound to the KEM ciphertext and
   both X25519 keys) into XChaCha20-Poly1305. The coordinator passes the

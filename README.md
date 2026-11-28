@@ -28,7 +28,7 @@ Then, in the app: **Identity → Invite people** makes an installer for
 someone's Linux PC (or a link for their phone). They run it and they're
 in, with an identity of their own made on their device. Your own other
 devices join by QR code (Identity → Add a device) and carry your
-identity too. **Identity → Backup** saves it to a drive.
+identity too (mobile devices without the owner key). **Identity → Backup** saves it to a drive.
 
 **Machines** is everything in the network: on your own machines, lend
 them for gaming (with a price, if you like), offer cloud storage,
@@ -928,12 +928,25 @@ ratlines-agent -state-dir ANCHOR_DIR -sign-owner-cert -for-key KEY \
 The desktop app's Identity page does all of this too: it shows the QR code,
 asks before adding a device, and saves backups.
 
-### Your identity on every device, and on a drive
+### Your identity on your devices, and on a drive
 
-Every device of yours carries your identity: the owner key that signs
-your devices, its certificate, and your cloud key. Adding a device by QR
-code hands it over, sealed to the new device's own key (X25519 together
-with ML-KEM-768); the coordinator only passes it on.
+Your identity is the owner key that signs your devices, its certificate,
+and your cloud key. Adding a device by QR code hands it over, sealed to
+the new device's own key (X25519 together with ML-KEM-768); the
+coordinator only passes it on.
+
+Only stationary machines (desktops, servers) carry the owner key. Mobile
+devices (phones, tablets, laptops: on Linux, the chassis type the
+firmware reports; `RATLINES_CHASSIS=mobile|stationary` decides instead)
+get the certificate and the cloud key only, and the machine that adds
+them certifies them. They're the ones that get lost or stolen, and
+without the key one can't certify anything, so it can't turn itself
+into a machine that configures your others. A mobile device that still
+holds the key (it was your first device) lets go of it once one of your
+stationary machines holds it. Mobile devices can still cut off a lost
+machine of yours (revoke, quarantine, lost mode). Backups, invites,
+adding devices and joining further networks happen on a stationary
+machine.
 
 To keep it if every device is lost, save it to a drive:
 
@@ -1158,9 +1171,14 @@ of them. `testnet/run-networks.sh` covers it.
 
 What a machine offers (storage, containers, gaming, compute, services,
 meeting point) is set up on its page in the desktop app, also from
-another of your computers: a headless server needs no screen. Machines
-take that configuration from your computers only, never from phones (their
-certificates say so), so a lost phone can't change them.
+another of your computers: a headless server needs no screen. So is the
+machine itself: its own autopanic rules (over what its roles say), its
+name and roles (a new certificate, made by the machine you're at),
+restarting it, updating its agent from the machine you're at (same
+system and processor, newer build), and joining or leaving further
+networks. Machines take all of that from your stationary machines only,
+never from mobile devices (their certificates say so), so a lost phone
+or laptop can't change them. `testnet/run-start.sh` covers it.
 
 ## Packages
 
@@ -1192,11 +1210,11 @@ running from a checkout.
 - **Revocation has no priority path** — tombstones are signed and
   verified, but propagation is at normal gossip speed rather than
   fast-pathed through always-on nodes.
-- **A lost device and the owner key.** Losing one of your devices gives
-  your private cloud a new key at once, but your owner key (which signs
-  your devices and invites) stays the same; replacing it is not built.
-  Files a lost device had already read the list of could still be opened
-  with the file keys it kept.
+- **A lost device and old files.** Files a lost device had already read
+  the list of could still be opened with the file keys it kept.
+- **Phones in several networks** can't join a further network themselves
+  any more (they carry no owner key); adding a phone to a further network
+  from a stationary machine isn't built yet.
 - **Containers have only run against a stand-in for Podman** in the test
   network; play sessions ran on real hardware.
 - **Restoring a backup without a coordinator** picks a mesh address at
@@ -1204,6 +1222,15 @@ running from a checkout.
 - **Not yet:** Windows, signed release builds and updates, an outside
   security review of the identity, invite, storage, container and
   shell code.
+
+## How it was made
+
+Ratlines is designed and directed by its author (anyrat). Most of the
+code was written with AI assistance: Claude Opus 5.5 by Anthropic,
+working in Claude Code. Every feature is checked by the Docker test
+networks in `testnet/` and, where it touches hardware (phones,
+Bluetooth, gaming PCs), on real devices. No outside security review yet
+(see Known gaps).
 
 ## License
 
