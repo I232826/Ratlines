@@ -686,7 +686,7 @@ func main() {
 		go storage.Run(ctx)
 	}
 	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
-		api.Pair = (&agent.Pairing{Src: hs, StateDir: dir}).API()
+		api.Pair = (&agent.Pairing{Src: hs, StateDir: dir, N: n}).API()
 		lc := &agent.LostControl{Src: hs, StateDir: dir}
 		api.Lost = lc.API()
 		api.Verify = (&agent.Verify{N: n, L: lc, StateDir: dir}).API()
@@ -773,7 +773,7 @@ func main() {
 			api.Invites = inv
 			if api.Pair == nil && rt != nil {
 				// Adding own devices without a coordinator: over libp2p.
-				pr := &agent.Pairing{StateDir: dir, Invites: inv}
+				pr := &agent.Pairing{StateDir: dir, Invites: inv, N: n}
 				pr.Wire()
 				api.Pair = pr.API()
 			}

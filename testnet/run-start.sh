@@ -18,7 +18,7 @@ PASS=0
 FAIL=0
 cleanup() {
   echo; echo "--- cleaning up ---"
-  for c in founder mara pc laptop; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
+  for c in founder mara pc laptop tablet dup; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
   docker network rm "$NET" >/dev/null 2>&1 || true
   docker run --rm -v "$WORK:/w" alpine:3.20 sh -c 'rm -rf /w/*' >/dev/null 2>&1
   rm -rf "$WORK"
@@ -33,7 +33,7 @@ eventually() { local desc="$1" secs="$2"; shift 2
   for _ in $(seq 1 "$secs"); do "$@" >/dev/null 2>&1 && { ok "$desc"; return 0; }; sleep 1; done; bad "$desc"; return 1; }
 
 echo "=== building ==="
-mkdir -p "$CTX/bin" "$WORK/founder" "$WORK/mara" "$WORK/pc" "$WORK/laptop"
+mkdir -p "$CTX/bin" "$WORK/founder" "$WORK/mara" "$WORK/pc" "$WORK/laptop" "$WORK/tablet" "$WORK/dup"
 ( cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath -o "$CTX/bin/ratlines-agent" ./cmd/ratlines-agent ) || exit 1
 ( cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath -o "$CTX/bin/ratlines-coord" ./cmd/ratlines-coord ) || exit 1
 cp "$REPO_ROOT/testnet/Dockerfile" "$CTX/Dockerfile"
@@ -57,11 +57,13 @@ echo "=== he invites mara ==="
 sleep 5
 CODE=$(api founder POST /invites '{"name":"mara","roles":["member"],"days":1}' | jq -r .code)
 [[ "$CODE" == ratlines-invite:v2:* ]] && ok "an invite into a network without a coordinator" || bad "invite: $CODE"
-docker run --rm --network "$NET" -v "$WORK/mara:/state" "$IMAGE" ratlines-agent -state-dir /state -accept-invite "$CODE" -name mara-laptop > "$WORK/mara.out" 2>&1
+docker run --rm --network "$NET" -e RATLINES_CHASSIS=mobile -v "$WORK/mara:/state" "$IMAGE" ratlines-agent -state-dir /state -accept-invite "$CODE" -name mara-laptop > "$WORK/mara.out" 2>&1
 grep -q "You're in as mara" "$WORK/mara.out" && ok "mara is in" || bad "accept: $(tail -3 "$WORK/mara.out")"
 docker run -d --name "$P-mara" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/mara:/state" "$IMAGE" \
   ratlines-agent -name mara-laptop -state-dir /state -p2p-config /state/p2p.json -port 51820 -advertise "$P-mara:51820" -sync-interval 3s >/dev/null
 eventually "mara's laptop reaches rafe's machine" 90 docker exec "$P-mara" ping -c1 -W2 10.44.0.1
+check "her laptop, her first device, is mobile" yes bash -c "docker run --rm -v '$WORK/mara:/state' $IMAGE jq -e '.mobile' /state/device.cert"
+check "and keeps her key (no stationary machine of hers yet)" yes test -f "$WORK/mara/owner.key"
 check "certified through rafe" yes bash -c "docker run --rm -v '$WORK/mara:/state' $IMAGE jq -e '.via.owner_name == \"rafe\"' /state/owner.cert"
 
 echo
@@ -109,6 +111,22 @@ check "nor certify a machine" no api laptop POST /machine/recertify '{"device":"
 check "the PC's offer is unchanged" yes bash -c "docker exec $P-pc curl -sf --unix-socket /state/agent.sock http://agent/offers | jq -e '.storage.gb == 1'"
 sleep 25
 check "the laptop never got the key from the PC" no test -e "$WORK/laptop/owner.key"
+
+echo
+echo "=== a name that's taken, and a device that says it's stationary ==="
+OWN=$(api founder POST /pair | jq -r .code)
+docker run -d --name "$P-dup" --network "$NET" -v "$WORK/dup:/state" "$IMAGE" ratlines-agent -state-dir /state -join "$OWN" -name rafe-pc >/dev/null
+eventually "a device calling itself rafe-pc asks" 60 bash -c "docker exec $P-founder curl -sf --unix-socket /state/agent.sock http://agent/pair | jq -e '.joined.name == \"rafe-pc\"'"
+check "the taken name is refused" no api founder POST /pair/approve '{}'
+api founder DELETE /pair >/dev/null; docker rm -f "$P-dup" >/dev/null
+OWN=$(api founder POST /pair | jq -r .code)
+docker run -d --name "$P-tablet" --network "$NET" -e RATLINES_CHASSIS=stationary -v "$WORK/tablet:/state" "$IMAGE" ratlines-agent -state-dir /state -join "$OWN" -name rafe-tablet >/dev/null
+eventually "a tablet that says it's stationary asks" 60 bash -c "docker exec $P-founder curl -sf --unix-socket /state/agent.sock http://agent/pair | jq -e '.joined.name == \"rafe-tablet\" and (.joined.mobile | not)'"
+check "he adds it as mobile anyway" yes api founder POST /pair/approve '{"mobile":true}'
+eventually "the tablet has joined" 60 bash -c "docker logs $P-tablet 2>&1 | grep -q 'Joined as'"
+docker rm -f "$P-tablet" >/dev/null
+check "its certificate says mobile" yes bash -c "docker run --rm -v '$WORK/tablet:/state' $IMAGE jq -e '.mobile' /state/device.cert"
+check "and it got no key" no test -e "$WORK/tablet/owner.key"
 
 echo
 echo "=== the machine itself, from the founder ==="

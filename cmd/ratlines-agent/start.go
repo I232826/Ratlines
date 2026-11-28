@@ -78,7 +78,7 @@ func runStartNetwork(name, ownerName, dir string) error {
 	if err != nil {
 		return err
 	}
-	c, err := cert.SignDeviceCert(name, id.PublicKey.String(), signer.PublicKeyHex(), []string{"member"}, time.Time{}, oc, ownerKey)
+	c, err := signThisDevice(name, id.PublicKey.String(), signer.PublicKeyHex(), []string{"member"}, oc, ownerKey)
 	if err != nil {
 		return err
 	}

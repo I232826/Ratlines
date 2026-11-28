@@ -185,7 +185,7 @@ func runRestore(path, name, stateDir string) error {
 	if err != nil {
 		return err
 	}
-	c, err := cert.SignDeviceCert(name, id.PublicKey.String(), signer.PublicKeyHex(), oi.Cert.Roles, time.Time{}, oi.Cert, oi.Key)
+	c, err := signThisDevice(name, id.PublicKey.String(), signer.PublicKeyHex(), oi.Cert.Roles, oi.Cert, oi.Key)
 	if err != nil {
 		return err
 	}
@@ -319,7 +319,7 @@ func runAcceptInvite(codeText, name, stateDir, identityFrom string) error {
 	if _, err := vault.CloudKey(stateDir); err != nil {
 		return err
 	}
-	c, err := cert.SignDeviceCert(name, id.PublicKey.String(), signer.PublicKeyHex(), oc.Roles, time.Time{}, oc, ownerKey)
+	c, err := signThisDevice(name, id.PublicKey.String(), signer.PublicKeyHex(), oc.Roles, oc, ownerKey)
 	if err != nil {
 		return err
 	}

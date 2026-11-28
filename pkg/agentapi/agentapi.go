@@ -283,7 +283,9 @@ type CreditsControl interface {
 type PairControl interface {
 	Start(ctx context.Context) (any, error)
 	Status(ctx context.Context) any
-	Approve(ctx context.Context, roles []string) (any, error)
+	// Approve adds the device that scanned the code; mobile makes it a
+	// mobile device whatever it said it is.
+	Approve(ctx context.Context, roles []string, mobile bool) (any, error)
 	Cancel()
 }
 
@@ -663,10 +665,11 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		var req struct {
-			Roles []string `json:"roles"`
+			Roles  []string `json:"roles"`
+			Mobile bool     `json:"mobile"`
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
-		v, err := s.Pair.Approve(r.Context(), req.Roles)
+		v, err := s.Pair.Approve(r.Context(), req.Roles, req.Mobile)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return

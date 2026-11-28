@@ -3717,11 +3717,18 @@ class IdentityPage(Page):
             c.append(label(f"“{j['name']}” wants to join", ("card-title",)))
             roles = j.get("roles") or []
             c.append(label("as " + ", ".join(roles) if roles else "with this device's roles", ("dim",)))
-            c.append(label("Mobile device" if j.get("mobile") else "Stationary machine: it will hold your key", ("dim",)))
+            mob = None
+            if j.get("mobile"):
+                c.append(label("Mobile device", ("dim",)))
+            else:
+                c.append(label("Stationary machine: it will hold your key", ("dim",)))
+                mob = Gtk.CheckButton(label="It's a phone, tablet or laptop: add it as mobile")
+                c.append(mob)
             row = Gtk.Box(spacing=8)
             ok = pill_button("Add it", primary=True)
-            ok.connect("clicked", lambda *_: self.act("POST", "/pair/approve", {"roles": roles},
-                                                      ok=lambda r: f"Added {r.get('name')} ({r.get('mesh_ip')})"))
+            ok.connect("clicked", lambda *_: self.act("POST", "/pair/approve",
+                                                      {"roles": roles, "mobile": bool(mob and mob.get_active())},
+                                                      ok=lambda r: f"Added {r.get('name')}" + (f" ({r['mesh_ip']})" if r.get("mesh_ip") else "")))
             no = pill_button("Not this one")
             no.connect("clicked", lambda *_: self.act("DELETE", "/pair"))
             row.append(ok)

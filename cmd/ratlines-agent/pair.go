@@ -67,13 +67,18 @@ func runPair(sock string, roles []string) error {
 		if m, _ := j["mobile"].(bool); m {
 			kind = "a mobile device (no key, can't configure your machines)"
 		}
-		fmt.Printf("\n\n%q wants to join as %s, %s. Add it? [y/N] ", j["name"], as, kind)
+		ask := "[y/N]"
+		if m, _ := j["mobile"].(bool); !m {
+			ask = "[y/N, m: add it as a mobile device]"
+		}
+		fmt.Printf("\n\n%q wants to join as %s, %s. Add it? %s ", j["name"], as, kind, ask)
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		if strings.ToLower(strings.TrimSpace(line)) != "y" {
+		answer := strings.ToLower(strings.TrimSpace(line))
+		if answer != "y" && answer != "m" {
 			do(http.MethodDelete, "/pair", nil)
 			return fmt.Errorf("not added")
 		}
-		res, err := do(http.MethodPost, "/pair/approve", map[string]any{"roles": give})
+		res, err := do(http.MethodPost, "/pair/approve", map[string]any{"roles": give, "mobile": answer == "m"})
 		if err != nil {
 			return err
 		}
@@ -189,4 +194,16 @@ func joinOwnP2P(ctx context.Context, code pair.Code, name, stateDir, wgKey, sign
 	fmt.Printf("\n\nJoined as %q (%s), mesh address %s. Start the agent with:\n\n    ratlines-agent -name %s -p2p-config %s\n\n",
 		name, cert.Owner{ID: c.Owner, Name: c.OwnerName}, meshIP, name, p)
 	return nil
+}
+
+// signThisDevice certifies this machine with its owner's key, as mobile
+// when it is one (a laptop that starts a network, or a person's first
+// device from an invite): its owner's stationary machines then never
+// take configuration from it, and it lets the key go once one of them
+// holds it.
+func signThisDevice(name, wgKey, signingKey string, roles []string, oc cert.OwnerCert, key *cert.SigningIdentity) (cert.Certificate, error) {
+	if agent.MobileChassis() {
+		return cert.SignMobileCert(name, wgKey, signingKey, roles, time.Time{}, oc, key)
+	}
+	return cert.SignDeviceCert(name, wgKey, signingKey, roles, time.Time{}, oc, key)
 }

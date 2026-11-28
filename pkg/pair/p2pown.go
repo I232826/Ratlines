@@ -83,7 +83,8 @@ func FinishOwn(stateDir string, seal *vault.SealKey, res OwnResult, name, wgKey,
 	if err != nil {
 		return cert.Certificate{}, errors.New("your identity didn't arrive intact")
 	}
-	if mobile {
+	if mobile || res.Cert != nil {
+		// Mobile, as this device said or as the owner decided.
 		c := res.Cert
 		switch {
 		case c == nil:

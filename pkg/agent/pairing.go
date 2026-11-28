@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/I232826/ratlines/pkg/vault"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/I232826/ratlines/pkg/agentapi"
 	"github.com/I232826/ratlines/pkg/cert"
 	"github.com/I232826/ratlines/pkg/coord"
+	"github.com/I232826/ratlines/pkg/node"
 	"github.com/I232826/ratlines/pkg/p2p"
 	"github.com/I232826/ratlines/pkg/pair"
 )
@@ -31,12 +33,15 @@ type Pairing struct {
 	// Invites, without a coordinator: the new device asks this one over
 	// libp2p (the invite protocol), and gets the identity once confirmed.
 	Invites *Invites
+	// N, if set, is the network as this device sees it (names taken).
+	N *node.Node
 
 	mu       sync.Mutex
 	code     *pair.Code
 	expires  time.Time
 	joined   *coord.PairJoin
 	approved []string // roles, once the owner confirmed (without a coordinator)
+	mobile   bool     // the owner marked the joining device mobile
 	done     string   // the paired device, once approved
 }
 
@@ -64,6 +69,9 @@ func (p *Pairing) answerOwn(req p2p.InviteRequest) (p2p.InviteAnswer, bool) {
 		return p2p.InviteAnswer{Error: "another device took that code"}, true
 	}
 	j := req.Join
+	if p.mobile {
+		j.Mobile = true // the owner said so: it may claim otherwise
+	}
 	p.joined = &j
 	if p.approved == nil {
 		return p2p.InviteAnswer{Error: p2p.ErrInviteWaiting}, true
@@ -137,7 +145,7 @@ func (p *Pairing) Start(ctx context.Context) (any, error) {
 		return nil, err
 	}
 	p.mu.Lock()
-	p.code, p.expires, p.joined, p.approved, p.done = &code, time.Now().Add(10*time.Minute), nil, nil, ""
+	p.code, p.expires, p.joined, p.approved, p.done, p.mobile = &code, time.Now().Add(10*time.Minute), nil, nil, "", false
 	p.mu.Unlock()
 	return p.Status(ctx), nil
 }
@@ -179,16 +187,26 @@ func (p *Pairing) Status(ctx context.Context) any {
 
 // Approve adds the device that scanned the code, with roles (default: what
 // it asked for).
-func (p *Pairing) Approve(ctx context.Context, roles []string) (any, error) {
+func (p *Pairing) Approve(ctx context.Context, roles []string, mobile bool) (any, error) {
 	o, err := p.owner()
 	if err != nil {
 		return nil, err
 	}
 	p.mu.Lock()
 	code, joined := p.code, p.joined
+	if joined != nil && mobile {
+		// The owner can make it mobile (only ever fewer rights), whatever
+		// the device said it is.
+		p.mobile, joined.Mobile = true, true
+	}
 	p.mu.Unlock()
 	if code == nil || joined == nil {
 		return nil, errors.New("no device has scanned the code yet")
+	}
+	if p.N != nil {
+		if d, ok := p.N.Network().Device(joined.Name); ok && d.PublicKey != joined.WireGuardKey {
+			return nil, fmt.Errorf("%s is taken in this network: give the new device another name and scan again", joined.Name)
+		}
 	}
 	if len(roles) == 0 && len(joined.Roles) == 0 {
 		roles = p.defaultRoles(o)
