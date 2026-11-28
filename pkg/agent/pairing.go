@@ -72,14 +72,30 @@ func (p *Pairing) answerOwn(req p2p.InviteRequest) (p2p.InviteAnswer, bool) {
 	if err != nil {
 		return p2p.InviteAnswer{Error: "this device doesn't carry your identity"}, true
 	}
+	roles := p.approved
+	var dc *cert.Certificate
+	if j.Mobile {
+		// A mobile device gets no owner key: this machine certifies it.
+		o, err := p.owner()
+		if err != nil {
+			return p2p.InviteAnswer{Error: err.Error()}, true
+		}
+		if slices.Contains(roles, "mobile") {
+			roles = []string{"mobile"}
+		}
+		c, err := cert.SignMobileCert(j.Name, j.WireGuardKey, j.SigningKey, roles, time.Time{}, o.Cert, o.Key)
+		if err != nil {
+			return p2p.InviteAnswer{Error: err.Error()}, true
+		}
+		dc, b = &c, b.Mobile()
+	}
 	sealed, err := b.Seal(j.SealKey)
 	if err != nil {
 		return p2p.InviteAnswer{Error: err.Error()}, true
 	}
-	roles := p.approved
 	oc := b.OwnerCert
 	p.code, p.joined, p.approved, p.done = nil, nil, nil, j.Name
-	return p2p.InviteAnswer{OwnerCert: &oc, Identity: sealed, Roles: roles, MAC: code.OwnMAC(oc, sealed, roles), MeshIP: p.Invites.FreeIP()}, true
+	return p2p.InviteAnswer{OwnerCert: &oc, Identity: sealed, Roles: roles, Cert: dc, MAC: code.OwnMAC(oc, sealed, roles, dc), MeshIP: p.Invites.FreeIP()}, true
 }
 
 // PairView is GET /pair: the code (and its QR code) while a pairing runs,
@@ -91,8 +107,9 @@ type PairView struct {
 	QRText  string    `json:"qr_text,omitempty"`
 	Expires time.Time `json:"expires,omitempty"`
 	Joined  *struct {
-		Name  string   `json:"name"`
-		Roles []string `json:"roles"`
+		Name   string   `json:"name"`
+		Roles  []string `json:"roles"`
+		Mobile bool     `json:"mobile,omitempty"`
 	} `json:"joined,omitempty"`
 	Paired string   `json:"paired,omitempty"`
 	Roles  []string `json:"owner_roles,omitempty"` // what the owner may give
@@ -152,9 +169,10 @@ func (p *Pairing) Status(ctx context.Context) any {
 	}
 	if joined != nil {
 		v.Joined = &struct {
-			Name  string   `json:"name"`
-			Roles []string `json:"roles"`
-		}{joined.Name, joined.Roles}
+			Name   string   `json:"name"`
+			Roles  []string `json:"roles"`
+			Mobile bool     `json:"mobile,omitempty"`
+		}{joined.Name, joined.Roles, joined.Mobile}
 	}
 	return v
 }

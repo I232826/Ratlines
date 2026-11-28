@@ -50,6 +50,9 @@ type Device struct {
 	// username they chose: from the device's certificate.
 	Owner     string `json:"owner,omitempty"`
 	OwnerName string `json:"owner_name,omitempty"`
+	// Mobile: a phone, tablet or laptop (from its certificate). It never
+	// configures its owner's other machines.
+	Mobile bool `json:"mobile,omitempty"`
 	// Network is the federated network a device belongs to (federation.go);
 	// in views, local devices carry this network's name.
 	Network string `json:"network,omitempty"`

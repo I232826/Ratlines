@@ -24,10 +24,16 @@ import (
 // owner's identity, sealed to the new device, and the roles it gets; the
 // new device then certifies itself with the owner key it now carries.
 
-// OwnMAC authenticates the identity an owner's device hands over.
-func (c Code) OwnMAC(oc cert.OwnerCert, identity []byte, roles []string) string {
+// OwnMAC authenticates the identity an owner's device hands over (and
+// the certificate it made, for a mobile device).
+func (c Code) OwnMAC(oc cert.OwnerCert, identity []byte, roles []string, dc *cert.Certificate) string {
 	raw, _ := json.Marshal(oc)
-	return c.mac("own", string(raw), hex.EncodeToString(identity), strings.Join(roles, ","))
+	parts := []string{"own", string(raw), hex.EncodeToString(identity), strings.Join(roles, ",")}
+	if dc != nil {
+		rc, _ := json.Marshal(dc)
+		parts = append(parts, string(rc))
+	}
+	return c.mac(parts...)
 }
 
 // OwnResult is what the owner's device handed over.
@@ -35,6 +41,7 @@ type OwnResult struct {
 	Identity []byte // sealed to this device's seal key
 	Roles    []string
 	MeshIP   string
+	Cert     *cert.Certificate // mobile devices: made by the owner's device
 }
 
 // JoinOwnP2P asks to be added as one of the owner's devices and waits
@@ -49,10 +56,13 @@ func JoinOwnP2P(ctx context.Context, node *p2p.Node, code Code, name, wgKey, sig
 		ans, err := p2p.TakeInvite(ctx, node, code.P2P.Bootstrap, p2p.InviteRequest{ID: code.ID(), Join: j})
 		switch {
 		case err == nil:
-			if ans.OwnerCert == nil || len(ans.Identity) == 0 || !hmac.Equal([]byte(ans.MAC), []byte(code.OwnMAC(*ans.OwnerCert, ans.Identity, ans.Roles))) {
+			if ans.OwnerCert == nil || len(ans.Identity) == 0 || !hmac.Equal([]byte(ans.MAC), []byte(code.OwnMAC(*ans.OwnerCert, ans.Identity, ans.Roles, ans.Cert))) {
 				return OwnResult{}, errors.New("pair: the answer isn't from your device")
 			}
-			return OwnResult{Identity: ans.Identity, Roles: ans.Roles, MeshIP: ans.MeshIP}, nil
+			if mobile && ans.Cert == nil {
+				return OwnResult{}, errors.New("pair: your device sent no certificate for this mobile device (update it)")
+			}
+			return OwnResult{Identity: ans.Identity, Roles: ans.Roles, MeshIP: ans.MeshIP, Cert: ans.Cert}, nil
 		case err.Error() != p2p.ErrInviteWaiting && err.Error() != p2p.ErrInviteUnknown && !strings.Contains(err.Error(), "connect") && !strings.Contains(err.Error(), "reached"):
 			return OwnResult{}, err
 		}
@@ -65,11 +75,29 @@ func JoinOwnP2P(ctx context.Context, node *p2p.Node, code Code, name, wgKey, sig
 }
 
 // FinishOwn installs the identity that came and certifies this device
-// with it (roles: what the owner gave, as narrowed by keep).
+// with it (roles: what the owner gave, as narrowed by keep). A mobile
+// device gets no owner key: it takes the certificate the owner's device
+// made for it.
 func FinishOwn(stateDir string, seal *vault.SealKey, res OwnResult, name, wgKey, signingKey string, keep func([]string) []string, mobile bool) (cert.Certificate, error) {
 	b, err := seal.Open(res.Identity)
 	if err != nil {
 		return cert.Certificate{}, errors.New("your identity didn't arrive intact")
+	}
+	if mobile {
+		c := res.Cert
+		switch {
+		case c == nil:
+			return cert.Certificate{}, errors.New("no certificate came for this device")
+		case !c.Mobile || c.Name != name || c.PublicKey != wgKey || c.SigningKey != signingKey || c.Owner != b.OwnerCert.Owner:
+			return cert.Certificate{}, errors.New("the certificate that came isn't for this device")
+		}
+		if err := b.Mobile().Install(stateDir); err != nil {
+			return cert.Certificate{}, err
+		}
+		return *c, nil
+	}
+	if b.OwnerKey == "" {
+		return cert.Certificate{}, errors.New("your identity came without its key: add this machine from one of your stationary machines")
 	}
 	if err := b.Install(stateDir); err != nil {
 		return cert.Certificate{}, err
@@ -81,9 +109,6 @@ func FinishOwn(stateDir string, seal *vault.SealKey, res OwnResult, name, wgKey,
 	roles := res.Roles
 	if keep != nil {
 		roles = keep(roles)
-	}
-	if mobile {
-		return cert.SignMobileCert(name, wgKey, signingKey, roles, time.Time{}, oi.Cert, oi.Key)
 	}
 	return cert.SignDeviceCert(name, wgKey, signingKey, roles, time.Time{}, oi.Cert, oi.Key)
 }

@@ -123,3 +123,43 @@ func TestOldCloudKeyIsKept(t *testing.T) {
 		t.Fatalf("no identity: %v", err)
 	}
 }
+
+// Mobile devices get the identity without the owner key: they can read
+// their cloud but certify nothing, and can't make backups of it.
+func TestMobileGetsNoKey(t *testing.T) {
+	_, b := laptop(t)
+	phoneDir := t.TempDir()
+	phone, _ := LoadOrCreateSealKey(phoneDir)
+	sealed, err := b.Mobile().Seal(phone.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := phone.Open(sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OwnerKey != "" {
+		t.Fatal("the owner key went to a mobile device")
+	}
+	if err := got.Install(phoneDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cert.LoadOwnerKey(phoneDir); err == nil {
+		t.Fatal("an owner key is on the mobile device")
+	}
+	if _, err := cert.LoadOwnerIdentity(phoneDir); !errors.Is(err, cert.ErrNotOwner) {
+		t.Fatalf("mobile device counts as holding the identity: %v", err)
+	}
+	on, err := Load(phoneDir)
+	if err != nil || on.CloudKey != b.CloudKey || on.OwnerCert.Owner != b.OwnerCert.Owner || on.OwnerKey != "" {
+		t.Fatalf("mobile device's identity: %+v %v", on, err)
+	}
+	if _, err := on.Backup(""); err == nil {
+		t.Fatal("a key-less backup was made")
+	}
+	// A full identity later (it was the owner's) is taken; a stranger's isn't.
+	_, stranger := laptop(t)
+	if err := stranger.Mobile().Install(phoneDir); err == nil {
+		t.Fatal("replaced the identity")
+	}
+}

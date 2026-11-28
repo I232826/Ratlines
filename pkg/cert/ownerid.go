@@ -93,6 +93,26 @@ func LoadOwnerIdentity(dir string) (*OwnerIdentity, error) {
 	return &OwnerIdentity{Key: key, Cert: oc}, nil
 }
 
+// LoadOwnerCert reads the owner certificate alone: mobile devices carry
+// it without the key (only stationary machines hold the key).
+func LoadOwnerCert(dir string) (OwnerCert, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, ownerCertFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return OwnerCert{}, ErrNotOwner
+	}
+	if err != nil {
+		return OwnerCert{}, err
+	}
+	var oc OwnerCert
+	return oc, json.Unmarshal(raw, &oc)
+}
+
+// DropOwnerKey removes the owner key from dir, keeping its certificate
+// (a mobile device, once a stationary machine of the owner holds it).
+func DropOwnerKey(dir string) error {
+	return os.Remove(filepath.Join(dir, ownerKeyFile))
+}
+
 // ErrNotOwner: this device holds no owner identity (it isn't the main
 // device).
 var ErrNotOwner = errors.New("cert: this device holds no owner identity")

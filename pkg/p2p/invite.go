@@ -45,7 +45,10 @@ type InviteAnswer struct {
 	// sealed to it, with the roles the owner gave it.
 	Identity []byte   `json:"identity,omitempty"`
 	Roles    []string `json:"roles,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	// Cert: a mobile device's certificate, made by the answering device
+	// (mobile devices get no owner key to make it themselves).
+	Cert  *cert.Certificate `json:"cert,omitempty"`
+	Error string            `json:"error,omitempty"`
 }
 
 // ErrInviteWaiting: the owner hasn't confirmed the new device yet; ask

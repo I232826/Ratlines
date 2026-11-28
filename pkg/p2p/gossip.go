@@ -139,6 +139,8 @@ type Gossip struct {
 	certRoles map[string][]string
 	// certOwners are each device's owner, from its certificate.
 	certOwners map[string]cert.Owner
+	// certMobile: devices whose certificate marks them mobile.
+	certMobile map[string]bool
 	// signerOwners: a device's signing key → its owner (owners revoke
 	// their own devices).
 	signerOwners map[string]string
@@ -217,6 +219,7 @@ func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, g
 		heard:          make(map[string]time.Time),
 		certRoles:      make(map[string][]string),
 		certOwners:     make(map[string]cert.Owner),
+		certMobile:     make(map[string]bool),
 		signerOwners:   make(map[string]string),
 		pushNow:        make(chan struct{}, 1),
 		observingSince: time.Now(),
@@ -331,6 +334,7 @@ func (g *Gossip) ingest(data []byte, from string, relayed bool) bool {
 	}
 	g.certRoles[rec.Name] = sr.Cert.Roles
 	g.certOwners[rec.Name] = cert.Owner{ID: sr.Cert.Owner, Name: sr.Cert.OwnerName}
+	g.certMobile[rec.Name] = sr.Cert.Mobile
 	if sr.Cert.Owner != "" {
 		g.signerOwners[sr.Cert.SigningKey] = sr.Cert.Owner
 	}
@@ -776,6 +780,10 @@ func (g *Gossip) Fetch(_ context.Context) (coord.Network, error) {
 			o = cert.Owner{ID: g.deviceCert.Owner, Name: g.deviceCert.OwnerName}
 		}
 		d.Owner, d.OwnerName = o.ID, o.Name
+		d.Mobile = g.certMobile[rec.Name]
+		if rec.Name == g.self.Name {
+			d.Mobile = g.deviceCert.Mobile
+		}
 		if d.Endpoint == "" && rec.Name != g.self.Name {
 			d.Endpoint = g.observedEndpoint(rec)
 		}

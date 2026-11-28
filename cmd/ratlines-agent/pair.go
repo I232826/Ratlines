@@ -15,8 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"ratlines/pkg/agent"
 	"ratlines/pkg/agentapi"
 	"ratlines/pkg/cert"
+	"ratlines/pkg/coord"
 	"ratlines/pkg/identity"
 	"ratlines/pkg/p2p"
 	"ratlines/pkg/pair"
@@ -61,7 +63,11 @@ func runPair(sock string, roles []string) error {
 		if as == "" {
 			as = "this device's roles"
 		}
-		fmt.Printf("\n\n%q wants to join as %s. Add it? [y/N] ", j["name"], as)
+		kind := "a stationary machine (it gets your key)"
+		if m, _ := j["mobile"].(bool); m {
+			kind = "a mobile device (no key, can't configure your machines)"
+		}
+		fmt.Printf("\n\n%q wants to join as %s, %s. Add it? [y/N] ", j["name"], as, kind)
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		if strings.ToLower(strings.TrimSpace(line)) != "y" {
 			do(http.MethodDelete, "/pair", nil)
@@ -104,7 +110,7 @@ func runJoin(codeText, name, stateDir string, roles []string) error {
 	if code.Own {
 		return joinOwnP2P(ctx, code, name, stateDir, id.PublicKey.String(), signer.PublicKeyHex(), seal)
 	}
-	res, err := pair.Join(ctx, code, name, id.PublicKey.String(), signer.PublicKeyHex(), seal.Public(), roles)
+	res, err := pair.JoinAs(ctx, code, coord.PairJoin{Name: name, WireGuardKey: id.PublicKey.String(), SigningKey: signer.PublicKeyHex(), Roles: roles, SealKey: seal.Public(), Mobile: agent.MobileChassis()})
 	if err != nil {
 		return fmt.Errorf("\n%w", err)
 	}
@@ -153,12 +159,13 @@ func joinOwnP2P(ctx context.Context, code pair.Code, name, stateDir, wgKey, sign
 	if err != nil {
 		return err
 	}
-	res, err := pair.JoinOwnP2P(ctx, node, code, name, wgKey, signingKey, seal.Public(), false)
+	mobile := agent.MobileChassis()
+	res, err := pair.JoinOwnP2P(ctx, node, code, name, wgKey, signingKey, seal.Public(), mobile)
 	node.Close()
 	if err != nil {
 		return fmt.Errorf("\n%w", err)
 	}
-	c, err := pair.FinishOwn(stateDir, seal, res, name, wgKey, signingKey, nil, false)
+	c, err := pair.FinishOwn(stateDir, seal, res, name, wgKey, signingKey, nil, mobile)
 	if err != nil {
 		return fmt.Errorf("\n%w", err)
 	}

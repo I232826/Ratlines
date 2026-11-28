@@ -3561,6 +3561,7 @@ class IdentityPage(Page):
             c.append(label(f"“{j['name']}” wants to join", ("card-title",)))
             roles = j.get("roles") or []
             c.append(label("as " + ", ".join(roles) if roles else "with this device's roles", ("dim",)))
+            c.append(label("Mobile device" if j.get("mobile") else "Stationary machine: it will hold your key", ("dim",)))
             row = Gtk.Box(spacing=8)
             ok = pill_button("Add it", primary=True)
             ok.connect("clicked", lambda *_: self.act("POST", "/pair/approve", {"roles": roles},

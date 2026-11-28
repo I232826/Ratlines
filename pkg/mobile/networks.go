@@ -91,7 +91,7 @@ func (e *Engine) joinAlso(codeText, name string) (any, error) {
 	}
 	ok, err := cert.LoadOwnerKey(e.dir)
 	if err != nil {
-		return nil, errors.New("this phone carries no identity to join with")
+		return nil, errors.New("mobile devices don't carry your key: join that network on one of your stationary machines, then add this phone there")
 	}
 	letter := ""
 	for _, l := range netLetters {

@@ -41,6 +41,8 @@ type Siblings struct {
 	asks     map[string]func(device, arg string) any
 	opens    map[string]func(c *cert.Certificate, arg string) (any, int)
 	replays  coord.ReplayCache
+	// stationary are prefixes mobile devices may not ask for.
+	stationary []string
 	// Manage is this machine's own agent API: the owner's other devices
 	// (not phones) configure what it offers through it (manageable).
 	Manage http.Handler
@@ -84,6 +86,15 @@ func (s *Siblings) Answer(prefix string, fn func(device, arg string) any) {
 		s.asks = map[string]func(string, string) any{}
 	}
 	s.asks[prefix] = fn
+}
+
+// StationaryOnly keeps prefix from mobile devices (phones, tablets,
+// laptops): what they could take there would let them configure or
+// certify.
+func (s *Siblings) StationaryOnly(prefix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stationary = append(s.stationary, prefix)
 }
 
 // Share serves what fn returns at path to the owner's other devices.
@@ -132,10 +143,21 @@ func (s *Siblings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "only your own devices", http.StatusForbidden)
 		return
 	}
+	if c.Mobile {
+		s.mu.Lock()
+		for _, p := range s.stationary {
+			if strings.HasPrefix(r.URL.Path, p) {
+				s.mu.Unlock()
+				http.Error(w, "not for mobile devices", http.StatusForbidden)
+				return
+			}
+		}
+		s.mu.Unlock()
+	}
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/sibling/manage"); ok && s.Manage != nil {
 		switch {
 		case c.Mobile:
-			http.Error(w, "your machines don't take configuration from phones", http.StatusForbidden)
+			http.Error(w, "your machines don't take configuration from mobile devices", http.StatusForbidden)
 		case path.Clean(rest) != rest || !manageable(r.Method, rest):
 			http.Error(w, "that isn't configured from other devices", http.StatusForbidden)
 		default:
@@ -200,7 +222,7 @@ func (s *Siblings) ManageRemote(ctx context.Context, device, method, path string
 	case d.MeshIP == "" || nw.IsCutOff(d.PublicKey):
 		return nil, fmt.Errorf("%s can't be reached", device)
 	case s.Peer.DeviceCert() != nil && s.Peer.DeviceCert().Mobile:
-		return nil, errors.New("your machines don't take configuration from phones")
+		return nil, errors.New("your machines don't take configuration from mobile devices")
 	}
 	return s.Peer.PeerRequest(ctx, method, "http://"+net.JoinHostPort(d.MeshIP, strconv.Itoa(SiblingPort))+"/v1/sibling/manage"+path, body)
 }
@@ -208,13 +230,29 @@ func (s *Siblings) ManageRemote(ctx context.Context, device, method, path string
 // Each calls fn with what every other device of the owner serves at path
 // (those that answer).
 func (s *Siblings) Each(ctx context.Context, path string, fn func(device string, raw json.RawMessage)) {
+	s.each(ctx, path, false, fn)
+}
+
+// EachStationary is Each for what changes this device's setup or what it
+// would sign: a stationary machine takes it only from the owner's other
+// stationary machines (mobile devices never configure); a mobile device
+// from any.
+func (s *Siblings) EachStationary(ctx context.Context, path string, fn func(device string, raw json.RawMessage)) {
+	if s.Peer == nil {
+		return
+	}
+	c := s.Peer.DeviceCert()
+	s.each(ctx, path, c != nil && !c.Mobile, fn)
+}
+
+func (s *Siblings) each(ctx context.Context, path string, stationary bool, fn func(device string, raw json.RawMessage)) {
 	me, self := s.owner(), s.N.Status().Name
 	if me == "" || s.Peer == nil {
 		return
 	}
 	nw := s.N.Network()
 	for _, d := range nw.Devices {
-		if d.Owner != me || d.Name == self || d.MeshIP == "" || nw.IsCutOff(d.PublicKey) {
+		if d.Owner != me || d.Name == self || d.MeshIP == "" || nw.IsCutOff(d.PublicKey) || (stationary && d.Mobile) {
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)

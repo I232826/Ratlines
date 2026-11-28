@@ -91,7 +91,7 @@ func (s *Settings) Run(ctx context.Context) {
 	t := time.NewTicker(20 * time.Second)
 	defer t.Stop()
 	for {
-		s.Siblings.Each(ctx, "/v1/sibling/settings", func(_ string, raw json.RawMessage) {
+		s.Siblings.EachStationary(ctx, "/v1/sibling/settings", func(_ string, raw json.RawMessage) {
 			var theirs OwnerSettings
 			if json.Unmarshal(raw, &theirs) != nil {
 				return

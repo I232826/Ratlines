@@ -92,7 +92,81 @@ type sealedOwnerKey struct {
 func (k *OwnerKeys) Start(ctx context.Context) {
 	k.Siblings.Open("/v1/open/succeed/", k.issue)
 	k.Siblings.Answer("/v1/sibling/ownerkey/", k.give)
+	k.Siblings.StationaryOnly("/v1/sibling/ownerkey/")
+	k.Siblings.Share("/v1/sibling/ownercert", k.ownerCert)
+	k.Siblings.Share("/v1/sibling/keyholder", k.keyholder)
 	go k.run(ctx)
+}
+
+// ownerCert is the owner certificate this device has (mobile devices
+// take a new one from here after a succession: they get no key).
+func (k *OwnerKeys) ownerCert() any {
+	oc, err := cert.LoadOwnerCert(k.Dir)
+	if err != nil {
+		return struct{}{}
+	}
+	return oc
+}
+
+// keyholderAnswer: a stationary machine of the owner that holds the key.
+type keyholderAnswer struct {
+	Key  string            `json:"key,omitempty"` // the owner key's public half
+	Cert *cert.Certificate `json:"cert,omitempty"`
+}
+
+// keyholder tells the owner's mobile devices this machine holds the key
+// (they drop theirs then).
+func (k *OwnerKeys) keyholder() any {
+	c := k.Peer.DeviceCert()
+	o, err := cert.LoadOwnerIdentity(k.Dir)
+	if c == nil || c.Mobile || err != nil || cert.Retired(o.Cert.Key) {
+		return keyholderAnswer{}
+	}
+	return keyholderAnswer{Key: o.Cert.Key, Cert: c}
+}
+
+// IsMobile: this device's certificate marks it mobile.
+func (k *OwnerKeys) isMobile() bool {
+	c := k.Peer.DeviceCert()
+	return c != nil && c.Mobile
+}
+
+// dropIfHeldElsewhere: a mobile device that still carries the owner key
+// (it was the owner's first device, or from before mobile devices went
+// without) lets it go once a stationary machine of theirs holds it.
+func (k *OwnerKeys) dropIfHeldElsewhere(ctx context.Context, o *cert.OwnerIdentity) {
+	dropped := false
+	k.Siblings.Each(ctx, "/v1/sibling/keyholder", func(device string, raw json.RawMessage) {
+		var a keyholderAnswer
+		if dropped || json.Unmarshal(raw, &a) != nil || a.Cert == nil || a.Key != o.Cert.Key {
+			return
+		}
+		c := a.Cert
+		if c.Mobile || c.Name != device || c.Owner != o.Cert.Owner || c.Verify(k.Anchors) != nil {
+			return
+		}
+		if err := cert.DropOwnerKey(k.Dir); err != nil {
+			k.Logger.Warn("couldn't drop the owner key from this mobile device", "err", err)
+			return
+		}
+		dropped = true
+		k.Logger.Warn("this mobile device no longer carries your owner key: your stationary machine holds it", "holder", device)
+	})
+}
+
+// fetchCert takes the owner's new certificate (mobile devices: no key).
+func (k *OwnerKeys) fetchCert(ctx context.Context, cur cert.OwnerCert) {
+	done := false
+	k.Siblings.Each(ctx, "/v1/sibling/ownercert", func(device string, raw json.RawMessage) {
+		var oc cert.OwnerCert
+		if done || json.Unmarshal(raw, &oc) != nil || !succeeds(oc, cur.Key) || cert.Retired(oc.Key) || oc.Verify(k.Anchors) != nil {
+			return
+		}
+		if cert.SaveOwnerCert(k.Dir, oc) == nil {
+			done = true
+			k.Logger.Info("your new owner certificate, from another of your devices", "from", device)
+		}
+	})
 }
 
 func (k *OwnerKeys) anchor() *cert.SigningIdentity {
@@ -167,8 +241,15 @@ func (k *OwnerKeys) run(ctx context.Context) {
 				k.Logger.Warn("an owner key was retired", "key", x.Old, "owner", x.New.OwnerName)
 			}
 		}
-		if o, err := cert.LoadOwnerIdentity(k.Dir); err == nil && cert.Retired(o.Cert.Key) {
+		if o, err := cert.LoadOwnerIdentity(k.Dir); err == nil && cert.Retired(o.Cert.Key) && k.isMobile() {
+			cert.DropOwnerKey(k.Dir) // a retired key, and mobile devices get no new one
+			k.fetchCert(ctx, o.Cert)
+		} else if err == nil && cert.Retired(o.Cert.Key) {
 			k.fetch(ctx, o)
+		} else if err == nil && k.isMobile() {
+			k.dropIfHeldElsewhere(ctx, o)
+		} else if oc, err := cert.LoadOwnerCert(k.Dir); err == nil && cert.Retired(oc.Key) {
+			k.fetchCert(ctx, oc)
 		}
 		select {
 		case <-ctx.Done():
@@ -329,7 +410,7 @@ func (k *OwnerKeys) keep(ctx context.Context, owner, gone string) []string {
 			people[o] = true
 		}
 	}
-	k.Siblings.Each(ctx, "/v1/sibling/invited-owners", func(_ string, raw json.RawMessage) {
+	k.Siblings.EachStationary(ctx, "/v1/sibling/invited-owners", func(_ string, raw json.RawMessage) {
 		var l []string
 		json.Unmarshal(raw, &l)
 		for _, o := range l {

@@ -616,6 +616,7 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 				if a.Cert.Owner != "" {
 					s.net.Devices[i].Owner, s.net.Devices[i].OwnerName = a.Cert.Owner, a.Cert.OwnerName
 				}
+				s.net.Devices[i].Mobile = a.Cert.Mobile
 			}
 		}
 		if s.net.Devices[i].OnionKey != a.OnionKey && (a.OnionKey == "" || len(a.OnionKey) == 64) {

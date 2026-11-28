@@ -303,7 +303,7 @@ func (iv *Invites) Run(ctx context.Context) {
 		case <-t.C:
 		}
 		if iv.Siblings != nil && n%5 == 0 { // every 20 seconds
-			iv.Siblings.Each(ctx, "/v1/sibling/invites", func(_ string, raw json.RawMessage) {
+			iv.Siblings.EachStationary(ctx, "/v1/sibling/invites", func(_ string, raw json.RawMessage) {
 				var theirs []Invite
 				if json.Unmarshal(raw, &theirs) == nil {
 					iv.merge(theirs)

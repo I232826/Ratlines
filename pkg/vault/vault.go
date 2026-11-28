@@ -36,9 +36,12 @@ const (
 	oldZKKey     = "zk.key" // the private cloud's key before it belonged to the identity
 )
 
-// Bundle is the identity.
+// Bundle is the identity. Mobile devices (phones, tablets, laptops) get
+// it without the owner key (Mobile): they can't certify anything, so a
+// stolen or tampered one can't make itself a machine that configures
+// the others.
 type Bundle struct {
-	OwnerKey  string         `json:"owner_key"` // Ed25519 seed, hex
+	OwnerKey  string         `json:"owner_key,omitempty"` // Ed25519 seed, hex; "" on mobile devices
 	OwnerCert cert.OwnerCert `json:"owner_cert"`
 	CloudKey  string         `json:"cloud_key"` // 32 bytes, hex
 	// Network is how to reach the network again: {"coordinator": URL} or
@@ -47,27 +50,45 @@ type Bundle struct {
 }
 
 // Load reads the identity this device carries; cert.ErrNotOwner if none.
+// On a mobile device the owner key is missing (OwnerKey "").
 func Load(dir string) (Bundle, error) {
-	oi, err := cert.LoadOwnerIdentity(dir)
+	oc, err := cert.LoadOwnerCert(dir)
 	if err != nil {
+		return Bundle{}, err
+	}
+	b := Bundle{OwnerCert: oc}
+	if oi, err := cert.LoadOwnerIdentity(dir); err == nil {
+		b.OwnerKey, b.OwnerCert = hex.EncodeToString(oi.Key.Private.Seed()), oi.Cert
+	} else if !errors.Is(err, cert.ErrNotOwner) {
 		return Bundle{}, err
 	}
 	ck, err := CloudKey(dir)
 	if err != nil {
 		return Bundle{}, err
 	}
-	return Bundle{OwnerKey: hex.EncodeToString(oi.Key.Private.Seed()), OwnerCert: oi.Cert, CloudKey: hex.EncodeToString(ck[:])}, nil
+	b.CloudKey = hex.EncodeToString(ck[:])
+	return b, nil
+}
+
+// Mobile is the identity as a mobile device gets it: without the key.
+func (b Bundle) Mobile() Bundle {
+	b.OwnerKey = ""
+	return b
 }
 
 // Check makes sure the parts fit together.
 func (b Bundle) Check() error {
-	seed, err := hex.DecodeString(b.OwnerKey)
-	if err != nil || len(seed) != ed25519.SeedSize {
-		return errors.New("vault: the owner key is damaged")
-	}
-	pub := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
-	if hex.EncodeToString(pub) != b.OwnerCert.Key {
-		return errors.New("vault: the owner certificate is for another key")
+	if b.OwnerKey != "" {
+		seed, err := hex.DecodeString(b.OwnerKey)
+		if err != nil || len(seed) != ed25519.SeedSize {
+			return errors.New("vault: the owner key is damaged")
+		}
+		pub := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+		if hex.EncodeToString(pub) != b.OwnerCert.Key {
+			return errors.New("vault: the owner certificate is for another key")
+		}
+	} else if b.OwnerCert.Owner == "" || b.OwnerCert.Key == "" {
+		return errors.New("vault: no owner certificate")
 	}
 	if ck, err := hex.DecodeString(b.CloudKey); err != nil || len(ck) != 32 {
 		return errors.New("vault: the cloud key is damaged")
@@ -82,10 +103,19 @@ func (b Bundle) Install(dir string) error {
 		return err
 	}
 	if cur, err := Load(dir); err == nil {
-		if cur.OwnerKey != b.OwnerKey {
+		if cur.OwnerCert.Owner != b.OwnerCert.Owner || cur.OwnerCert.Key != b.OwnerCert.Key {
 			return errors.New("vault: this device already carries another identity")
 		}
-		return nil
+		if b.OwnerKey == "" || cur.OwnerKey != "" {
+			return nil
+		}
+	}
+	if b.OwnerKey == "" {
+		if err := cert.SaveOwnerCert(dir, b.OwnerCert); err != nil {
+			return err
+		}
+		ck, _ := hex.DecodeString(b.CloudKey)
+		return secretfile.Write(filepath.Join(dir, cloudKeyFile), ck, 0o600)
 	}
 	seed, _ := hex.DecodeString(b.OwnerKey)
 	priv := ed25519.NewKeyFromSeed(seed)
@@ -302,6 +332,9 @@ type backupFile struct {
 // Backup is the identity as a file. With a passphrase, it only opens with
 // it; without one, whoever has the file has the identity.
 func (b Bundle) Backup(passphrase string) ([]byte, error) {
+	if b.OwnerKey == "" {
+		return nil, errors.New("vault: mobile devices don't carry your key: make the backup on one of your stationary machines")
+	}
 	plain, err := json.Marshal(b)
 	if err != nil {
 		return nil, err

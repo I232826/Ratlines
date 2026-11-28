@@ -68,7 +68,7 @@ func (c *CloudKeys) run(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		c.Siblings.Each(ctx, "/v1/sibling/cloudkey/"+seal.Public(), func(device string, raw json.RawMessage) {
+		c.Siblings.EachStationary(ctx, "/v1/sibling/cloudkey/"+seal.Public(), func(device string, raw json.RawMessage) {
 			var s sealedCloudKey
 			if json.Unmarshal(raw, &s) != nil || s.Version <= vault.CloudVersion(c.Dir) || len(s.Sealed) == 0 {
 				return

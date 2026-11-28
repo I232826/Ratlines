@@ -402,7 +402,11 @@ func (m Main) Approve(ctx context.Context, code Code, j coord.PairJoin, roles []
 	}
 	var sealed []byte
 	if m.Identity != nil && j.SealKey != "" {
-		if sealed, err = m.Identity.Seal(j.SealKey); err != nil {
+		b := *m.Identity
+		if j.Mobile {
+			b = b.Mobile() // mobile devices never get the owner key
+		}
+		if sealed, err = b.Seal(j.SealKey); err != nil {
 			return "", err
 		}
 	}
