@@ -266,6 +266,9 @@ type OfferView struct {
 	// can be offered is DiskFree and what's kept already.
 	DiskFree  int64 `json:"disk_free,omitempty"`
 	DiskTotal int64 `json:"disk_total,omitempty"`
+	// PlaySpaceTaken: what players' spaces hold now (room for them is
+	// DiskFree and this).
+	PlaySpaceTaken int64 `json:"play_space_taken,omitempty"`
 	// Cores and MemoryMB: this machine's CPU cores and memory (what
 	// compute and container offers can give).
 	Cores    int `json:"cores"`
@@ -301,6 +304,7 @@ func (o *Offers) View() OfferView {
 		v.StorageUsedBy = o.StorageUsedBy()
 	}
 	v.Cores, v.MemoryMB = runtime.NumCPU(), MemoryMB()
+	v.PlaySpaceTaken = SpaceTaken(filepath.Dir(o.path))
 	if o.Disk != nil {
 		if free, total, ok := o.Disk(); ok {
 			v.DiskFree, v.DiskTotal = free, total
@@ -721,6 +725,11 @@ type PlayOffer struct {
 	// Open: when others may have it (empty: any time), in TZ.
 	Open []roles.Window `json:"open,omitempty"`
 	TZ   string         `json:"tz,omitempty"`
+	// SpaceGB is each player's space here (their games, saves, uploads;
+	// 0: DefaultSpaceGB), SpaceTotalGB all players' together (0: no cap
+	// beyond the disk). Hard limits (playspace.go).
+	SpaceGB      int `json:"space_gb,omitempty"`
+	SpaceTotalGB int `json:"space_total_gb,omitempty"`
 }
 
 // Resource is the offer as the network books it: the owner first, then
@@ -765,6 +774,17 @@ func (o *Offers) SetPlay(p *PlayOffer) error {
 		}
 		if p.PricePerHour < 0 || p.PricePerHour > 1000 {
 			return fmt.Errorf("%w: a price per hour from 0 to 1000", ErrBadOffer)
+		}
+		if p.SpaceGB < 0 || p.SpaceTotalGB < 0 || (p.SpaceTotalGB > 0 && p.SpaceGB > p.SpaceTotalGB) {
+			return fmt.Errorf("%w: a player's space is between nothing and all players' space", ErrBadOffer)
+		}
+		if o.Disk != nil {
+			if free, _, ok := o.Disk(); ok {
+				// What players' spaces hold already counts as theirs.
+				if room := int((free + SpaceTaken(filepath.Dir(o.path))) >> 30); p.SpaceGB > room || p.SpaceTotalGB > room {
+					return fmt.Errorf("%w: this disk has room for %d GB", ErrBadOffer, room)
+				}
+			}
 		}
 		if p.PricePerHour > 0 && p.Currency == "" {
 			p.Currency = "EUR"

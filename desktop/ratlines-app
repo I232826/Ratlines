@@ -1509,6 +1509,26 @@ class OfferPanel:
         lst.append(perf)
         self.body.append(lst)
 
+        # Players' spaces: their games, saves and uploads, each a hard limit.
+        self.body.append(label("Space for players", ("section",)))
+        free = v.get("disk_free")
+        room = int(((free or 0) + (v.get("play_space_taken") or 0)) // (1 << 30)) if free is not None else 2000
+        room = max(room, 1)
+        sl = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        sl.add_css_class("boxed-list")
+        space = {"total": min((play or {}).get("space_total_gb") or min(500, room), room)}
+
+        def say_all(g):
+            space["total"] = g
+            return f"{g:.0f} GB · {100 * g / room:.0f}% of the space available"
+        allrow, all_value = slider_row("All players together", 1, room, 1, space["total"], say_all)
+        eachrow, each_value = slider_row("Each player", 1, room, 1, min((play or {}).get("space_gb") or 100, room),
+                                         lambda g: f"{g:.0f} GB · {100 * g / max(space['total'], 1):.0f}% of all players' space")
+        sl.append(eachrow)
+        sl.append(allrow)
+        self.body.append(sl)
+        self.body.append(label("Hard limits: installs past a player's space fail.", ("dim",), wrap=True))
+
         people = sorted((o, n) for o, n in names.items() if o.startswith(("login:", "user:")) and o != v.get("me"))
         chosen = set((play or {}).get("for") or [])
         checks = []
@@ -1539,8 +1559,12 @@ class OfferPanel:
                 return
             spec = dict(cur)
             spec.update({"width": q[1], "height": q[2], "fps": q[3], "bitrate": q[4], "performance": perf.get_active()})
+            if each_value() > all_value():
+                self.win.toast("One player can't have more than all players together")
+                return
             body = {"name": name.get_text().strip(), "for": who, "only_when_offered": only_offered.get_active(),
-                    "weekly_hours": hours.get_value(), "turn_minutes": int(turns.get_value() * 60), "play": spec}
+                    "weekly_hours": hours.get_value(), "turn_minutes": int(turns.get_value() * 60), "play": spec,
+                    "space_gb": int(each_value()), "space_total_gb": int(all_value())}
             body.update(price())
             body.update(open_)
             self.act("PUT", "/offers/play", body, ok="Shared for gaming" if not play else "Updated")
@@ -2470,7 +2494,8 @@ class MachinesPage(Page):
         def then(v):
             clear(body)
             on = self.online().get(d["name"])
-            body.append(label(" · ".join(f for f in ("set up from here" if prefix else "this device", "online" if on else "offline", d.get("mesh_ip")) if f), ("dim",)))
+            if not prefix:  # another of yours: its page says this above already
+                body.append(label(" · ".join(f for f in ("this device", "online" if on else "offline", d.get("mesh_ip")) if f), ("dim",)))
             if not panel.offers_anything(v):
                 body.append(notice("This device doesn't forward anything (its agent runs with -share=false, or it isn't Linux), "
                                    "so it can't offer anything to others.", "info"))
@@ -2748,10 +2773,8 @@ class MachinesPage(Page):
         if own and d.get("mobile") and not d.get("self"):
             # A phone, tablet or laptop of yours: the machine itself (its
             # autopanic rules, name, roles), no offers.
-            body.append(label("Set up from here.", ("dim",), wrap=True))
             self.machine_section(body, d, f"/machines/{urllib.parse.quote(d['name'], safe='')}/manage")
         elif own:
-            body.append(label("Set up from here.", ("dim",), wrap=True))
             sub = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
             body.append(sub)
             self.fill_this(d, sub, refresh, prefix=f"/machines/{urllib.parse.quote(d['name'], safe='')}/manage")
@@ -2759,7 +2782,8 @@ class MachinesPage(Page):
             if not own:
                 body.append(label("Nothing shared with you on it.", ("dim",), wrap=True))
             return
-        plays = [r for r in self.resources if r.get("host") == d["name"] and r.get("play")]
+        # Your own machine shows its calendar where it's set up (above).
+        plays = [] if own else [r for r in self.resources if r.get("host") == d["name"] and r.get("play")]
         if plays:
             PlayPanel(self.win, body, refresh, owner=owner_name(d.get("owner")) if d.get("owner") else None).show(plays[0])
         rows = []

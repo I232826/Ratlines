@@ -83,6 +83,8 @@ type JobHost struct {
 	Logger  *slog.Logger
 	// StateDir keeps containers.json.
 	StateDir string
+	// Spaces: players' spaces on this gaming machine (play-space/).
+	Spaces *PlaySpaces
 
 	replays coord.ReplayCache
 	ctrs    *containerStore

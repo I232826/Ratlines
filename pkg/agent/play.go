@@ -155,6 +155,16 @@ func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, 
 	if err != nil {
 		return nil, err
 	}
+	if h.Spaces != nil && h.Offers != nil {
+		// Their space: a fixed size of its own (playspace.go).
+		var gb, total int
+		if off := h.Offers.Play(); off != nil {
+			gb, total = off.SpaceGB, off.SpaceTotalGB
+		}
+		if err := h.Spaces.Ensure(guest, data, gb, total); err != nil {
+			return nil, fmt.Errorf("your space here: %w", err)
+		}
+	}
 	id := "play-" + safeID(res.Name)
 	sdir, err := h.Runner.DataDir(guest + "-session-" + safeID(res.Name))
 	if err != nil {
