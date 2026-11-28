@@ -72,6 +72,11 @@ func Main(args []string) {
 	rt := "/tmp/xdg"
 	os.MkdirAll(rt, 0o700)
 	os.Setenv("XDG_RUNTIME_DIR", rt)
+	// GTK loads images through glycin, which opens each in a bubblewrap
+	// sandbox of its own; inside the session's sandbox (rootless Podman)
+	// that one can't start, and GTK apps (Lutris) abort on their first
+	// icon. The session itself is the sandbox: images are decoded in it.
+	os.Setenv("GLYCIN_DISABLE_SANDBOX", "i-know-the-risks")
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	// A session bus for PipeWire and the game. (Not dbus-run-session: as
