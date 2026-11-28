@@ -27,7 +27,7 @@ import (
 )
 
 // deviceTopic is the pubsub topic device announcements travel on.
-const deviceTopic = "github.com/I232826/ratlines/devices/v1"
+const deviceTopic = "ratlines/devices/v1"
 
 // republishInterval is how often a node re-announces itself. Records
 // expire, so a node that goes away stops appearing once its last record
