@@ -393,7 +393,34 @@ def page_scaffold(title, subtitle=None):
         box.append(label(subtitle, ("dim",), wrap=True))
     clamp.set_child(box)
     outer.set_child(clamp)
+    # A page drawn anew moves the focus to its first field: it mustn't
+    # scroll there (keep_scroll keeps where you were).
+    vp = outer.get_child()
+    if isinstance(vp, Gtk.Viewport):
+        vp.set_scroll_to_focus(False)
     return outer, box
+
+
+def keep_scroll(outer):
+    """Call right before a page is drawn anew: it goes back to where it
+    was scrolled once the new content is tall enough again (it fills in
+    as the answers arrive), instead of jumping."""
+    adj = outer.get_vadjustment()
+    want = adj.get_value()
+    if want <= 0:
+        return
+    until = time.monotonic() + 6
+    hid = [None]
+
+    def changed(a):
+        if a.get_upper() - a.get_page_size() >= want:
+            a.set_value(want)
+        elif time.monotonic() < until:
+            return
+        if hid[0] is not None:
+            a.disconnect(hid[0])
+            hid[0] = None
+    hid[0] = adj.connect("changed", changed)
 
 
 def card():
@@ -1497,7 +1524,9 @@ class OfferPanel:
                 qual.set_selected(i)
         lst.append(qual)
         everyone = Adw.SwitchRow(title="Everyone in the network", subtitle="Otherwise only the people you pick below")
-        everyone.set_active("*" in ((play or {}).get("for") or ["*"]))
+        # A new offer starts open to everyone; a saved one as it was saved
+        # (an empty list: just you).
+        everyone.set_active("*" in (play.get("for") or [] if play else ["*"]))
         lst.append(everyone)
         only_offered = Adw.SwitchRow(title="Only while I offer it", subtitle="Others play only when you switched it on, never while you're at it")
         only_offered.set_active(bool((play or {}).get("only_when_offered", True)))
@@ -2430,6 +2459,7 @@ class MachinesPage(Page):
 
         def refresh():
             fresh = next((x for x in self.devices if x["name"] == d["name"]), d)
+            keep_scroll(outer)
             clear(body)
             self.fill_machine(fresh, body, refresh)
         self.open = (d["name"], refresh)
@@ -2478,6 +2508,7 @@ class MachinesPage(Page):
         box.append(body)
 
         def refresh():
+            keep_scroll(outer)
             clear(body)
             fill(body, refresh)
             self.refresh_list_only()
@@ -2520,7 +2551,7 @@ class MachinesPage(Page):
                 n = len({t for g in gs for t in g.get("to") or []})
                 return f"{n} {'person' if n == 1 else 'people'}" if n else "only you"
             play_sub = ("Not lent" if not play else
-                        ("everyone" if "*" in (play.get("for") or []) else f"{len(play.get('for') or [])} picked") +
+                        ("everyone" if "*" in (play.get("for") or []) else f"{len(play['for'])} picked" if play.get("for") else "only you") +
                         (f" · turns of {play['turn_minutes'] / 60:g} h" if play.get("turn_minutes") else ""))
             if not v.get("can_play"):
                 play_sub = "Not set up yet: one button"
