@@ -27,7 +27,11 @@ python3 -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw"
   echo "Python GTK 4 / libadwaita bindings are missing; see the top of this script." >&2; exit 1; }
 
 install -Dm755 "$HERE/ratlines-app" "$BIN/ratlines-app"
-install -Dm644 "$HERE/$ID.desktop" "$APPS/$ID.desktop"
+# The full path: the desktop's own PATH often lacks ~/.local/bin, and
+# GNOME hides launchers whose program it can't find.
+mkdir -p "$APPS"
+sed "s|^Exec=ratlines-app|Exec=$BIN/ratlines-app|" "$HERE/$ID.desktop" > "$APPS/$ID.desktop"
+chmod 644 "$APPS/$ID.desktop"
 install -Dm644 "$HERE/$ID.svg" "$ICONS/$ID.svg"
 mkdir -p "$FONTS"
 install -m644 "$HERE"/fonts/* "$FONTS/"
