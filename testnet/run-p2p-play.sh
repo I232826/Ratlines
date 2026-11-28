@@ -157,5 +157,11 @@ check "gone" no bash -c "docker exec $P-laptop curl -sf --unix-socket /state/age
 check "no space on a machine that doesn't host that game" no sp "http://agent/play-space/pc/nobody-pc?path="
 
 echo
+echo "=== just for herself ==="
+check "mara shares her PC with nobody else (to play on it from elsewhere)" yes api pc PUT /offers/play '{"name":"mara-pc","for":[],"play":{}}'
+gone_for_rafe() { ! api laptop POST /bookings '{"resource":"mara-pc","minutes":30}'; }
+eventually "rafe can't book it now" 30 gone_for_rafe
+
+echo
 echo "=== results: $PASS passed, $FAIL failed ==="
 [ "$FAIL" = 0 ]

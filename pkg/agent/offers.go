@@ -706,7 +706,8 @@ func (o *Offers) GrantedFor(share string, m roles.Member) bool {
 // the machine: nobody else decides about it.
 type PlayOffer struct {
 	Name string `json:"name"`
-	// For: who may book it besides the owner (owner IDs, roles, "*").
+	// For: who may book it besides the owner (owner IDs, roles, "*");
+	// empty: just the owner (to play on it from their other devices).
 	For []string `json:"for"`
 	// OnlyWhenOffered: others may play only while the owner switched
 	// "offer" on, and never while someone is at the machine.
@@ -736,12 +737,13 @@ type PlayOffer struct {
 // whoever they chose.
 func (p PlayOffer) Resource(self string) roles.Resource {
 	spec := p.Play
+	classes := []roles.Class{{Name: "owner", For: []string{roles.HostOwner}}}
+	if len(p.For) > 0 { // nobody else: just its owner, from wherever they are
+		classes = append(classes, roles.Class{Name: "guests", For: p.For, WeeklyHours: p.WeeklyHours})
+	}
 	return roles.Resource{Name: p.Name, Device: self, Volunteer: p.OnlyWhenOffered, MaxSessionMinutes: p.MaxSessionMinutes, TurnMinutes: p.TurnMinutes,
 		PricePerHour: p.PricePerHour, Currency: p.Currency, Open: p.Open, TZ: p.TZ,
-		Play: &spec, Classes: []roles.Class{
-			{Name: "owner", For: []string{roles.HostOwner}},
-			{Name: "guests", For: p.For, WeeklyHours: p.WeeklyHours},
-		}}
+		Play: &spec, Classes: classes}
 }
 
 // Play is the gaming offer, if any.
@@ -766,8 +768,8 @@ func (o *Offers) SetPlay(p *PlayOffer) error {
 		if p.Name == "" {
 			p.Name = o.n.Status().Name + "-play"
 		}
-		if len(p.For) == 0 {
-			return fmt.Errorf("%w: who may play on it?", ErrBadOffer)
+		if p.For == nil {
+			p.For = []string{} // just its owner
 		}
 		if p.Play.Image == "" {
 			p.Play.Image = "localhost/ratlines-play:0"

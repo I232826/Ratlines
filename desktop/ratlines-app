@@ -1558,10 +1558,8 @@ class OfferPanel:
 
         def save(*_):
             q = self.QUALITIES[qual.get_selected()]
+            # Nobody else ticked: just you (you can always play on it).
             who = ["*"] if everyone.get_active() else [o for o, c in checks if c.get_active()]
-            if not who:
-                self.win.toast("Pick who may play")
-                return
             open_ = when()
             if open_ is None:
                 return
