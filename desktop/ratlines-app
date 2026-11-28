@@ -1020,6 +1020,36 @@ class FilesPage(Page):
         self.refresh()
 
 
+def slider_row(title, lo, hi, step, value, describe):
+    """A list row with a slider: describe(value) says what it means
+    (amount and share). Returns (row, get_value)."""
+    row = Gtk.ListBoxRow(activatable=False, selectable=False)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=10, margin_bottom=8, margin_start=12, margin_end=12)
+    head = Gtk.Box(spacing=8)
+    t = label(title)
+    t.set_hexpand(True)
+    head.append(t)
+    shown = label("", ("dim",))
+    head.append(shown)
+    box.append(head)
+    hi = max(hi, lo)
+    adj = Gtk.Adjustment(value=min(max(value, lo), hi), lower=lo, upper=hi, step_increment=step, page_increment=step * 4)
+    scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=adj, draw_value=False, hexpand=True)
+    scale.set_round_digits(1 if step < 1 else 0)
+
+    def update(*_):
+        v = round(adj.get_value() / step) * step
+        if abs(v - adj.get_value()) > 1e-9:
+            adj.set_value(v)  # snap to the step
+            return
+        shown.set_label(describe(v))
+    adj.connect("value-changed", update)
+    update()
+    box.append(scale)
+    row.set_child(box)
+    return row, lambda: round(adj.get_value() / step) * step
+
+
 def entry_row(title, text=""):
     r = Adw.EntryRow(title=title)
     r.set_text(text)
@@ -1149,9 +1179,10 @@ class OfferPanel:
                                "Their traffic leaves through their own line, never yours.", ("dim",), wrap=True))
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
-        cpus = Adw.SpinRow.new_with_range(0.5, 64, 0.5)
-        cpus.set_title("CPUs per job")
-        cpus.set_value((c or {}).get("cpus", 2))
+        cores = v.get("cores") or 64
+        cpurow, cpu_value = slider_row("CPU cores per job", 0.5, cores, 0.5, (c or {}).get("cpus", min(2, cores)),
+                                       lambda n: f"{n:g} {'core' if n == 1 else 'cores'} · {100 * n / cores:.0f}% of this machine's {cores}"
+                                       if v.get("cores") else f"{n:g} cores")
         mem = Adw.SpinRow.new_with_range(256, 262144, 256)
         mem.set_title("Memory per job (MB)")
         mem.set_value((c or {}).get("memory_mb", 4096))
@@ -1163,13 +1194,13 @@ class OfferPanel:
         conc.set_value((c or {}).get("concurrent", 2))
         gpu = Adw.SwitchRow(title="Offer the GPU")
         gpu.set_active(bool((c or {}).get("gpu")))
-        for r in (cpus, mem, mins, conc, gpu):
+        for r in (cpurow, mem, mins, conc, gpu):
             lst.append(r)
         self.body.append(lst)
         row = Gtk.Box(spacing=10)
         save = pill_button("Offer compute" if not c else "Update", primary=True)
         save.connect("clicked", lambda _b: self.act("PUT", "/offers/compute", {
-            "cpus": cpus.get_value(), "memory_mb": int(mem.get_value()), "max_minutes": int(mins.get_value()),
+            "cpus": cpu_value(), "memory_mb": int(mem.get_value()), "max_minutes": int(mins.get_value()),
             "concurrent": int(conc.get_value()), "gpu": gpu.get_active()}, ok="Compute offered"))
         row.append(save)
         if c:
@@ -1200,16 +1231,23 @@ class OfferPanel:
             disk = Adw.ActionRow(title="This disk", subtitle=f"{human_bytes(free or 0)} free of {human_bytes(total)}"
                                  + (f" · room for {room} GB" if room is not None else ""))
             lst.append(disk)
-        top = max(room, 1) if room is not None else 100000
-        gb = Adw.SpinRow.new_with_range(1, top, 1)
-        gb.set_title("For everyone together (GB)")
-        gb.set_value(min((st or {}).get("gb", min(50, top)), top))
-        lst.append(gb)
-        per = Adw.SpinRow.new_with_range(0, top, 1)
-        per.set_title("For one person (GB)")
-        per.set_subtitle("0: no limit of their own")
-        per.set_value((st or {}).get("per_person_gb") or 0)
-        lst.append(per)
+        top = max(room, 1) if room is not None else max((st or {}).get("gb", 50) * 4, 100)
+        cur = {"gb": min((st or {}).get("gb", min(50, top)), top)}
+
+        def say_total(g):
+            cur["gb"] = g
+            share = f" · {100 * g / room:.0f}% of the space available" if room else ""
+            return f"{g:.0f} GB{share}"
+        gbrow, gb_value = slider_row("For everyone together", 1, top, 1, cur["gb"], say_total)
+        lst.append(gbrow)
+
+        def say_per(g):
+            if g <= 0:
+                return "no limit of their own"
+            return f"{g:.0f} GB · {100 * g / max(cur['gb'], 1):.0f}% of what you offer"
+        perrow, per_value = slider_row("For one person", 0, top, 1, (st or {}).get("per_person_gb") or 0, say_per)
+        lst.append(perrow)
+
         if st:
             lst.append(Adw.ActionRow(title="Kept now", subtitle=f"{human_bytes(v.get('storage_used') or 0)} of {st['gb']} GB"))
         self.body.append(lst)
@@ -1242,13 +1280,13 @@ class OfferPanel:
 
         def save(*_):
             who = ["*"] if everyone.get_active() else [o for o, c in checks if c.get_active()]
-            if per.get_value() > gb.get_value():
+            if per_value() > gb_value():
                 self.win.toast("One person can't have more than all of it")
                 return
-            if room is not None and gb.get_value() > room:
+            if room is not None and gb_value() > room:
                 self.win.toast(f"This disk has room for {room} GB")
                 return
-            self.act("PUT", "/offers/storage", {"gb": int(gb.get_value()), "per_person_gb": per.get_value(), "for": who},
+            self.act("PUT", "/offers/storage", {"gb": int(gb_value()), "per_person_gb": per_value(), "for": who},
                      ok="Storage offered" if not st else "Updated")
 
         row = Gtk.Box(spacing=8)

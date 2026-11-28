@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -265,6 +266,8 @@ type OfferView struct {
 	// can be offered is DiskFree and what's kept already.
 	DiskFree  int64 `json:"disk_free,omitempty"`
 	DiskTotal int64 `json:"disk_total,omitempty"`
+	// Cores: this machine's CPU cores (what a compute offer can give).
+	Cores int `json:"cores"`
 	// Me is this machine's owner (who always comes first on it).
 	Me string `json:"me,omitempty"`
 	// Names maps grantees' owner IDs to how people see them.
@@ -295,6 +298,7 @@ func (o *Offers) View() OfferView {
 	if o.StorageUsedBy != nil {
 		v.StorageUsedBy = o.StorageUsedBy()
 	}
+	v.Cores = runtime.NumCPU()
 	if o.Disk != nil {
 		if free, total, ok := o.Disk(); ok {
 			v.DiskFree, v.DiskTotal = free, total
@@ -588,6 +592,9 @@ func (o *Offers) SetCompute(c *ComputeOffer) error {
 	if c != nil {
 		if c.CPUs <= 0 || c.MemoryMB <= 0 || c.MaxMinutes <= 0 {
 			return fmt.Errorf("%w: compute needs cpus, memory_mb and max_minutes", ErrBadOffer)
+		}
+		if n := runtime.NumCPU(); c.CPUs > float64(n) {
+			return fmt.Errorf("%w: this machine has %d cores", ErrBadOffer, n)
 		}
 		if c.Concurrent <= 0 {
 			c.Concurrent = 2
