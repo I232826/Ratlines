@@ -77,9 +77,12 @@ const configFile = "mobile.json"
 
 // Engine is one device's agent. Safe for concurrent use.
 type Engine struct {
-	dir    string
-	logs   *ring
-	logger *slog.Logger
+	// keyLock: this phone's owner key (if it holds it) signs only after
+	// its owner unlocked it with fingerprint or PIN.
+	keyLock agent.KeyLock
+	dir     string
+	logs    *ring
+	logger  *slog.Logger
 
 	mu       sync.Mutex
 	sess     *session
@@ -149,6 +152,9 @@ func New(dir string) (*Engine, error) {
 	logs := newRing(500)
 	e := &Engine{dir: dir, logs: logs, pending: map[string]enroll.StartResponse{}}
 	e.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// A phone is mobile: if it holds the owner key (its owner's only
+	// device), the key signs only while unlocked.
+	cert.SetOwnerKeyGate(e.keyLock.Gate)
 	e.startBeacon()
 	return e, nil
 }
@@ -308,6 +314,13 @@ func (e *Engine) do(r Request) (any, error) {
 		return nil, nil
 	case "state":
 		return e.state(), nil
+	case "owner.unlock":
+		// The app asked for fingerprint or PIN (Android's own prompt) and
+		// it said yes: the owner key signs for a few minutes.
+		return e.keyLock.Open(), nil
+	case "owner.lock":
+		e.keyLock.Close()
+		return nil, nil
 	case "api":
 		if r.Network != "" && !strings.EqualFold(r.Network, "A") {
 			return e.netAPI(r.Network, r.Method, r.Path, r.Body)
@@ -944,12 +957,21 @@ type State struct {
 	Notice    *Notice `json:"notice,omitempty"`
 	// Lost: this phone was reported lost; it only reports where it is.
 	Lost bool `json:"lost,omitempty"`
+	// OwnerKey: "locked" or "open" when this phone holds the owner key
+	// (it's its owner's only device); "" when it doesn't.
+	OwnerKey string `json:"owner_key,omitempty"`
 }
 
 func (e *Engine) state() State {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	st := State{LastError: e.lastErr, Panicked: e.panicked, Notice: e.notice, Lost: e.beacon != nil}
+	if _, err := cert.LoadOwnerKey(e.dir); err == nil {
+		st.OwnerKey = "locked"
+		if e.keyLock.Gate() == nil {
+			st.OwnerKey = "open"
+		}
+	}
 	e.notice = nil
 	if e.sess != nil {
 		st.Prepared, st.Running = true, e.sess.started

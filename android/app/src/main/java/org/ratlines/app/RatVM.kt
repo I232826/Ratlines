@@ -639,6 +639,29 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         loadAutopanic()
     }
 
+    // --- the owner key, on a phone that holds it (its owner's only device)
+
+    private val _ownerKey = MutableStateFlow("")
+    /** "locked", "open", or "" (this phone doesn't hold the key). */
+    val ownerKey: StateFlow<String> = _ownerKey.asStateFlow()
+
+    fun loadOwnerKey() = act(busy = false) {
+        val st = runCatching { io { Core.op("state") as? JSONObject } }.getOrNull()
+        _ownerKey.value = st?.optString("owner_key") ?: ""
+    }
+
+    /** After Android's own prompt said yes (KeyUnlock). */
+    fun openOwnerKey() = act(busy = false) {
+        io { Core.op("owner.unlock") }
+        notify("Your key is unlocked for 5 minutes")
+        loadOwnerKey()
+    }
+
+    fun lockOwnerKey() = act(busy = false) {
+        io { Core.op("owner.lock") }
+        loadOwnerKey()
+    }
+
     // --- settings
 
     suspend fun logs(): String = io { Core.op("logs") as? String ?: "" }

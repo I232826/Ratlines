@@ -133,13 +133,22 @@ class UnixHTTPConnection(http.client.HTTPConnection):
 
 
 def agent(method, path, body=None):
-    """One request to the agent's control API; returns parsed JSON (or None)."""
+    """One request to the agent's control API; returns parsed JSON (or None).
+    On a laptop that holds the owner key (its owner's only stationary-less
+    setup), the key is locked: when the agent says so, it's unlocked with
+    the system's own prompt (password or fingerprint) and asked again."""
+    try:
+        return agent_at(SETTINGS.socket_path(), method, path, body)
+    except ApiError as e:
+        if "your key is locked" not in str(e) or path == "/identity/unlock":
+            raise
+    agent_at(SETTINGS.socket_path(), "POST", "/identity/unlock", None, timeout=200)
     return agent_at(SETTINGS.socket_path(), method, path, body)
 
 
-def agent_at(sock, method, path, body=None):
+def agent_at(sock, method, path, body=None, timeout=30):
     """agent(), at a given control socket (another network's)."""
-    conn = UnixHTTPConnection(sock)
+    conn = UnixHTTPConnection(sock, timeout=timeout)
     try:
         payload = json.dumps(body).encode() if body is not None else None
         try:
@@ -3086,6 +3095,9 @@ if ! install -m755 "$TMP/ratlines-agent" /usr/local/bin/ratlines-agent 2>/dev/nu
   exit 1
 fi
 ln -sf ratlines-agent /usr/local/bin/rali
+if [ -f "$TMP/org.ratlines.owner-key.policy" ] && [ -d /usr/share/polkit-1/actions ]; then
+  install -m644 "$TMP/org.ratlines.owner-key.policy" /usr/share/polkit-1/actions/ 2>/dev/null || true
+fi
 command -v restorecon >/dev/null 2>&1 && restorecon /usr/local/bin/ratlines-agent /usr/local/bin/rali 2>/dev/null || true
 mkdir -p /var/lib/ratlines && chmod 700 /var/lib/ratlines
 if [ ! -s /var/lib/ratlines/device.cert ]; then
@@ -3233,7 +3245,9 @@ def installer_payload(agent_bin):
     here = os.path.dirname(os.path.realpath(__file__))
     data_home = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
     parts = {"desktop/ratlines-app": os.path.realpath(__file__)}
-    for name, cands in (("desktop/install.sh", [os.path.join(here, "install.sh")]),
+    for name, cands in (("org.ratlines.owner-key.policy", [os.path.join(here, "../packaging/org.ratlines.owner-key.policy"),
+                                                           "/usr/share/polkit-1/actions/org.ratlines.owner-key.policy"]),
+                        ("desktop/install.sh", [os.path.join(here, "install.sh")]),
                         ("desktop/org.ratlines.Ratlines.desktop", [os.path.join(here, "org.ratlines.Ratlines.desktop"),
                                                                     os.path.join(data_home, "applications/org.ratlines.Ratlines.desktop")]),
                         ("desktop/org.ratlines.Ratlines.svg", [os.path.join(here, "org.ratlines.Ratlines.svg"),
@@ -3617,6 +3631,25 @@ class IdentityPage(Page):
         """New keys: the old ones, and what only they signed, stop counting."""
         c = card()
         c.append(label("Your keys", ("card-title",)))
+        lockrow = Gtk.Box(spacing=8)
+        c.append(lockrow)
+
+        def show_lock(st):
+            # A laptop that holds the key (no stationary machine yet): locked
+            # until you unlock it with your password or fingerprint.
+            clear(lockrow)
+            if not st or st.get("lockable") is False or "locked" not in st and "until" not in st:
+                return
+            t = label("Locked: it signs only after you unlock it." if st.get("locked") else "Unlocked for a few minutes.",
+                      ("dim",), wrap=True)
+            t.set_hexpand(True)
+            lockrow.append(t)
+            b = pill_button("Unlock" if st.get("locked") else "Lock now")
+            b.connect("clicked", lambda *_: run(lambda: agent("POST", "/identity/unlock" if st.get("locked") else "/identity/lock"),
+                                                lambda _r: run(lambda: agent("GET", "/identity/lock"), show_lock, lambda *_: None),
+                                                lambda m, _s: self.win.toast(m)))
+            lockrow.append(b)
+        run(lambda: agent("GET", "/identity/lock"), show_lock, lambda *_: None)
         if ident.get("key_replaced"):
             c.append(label("Your keys were replaced on another of your devices; this one takes the new ones from it.",
                            ("dim",), wrap=True))

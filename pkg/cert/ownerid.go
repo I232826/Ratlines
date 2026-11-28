@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"crypto/ed25519"
 
@@ -66,9 +67,48 @@ func SaveOwnerCert(dir string, oc OwnerCert) error {
 	return os.WriteFile(filepath.Join(dir, ownerCertFile), raw, 0o600)
 }
 
-// LoadOwnerIdentity reads the owner key and certificate; ErrNotOwner when
-// this device holds no owner identity.
+// The owner key on a mobile device (the owner's only devices are mobile)
+// is locked: it signs only while its owner unlocked it (fingerprint or
+// PIN on a phone, the system's own prompt on a laptop). The gate says
+// whether it's open now; nil: no lock (stationary machines).
+var (
+	gateMu    sync.Mutex
+	ownerGate func() error
+)
+
+// ErrOwnerKeyLocked: the owner key is here, but locked.
+var ErrOwnerKeyLocked = errors.New("your key is locked on this device: unlock it first")
+
+// SetOwnerKeyGate sets the lock (nil: none).
+func SetOwnerKeyGate(f func() error) {
+	gateMu.Lock()
+	defer gateMu.Unlock()
+	ownerGate = f
+}
+
+// LoadOwnerIdentity reads the owner key and certificate, to sign with:
+// ErrNotOwner when this device holds no owner identity, ErrOwnerKeyLocked
+// while it's locked.
 func LoadOwnerIdentity(dir string) (*OwnerIdentity, error) {
+	o, err := LoadOwnerIdentityUnlocked(dir)
+	if err != nil {
+		return nil, err
+	}
+	gateMu.Lock()
+	g := ownerGate
+	gateMu.Unlock()
+	if g != nil {
+		if err := g(); err != nil {
+			return nil, err
+		}
+	}
+	return o, nil
+}
+
+// LoadOwnerIdentityUnlocked reads it whatever the lock says: for the
+// device's own housekeeping (letting the key go, taking a new one), never
+// to sign for someone.
+func LoadOwnerIdentityUnlocked(dir string) (*OwnerIdentity, error) {
 	key, err := LoadOwnerKey(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotOwner

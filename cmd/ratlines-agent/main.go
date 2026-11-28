@@ -763,6 +763,13 @@ func main() {
 			// devices too (not phones), and theirs from here.
 			sib.Manage, api.Remote = api.Handler(), sib.ManageRemote
 			sib.ShareRaw("/v1/sibling/agent", agent.ServeAgent)
+			if peer.DeviceCert().Mobile {
+				// A mobile device: its owner key (if it holds it) signs only
+				// after its owner unlocked it.
+				lock := &agent.KeyLock{}
+				cert.SetOwnerKeyGate(lock.Gate)
+				api.KeyLock = lock
+			}
 			if lostCtl != nil {
 				lostCtl.Siblings = sib
 				lostCtl.ServeReports() // opens reports for the owner's mobile devices

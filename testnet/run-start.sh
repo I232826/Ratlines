@@ -64,6 +64,8 @@ docker run -d --name "$P-mara" --network "$NET" --cap-add NET_ADMIN --device /de
 eventually "mara's laptop reaches rafe's machine" 90 docker exec "$P-mara" ping -c1 -W2 10.44.0.1
 check "her laptop, her first device, is mobile" yes bash -c "docker run --rm -v '$WORK/mara:/state' $IMAGE jq -e '.mobile' /state/device.cert"
 check "and keeps her key (no stationary machine of hers yet)" yes test -f "$WORK/mara/owner.key"
+check "her laptop, her only device, keeps her key locked" yes bash -c "docker exec $P-mara curl -sf --unix-socket /state/agent.sock http://agent/identity/lock | jq -e '.locked'"
+check "so it can't invite anyone while locked" no api mara POST /invites '{"name":"eve","roles":["member"],"days":1}'
 check "certified through rafe" yes bash -c "docker run --rm -v '$WORK/mara:/state' $IMAGE jq -e '.via.owner_name == \"rafe\"' /state/owner.cert"
 
 echo

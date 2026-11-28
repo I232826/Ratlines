@@ -69,6 +69,7 @@ fun SettingsScreen(vm: RatVM) {
         NetworksCard(vm)
         ExitCard(vm)
         AutopanicCard(vm)
+        OwnerKeyCard(vm)
         BfCard {
             Text("Bluetooth", style = MaterialTheme.typography.titleLarge)
             val askBt = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
@@ -169,6 +170,34 @@ private fun NetworksCard(vm: RatVM) {
                 confirmButton = { androidx.compose.material3.TextButton({ vm.leaveNetwork(n.optString("id"), n.optString("network")); leaving = null }) { Text("Leave", color = LocalPalette.current.red) } },
                 dismissButton = { androidx.compose.material3.TextButton({ leaving = null }) { Text("Stay") } },
             )
+        }
+    }
+}
+
+
+/** This phone holds the owner key (its owner's only device): it's locked,
+ *  and unlocks with fingerprint or the screen lock for a few minutes. */
+@Composable
+fun OwnerKeyCard(vm: RatVM) {
+    val state by vm.ownerKey.collectAsState()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) {
+        while (true) {
+            vm.loadOwnerKey()
+            kotlinx.coroutines.delay(5000)
+        }
+    }
+    if (state.isEmpty()) return
+    BfCard {
+        Text("Your key", style = MaterialTheme.typography.titleLarge)
+        Dim(if (state == "open") "Unlocked for a few minutes." else "Locked. It signs only after you unlock it.")
+        if (state == "open") {
+            Secondary("Lock it now", { vm.lockOwnerKey() })
+        } else {
+            Secondary("Unlock", {
+                val a = ctx as? android.app.Activity ?: return@Secondary
+                org.ratlines.app.KeyUnlock.ask(a, { vm.openOwnerKey() }, { vm.notify(it) })
+            })
         }
     }
 }

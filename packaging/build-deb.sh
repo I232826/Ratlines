@@ -19,6 +19,7 @@ for ARCH in amd64 arm64; do
   install -m644 "$ROOT/desktop/org.ratlines.Ratlines.svg" "$PKG/usr/share/icons/hicolor/scalable/apps/"
   install -m644 "$ROOT"/desktop/fonts/* "$PKG/usr/share/fonts/ratlines/"
   install -m644 "$HERE/ratlines-agent.service" "$PKG/usr/lib/systemd/system/"
+  install -Dm644 "$HERE/org.ratlines.owner-key.policy" "$PKG/usr/share/polkit-1/actions/org.ratlines.owner-key.policy"
   install -m644 "$ROOT/LICENSE" "$PKG/usr/share/doc/ratlines/copyright"
   install -m755 "$HERE/postinst" "$HERE/prerm" "$PKG/DEBIAN/"
   SIZE=$(du -sk "$PKG/usr" | cut -f1)

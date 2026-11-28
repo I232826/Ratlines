@@ -105,7 +105,7 @@ func (k *OwnerKeys) RunMobile(ctx context.Context) {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
-		if o, err := cert.LoadOwnerIdentity(k.Dir); err == nil {
+		if o, err := cert.LoadOwnerIdentityUnlocked(k.Dir); err == nil {
 			if cert.Retired(o.Cert.Key) {
 				cert.DropOwnerKey(k.Dir)
 				k.fetchCert(ctx, o.Cert)
@@ -299,7 +299,7 @@ func (k *OwnerKeys) run(ctx context.Context) {
 				k.Logger.Warn("an owner key was retired", "key", x.Old, "owner", x.New.OwnerName)
 			}
 		}
-		if o, err := cert.LoadOwnerIdentity(k.Dir); err == nil && cert.Retired(o.Cert.Key) && k.isMobile() {
+		if o, err := cert.LoadOwnerIdentityUnlocked(k.Dir); err == nil && cert.Retired(o.Cert.Key) && k.isMobile() {
 			cert.DropOwnerKey(k.Dir) // a retired key, and mobile devices get no new one
 			k.fetchCert(ctx, o.Cert)
 		} else if err == nil && cert.Retired(o.Cert.Key) {

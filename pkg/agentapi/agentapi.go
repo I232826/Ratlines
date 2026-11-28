@@ -221,6 +221,18 @@ type Server struct {
 	// Machine is this machine's housekeeping: autopanic rules, name and
 	// roles, restart, update, further networks (GET/PUT/POST /machine...).
 	Machine MachineControl
+	// KeyLock: the owner key on a mobile device signs only after its
+	// owner unlocked it (GET /identity/lock, POST /identity/unlock and
+	// /identity/lock). Nil: no lock here.
+	KeyLock KeyLockControl
+}
+
+// KeyLockControl is the owner key's lock on a mobile device.
+type KeyLockControl interface {
+	State() any
+	// UnlockFor asks the user running process pid (polkit on Linux).
+	UnlockFor(ctx context.Context, pid int) (any, error)
+	Close()
 }
 
 // MachineControl is this machine's own housekeeping (pkg/agent/machine.go).
@@ -1423,6 +1435,31 @@ func (s *Server) Handler() http.Handler {
 		}
 		return err
 	}))
+	mux.HandleFunc("GET /identity/lock", func(w http.ResponseWriter, r *http.Request) {
+		if s.KeyLock == nil {
+			writeJSON(w, http.StatusOK, map[string]bool{"lockable": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.KeyLock.State())
+	})
+	mux.HandleFunc("POST /identity/unlock", func(w http.ResponseWriter, r *http.Request) {
+		if s.KeyLock == nil {
+			writeJSON(w, http.StatusOK, map[string]bool{"locked": false})
+			return
+		}
+		v, err := s.KeyLock.UnlockFor(r.Context(), PeerPID(r.Context()))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("POST /identity/lock", func(w http.ResponseWriter, r *http.Request) {
+		if s.KeyLock != nil {
+			s.KeyLock.Close()
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	machine := func(fn func(w http.ResponseWriter, r *http.Request)) func(w http.ResponseWriter, r *http.Request) {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if s.Machine == nil {

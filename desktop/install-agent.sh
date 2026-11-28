@@ -80,6 +80,9 @@ else
   exit 1
 fi
 
+# Unlocking the owner key on a laptop that holds it: the user's own
+# password or fingerprint (polkit).
+install -Dm644 "$HERE/../packaging/org.ratlines.owner-key.policy" /usr/share/polkit-1/actions/org.ratlines.owner-key.policy 2>/dev/null || true
 cat > /etc/systemd/system/ratlines-agent.service <<UNIT
 [Unit]
 Description=Ratlines agent

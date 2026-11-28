@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Ratlines: unlocking the owner key on a mobile device (a laptop that
+     holds it), with the user's own password or fingerprint. -->
+<policyconfig>
+  <vendor>Ratlines</vendor>
+  <vendor_url>https://github.com/I232826/Ratlines</vendor_url>
+  <action id="org.ratlines.owner-key">
+    <description>Unlock your Ratlines key</description>
+    <message>Ratlines wants to use your key (to add a device, let someone in, or certify a machine).</message>
+    <icon_name>org.ratlines.Ratlines</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

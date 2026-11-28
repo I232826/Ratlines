@@ -25,7 +25,7 @@ for ARCH in amd64 arm64 armv7; do
   install -m755 "$ROOT/desktop/ratlines-app" "$ROOT/desktop/install.sh" "$PKG/desktop/"
   install -m644 "$ROOT/desktop/org.ratlines.Ratlines.desktop" "$ROOT/desktop/org.ratlines.Ratlines.svg" "$PKG/desktop/"
   install -m644 "$ROOT"/desktop/fonts/* "$PKG/desktop/fonts/"
-  install -m644 "$ROOT/LICENSE" "$PKG/"
+  install -m644 "$ROOT/LICENSE" "$HERE/org.ratlines.owner-key.policy" "$PKG/"
   # Reproducible archive: fixed owner, order and times.
   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00Z' \
       -C "$PKG" -cf - . | gzip -n -9 > "$DIST/$NAME.tar.gz"

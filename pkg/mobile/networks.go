@@ -97,6 +97,9 @@ func (e *Engine) joinAlso(codeText, name string) (any, error) {
 		if ok, err = cert.LoadOwnerKey(e.dir); err != nil {
 			return nil, errors.New("this phone doesn't carry your key: on one of your machines in that network, Identity → Add a device, and use that code here")
 		}
+		if err := e.keyLock.Gate(); err != nil {
+			return nil, err // the app asks for fingerprint or PIN, then tries again
+		}
 	}
 	letter := ""
 	for _, l := range netLetters {

@@ -69,7 +69,7 @@ func (a identityAPI) NewCloudKey(ctx context.Context) error {
 }
 
 func (a identityAPI) View() any {
-	oi, err := cert.LoadOwnerIdentity(a.dir)
+	oi, err := cert.LoadOwnerIdentityUnlocked(a.dir) // who you are, locked or not
 	if err != nil {
 		return map[string]any{"carries": false}
 	}
