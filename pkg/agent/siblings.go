@@ -248,6 +248,8 @@ func (s *Siblings) ManageRemote(ctx context.Context, device, method, path string
 		return nil, fmt.Errorf("%s isn't one of your machines", device)
 	case d.MeshIP == "" || nw.IsCutOff(d.PublicKey):
 		return nil, fmt.Errorf("%s can't be reached", device)
+	case d.Mobile:
+		return nil, fmt.Errorf("%s is set up on itself", device)
 	case s.Peer.DeviceCert() != nil && s.Peer.DeviceCert().Mobile:
 		return nil, errors.New("your machines don't take configuration from mobile devices")
 	}

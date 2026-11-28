@@ -75,6 +75,9 @@ type Device struct {
 	Gives []string `json:"gives,omitempty"`
 	// MeetingPoint: others find the network through it.
 	MeetingPoint bool `json:"meeting_point,omitempty"`
+	// Mobile: a phone, tablet or laptop (its certificate says so). It's
+	// set up on itself, never from another machine.
+	Mobile bool `json:"mobile,omitempty"`
 }
 
 // gives is what me may use on device d.
@@ -1347,7 +1350,7 @@ func (s *Server) Handler() http.Handler {
 			out = append(out, Device{Name: d.Name, MeshIP: d.MeshIP, Roles: d.Roles, PublicKey: d.PublicKey, Endpoint: d.Endpoint,
 				Self: d.Name == self, Revoked: n.IsRevoked(d.PublicKey), Quarantined: n.IsQuarantined(d.PublicKey),
 				Owner: cert.Owner{ID: d.Owner, Name: d.OwnerName}.String(), Mine: d.Name == self || (d.Owner != "" && d.Owner == me.Owner),
-				Gives: gives(n, d, me), MeetingPoint: d.MeetingPoint})
+				Gives: gives(n, d, me), MeetingPoint: d.MeetingPoint, Mobile: d.Mobile})
 		}
 		// A quarantined device that has gone quiet drops out of the
 		// device list; it's still quarantined, so still show it.

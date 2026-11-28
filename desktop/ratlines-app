@@ -2294,7 +2294,7 @@ class MachinesPage(Page):
             if key in uses and not (key == "play" and ps):
                 chips.append(label(word, ("chip",)))
         if not uses:
-            chips.append(label("Nothing shared" if not d.get("mine") else "Nothing offered", ("dim", "small")))
+            chips.append(label("Nothing shared" if not d.get("mine") else ("Mobile device" if d.get("mobile") else "Nothing offered"), ("dim", "small")))
         box.append(chips)
         b.set_child(box)
         b.connect("clicked", lambda *_: self.open_machine(d))
@@ -2654,7 +2654,9 @@ class MachinesPage(Page):
     def fill_theirs(self, d, body, refresh, own=False):
         """Someone else's machine (or another of yours): what you can do on it."""
         gives = d.get("gives") or []
-        if own:
+        if own and d.get("mobile"):
+            body.append(label("A mobile device: it's set up on itself.", ("dim",), wrap=True))
+        elif own:
             body.append(label("Set up from here.", ("dim",), wrap=True))
             sub = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
             body.append(sub)
