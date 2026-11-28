@@ -677,6 +677,7 @@ func main() {
 	api.Resources = resources
 	if gw, ok := gateway.(*mesh.Gateway); ok {
 		offers = agent.OpenOffers(n, dir)
+		offers.Disk = func() (int64, int64, bool) { return agent.DiskSpace(filepath.Join(dir, "storage")) }
 		offers.Totals = gw.Totals
 		offers.DNS = &agent.JobDNS{Logger: logger}
 		api.Offers = offers.API()

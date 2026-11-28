@@ -38,16 +38,36 @@ type StorageOffer struct {
 
 // SetStorage offers (or, nil, withdraws) storage.
 func (o *Offers) SetStorage(s *StorageOffer) error {
+	if err := o.checkStorage(s); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.state.Storage = s
+	return o.saveAndSync()
+}
+
+// checkStorage: a sensible offer, that fits the disk (its free space and
+// what's kept already).
+func (o *Offers) checkStorage(s *StorageOffer) error {
 	if s != nil && s.GB <= 0 {
 		return fmt.Errorf("%w: how many GB?", ErrBadOffer)
 	}
 	if s != nil && (s.PerPersonGB < 0 || s.PerPersonGB > float64(s.GB)) {
 		return fmt.Errorf("%w: a person can have between 0 and all of it", ErrBadOffer)
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.state.Storage = s
-	return o.saveAndSync()
+	if s != nil && o.Disk != nil {
+		if free, _, ok := o.Disk(); ok {
+			var kept int64
+			if o.StorageUsed != nil {
+				kept = o.StorageUsed()
+			}
+			if room := (free + kept) >> 30; int64(s.GB) > room {
+				return fmt.Errorf("%w: this disk has room for %d GB", ErrBadOffer, room)
+			}
+		}
+	}
+	return nil
 }
 
 // Storage is the storage offer, if any.

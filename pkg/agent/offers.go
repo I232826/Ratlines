@@ -48,6 +48,9 @@ type Offers struct {
 	// StorageUsedBy per person.
 	StorageUsed   func() int64
 	StorageUsedBy func() map[string]int64
+	// Disk reports the free and total space where storage is kept (nil
+	// or !ok: unknown).
+	Disk func() (free, total int64, ok bool)
 	// Holds is who has this machine now, when it keeps its own calendar
 	// (nil: a coordinator decides).
 	Holds func() []roles.Hold
@@ -258,6 +261,10 @@ type OfferView struct {
 	// StorageUsed is what it keeps now, in bytes; StorageUsedBy per person.
 	StorageUsed   int64            `json:"storage_used,omitempty"`
 	StorageUsedBy map[string]int64 `json:"storage_used_by,omitempty"`
+	// DiskFree and DiskTotal: the disk storage is kept on, in bytes. What
+	// can be offered is DiskFree and what's kept already.
+	DiskFree  int64 `json:"disk_free,omitempty"`
+	DiskTotal int64 `json:"disk_total,omitempty"`
 	// Me is this machine's owner (who always comes first on it).
 	Me string `json:"me,omitempty"`
 	// Names maps grantees' owner IDs to how people see them.
@@ -287,6 +294,11 @@ func (o *Offers) View() OfferView {
 	}
 	if o.StorageUsedBy != nil {
 		v.StorageUsedBy = o.StorageUsedBy()
+	}
+	if o.Disk != nil {
+		if free, total, ok := o.Disk(); ok {
+			v.DiskFree, v.DiskTotal = free, total
+		}
 	}
 	if me, ok := o.n.Network().Device(o.n.Status().Name); ok {
 		v.Me = me.Owner

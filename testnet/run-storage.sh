@@ -114,6 +114,8 @@ echo
 echo "=== mara offers 1 GB from srv: alice and bob, 1 MB each ==="
 check "nothing under 1 GB" no api srv PUT /offers/storage '{"gb":0}'
 check "a person can't get more than all of it" no api srv PUT /offers/storage '{"gb":1,"per_person_gb":2}'
+check "the offer page shows the disk" yes bash -c "docker exec $P-srv curl -sf --unix-socket /state/agent.sock http://agent/offers | jq -e '.disk_total > 0 and .disk_free > 0 and .disk_free <= .disk_total'"
+check "more than the disk has room for is refused" no api srv PUT /offers/storage '{"gb":1000000}'
 check "offer it" yes api srv PUT /offers/storage '{"gb":1,"per_person_gb":0.001,"for":["login:alice","login:bob"]}'
 check "the offer shows on srv" yes sh -c "docker exec $P-srv curl -sf --unix-socket /state/agent.sock http://agent/offers | jq -e '.storage.gb==1 and (.storage.for|length)==2'"
 eventually "the network knows who may" 20 granted

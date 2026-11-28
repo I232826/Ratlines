@@ -1184,11 +1184,20 @@ class OfferPanel:
         self.body.append(label("Space", ("section",)))
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
-        gb = Adw.SpinRow.new_with_range(1, 100000, 1)
+        free, total, kept = v.get("disk_free"), v.get("disk_total"), v.get("storage_used") or 0
+        # What can be offered: the disk's free space and what's kept already
+        # (the agent's own GB are GiB).
+        room = int((free + kept) // (1 << 30)) if free is not None and total else None
+        if total:
+            disk = Adw.ActionRow(title="This disk", subtitle=f"{human_bytes(free or 0)} free of {human_bytes(total)}"
+                                 + (f" · room for {room} GB" if room is not None else ""))
+            lst.append(disk)
+        top = max(room, 1) if room is not None else 100000
+        gb = Adw.SpinRow.new_with_range(1, top, 1)
         gb.set_title("For everyone together (GB)")
-        gb.set_value((st or {}).get("gb", 50))
+        gb.set_value(min((st or {}).get("gb", min(50, top)), top))
         lst.append(gb)
-        per = Adw.SpinRow.new_with_range(0, 100000, 1)
+        per = Adw.SpinRow.new_with_range(0, top, 1)
         per.set_title("For one person (GB)")
         per.set_subtitle("0: no limit of their own")
         per.set_value((st or {}).get("per_person_gb") or 0)
@@ -1227,6 +1236,9 @@ class OfferPanel:
             who = ["*"] if everyone.get_active() else [o for o, c in checks if c.get_active()]
             if per.get_value() > gb.get_value():
                 self.win.toast("One person can't have more than all of it")
+                return
+            if room is not None and gb.get_value() > room:
+                self.win.toast(f"This disk has room for {room} GB")
                 return
             self.act("PUT", "/offers/storage", {"gb": int(gb.get_value()), "per_person_gb": per.get_value(), "for": who},
                      ok="Storage offered" if not st else "Updated")
