@@ -640,6 +640,7 @@ func main() {
 		api.Meeting = &agent.Meeting{ConfigPath: *p2pConf, Runtime: rt, Logger: logger}
 	}
 	var lostMode *agent.LostMode
+	var lostCtl *agent.LostControl // lost mode, the owner's side (with a coordinator)
 	var credits *agent.Credits
 	api.AfterPanic = func() {
 		if api.Mode == "p2p" {
@@ -689,6 +690,7 @@ func main() {
 	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
 		api.Pair = (&agent.Pairing{Src: hs, StateDir: dir, N: n}).API()
 		lc := &agent.LostControl{Src: hs, StateDir: dir}
+		lostCtl = lc
 		api.Lost = lc.API()
 		api.Verify = (&agent.Verify{N: n, L: lc, StateDir: dir}).API()
 		credits = &agent.Credits{N: n, Src: hs, Cal: &agent.Calendars{N: n, Src: hs}, Host: *energyCfg != "", Logger: logger}
@@ -761,6 +763,10 @@ func main() {
 			// devices too (not phones), and theirs from here.
 			sib.Manage, api.Remote = api.Handler(), sib.ManageRemote
 			sib.ShareRaw("/v1/sibling/agent", agent.ServeAgent)
+			if lostCtl != nil {
+				lostCtl.Siblings = sib
+				lostCtl.ServeReports() // opens reports for the owner's mobile devices
+			}
 			machine.Peer, machine.Siblings, machine.Anchors = peer, sib, anchors
 			api.Machine = machine
 			go sib.Serve(ctx)

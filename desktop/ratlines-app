@@ -2509,6 +2509,10 @@ class MachinesPage(Page):
             lst.append(ap)
 
             v, hv = m.get("version") or {}, here.get("version") or {}
+            if m.get("phone"):
+                # A phone's app restarts and updates itself.
+                box.append(lst)
+                return
             vrow = Adw.ActionRow(title="Agent", subtitle=GLib.markup_escape_text(self.version_text(v, hv if prefix else None)))
             if prefix and hv.get("arch") == v.get("arch") and hv.get("commit") and hv.get("commit") != v.get("commit") \
                     and (hv.get("time") or "") > (v.get("time") or ""):
@@ -2654,8 +2658,11 @@ class MachinesPage(Page):
     def fill_theirs(self, d, body, refresh, own=False):
         """Someone else's machine (or another of yours): what you can do on it."""
         gives = d.get("gives") or []
-        if own and d.get("mobile"):
-            body.append(label("A mobile device: it's set up on itself.", ("dim",), wrap=True))
+        if own and d.get("mobile") and not d.get("self"):
+            # A phone, tablet or laptop of yours: the machine itself (its
+            # autopanic rules, name, roles), no offers.
+            body.append(label("Set up from here.", ("dim",), wrap=True))
+            self.machine_section(body, d, f"/machines/{urllib.parse.quote(d['name'], safe='')}/manage")
         elif own:
             body.append(label("Set up from here.", ("dim",), wrap=True))
             sub = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)

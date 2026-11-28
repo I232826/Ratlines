@@ -43,7 +43,15 @@ type Machine struct {
 	Logger   *slog.Logger
 	// Exit ends the agent so its service starts it again.
 	Exit func()
+	// OnPhone: the phone app's engine. It takes autopanic rules, a name
+	// and roles; restarting, updating and networks are the app's own.
+	OnPhone bool
+	// CertInstalled, if set, takes a checked new certificate instead of
+	// the file, config and restart here (the phone app).
+	CertInstalled func(c cert.Certificate) error
 }
+
+var errOnPhone = errors.New("a phone does that in its own app")
 
 // Version is the agent's build: commit and its time (from the Go build
 // info), for telling which of two machines runs the newer one.
@@ -78,11 +86,12 @@ type MachineView struct {
 	Networks  []string          `json:"networks"`  // further networks' letters (b, c, …)
 	Autopanic *roles.Autopanic  `json:"autopanic"` // this machine's own rules (nil: the roles')
 	Cert      *cert.Certificate `json:"cert,omitempty"`
+	Phone     bool              `json:"phone,omitempty"`
 }
 
 // View is what the machine is.
 func (m *Machine) View() any {
-	v := MachineView{Version: AgentVersion(), Networks: []string{}, Roles: []string{}}
+	v := MachineView{Version: AgentVersion(), Networks: []string{}, Roles: []string{}, Phone: m.OnPhone}
 	if c := m.Peer.DeviceCert(); c != nil {
 		v.Name, v.Roles, v.Mobile, v.Cert = c.Name, c.Roles, c.Mobile, c
 	} else {
@@ -131,6 +140,10 @@ func (m *Machine) InstallCert(c cert.Certificate) error {
 	}
 	if d, ok := nw.Device(c.Name); ok && d.PublicKey != cur.PublicKey {
 		return fmt.Errorf("%s is taken in this network", c.Name)
+	}
+	if m.CertInstalled != nil {
+		m.Logger.Info("new certificate", "name", c.Name, "roles", strings.Join(c.Roles, ","))
+		return m.CertInstalled(c)
 	}
 	if m.P2PPath != "" {
 		if err := setP2PRoles(m.P2PPath, c.Roles); err != nil {
@@ -189,6 +202,9 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 
 // Restart ends the agent; its service starts it again.
 func (m *Machine) Restart() error {
+	if m.OnPhone {
+		return errOnPhone
+	}
 	m.Logger.Info("restarting")
 	m.restartSoon()
 	return nil
@@ -208,6 +224,9 @@ func (m *Machine) restartSoon() {
 // stationary machine `from` runs, when that one is newer (or force), and
 // restarts. Same system and processor only.
 func (m *Machine) UpdateFrom(ctx context.Context, from string, force bool) (any, error) {
+	if m.OnPhone {
+		return nil, errOnPhone
+	}
 	nw := m.N.Network()
 	me := m.Peer.DeviceCert()
 	d, ok := nw.Device(from)
@@ -311,6 +330,9 @@ func ServeAgent(w http.ResponseWriter, _ *http.Request) {
 // JoinNetwork joins another network with an invite, as the same person
 // (ratlines-agent -also-join, run by this agent: it runs as root).
 func (m *Machine) JoinNetwork(ctx context.Context, invite, meeting string) (any, error) {
+	if m.OnPhone {
+		return nil, errOnPhone
+	}
 	if m.Base == "" || m.Dir != m.Base {
 		return nil, errors.New("join further networks through the machine's first network")
 	}
@@ -348,6 +370,9 @@ func (m *Machine) JoinNetwork(ctx context.Context, invite, meeting string) (any,
 // LeaveNetwork leaves one of the further networks (b, c, …): it revokes
 // itself there, its service goes, what it kept there is deleted.
 func (m *Machine) LeaveNetwork(ctx context.Context, letter string) error {
+	if m.OnPhone {
+		return errOnPhone
+	}
 	letter = strings.ToLower(strings.TrimSpace(letter))
 	if len(letter) != 1 || !strings.Contains(networkLetters, letter) {
 		return errors.New("which network? b, c, … (the first one: reset the machine itself)")

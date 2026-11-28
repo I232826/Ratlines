@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -259,6 +260,32 @@ func RunBeacon(ctx context.Context, dir string, logger *slog.Logger) error {
 type LostControl struct {
 	Src      *coord.HTTPSource
 	StateDir string
+	// Siblings: a device without the owner key (mobile) has a stationary
+	// machine of the owner's open the reports (ServeReports there).
+	Siblings *Siblings
+}
+
+const lostReportsPath = "/v1/sibling/lost-reports/"
+
+// ServeReports opens a lost device's reports for the owner's other
+// devices (those without the key): this machine fetches and opens them
+// with the owner key, which stays here.
+func (l *LostControl) ServeReports() {
+	if l.Siblings == nil {
+		return
+	}
+	l.Siblings.Answer(lostReportsPath, func(asker, device string) any {
+		if _, err := cert.LoadOwnerIdentity(l.StateDir); err != nil {
+			return []LostReport{} // no key here: nothing to open
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		v, err := l.Reports(ctx, device)
+		if err != nil {
+			return []LostReport{}
+		}
+		return v
+	})
 }
 
 func (l *LostControl) do(ctx context.Context, method, path string, body any, out any) error {
@@ -326,6 +353,19 @@ func (l *LostControl) Reports(ctx context.Context, device string) (any, error) {
 		return nil, err
 	}
 	o, _ := cert.LoadOwnerIdentity(l.StateDir)
+	if o == nil && l.Siblings != nil {
+		// No key here: a stationary machine of the owner's opens them.
+		var opened []LostReport
+		l.Siblings.Each(ctx, lostReportsPath+url.PathEscape(device), func(_ string, raw json.RawMessage) {
+			var v []LostReport
+			if opened == nil && json.Unmarshal(raw, &v) == nil && len(v) > 0 && v[0].Report != nil {
+				opened = v
+			}
+		})
+		if opened != nil {
+			return opened, nil
+		}
+	}
 	out := []LostReport{}
 	for _, br := range raw {
 		lr := LostReport{At: br.At, From: br.From}

@@ -27,7 +27,7 @@ cleanup() {
     for f in "$WORK"/*.out; do [ -f "$f" ] && sed "s|^|  [$(basename "$f")] |" "$f" | tail -8; done
   fi
   echo; echo "--- cleaning up ---"
-  for c in coord idp srv laptop mallory second again browser bob carol phoenix; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
+  for c in coord idp srv laptop mallory second again browser bob carol phoenix tablet; do docker rm -f "$P-$c" >/dev/null 2>&1 || true; done
   docker network rm "$NET" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -155,6 +155,24 @@ docker run -d --name "$P-second" --network "$NET" --cap-add NET_ADMIN --device /
 check "second -> srv over the mesh" yes eventually 20 docker exec "$P-second" ping -c 2 -W 2 10.44.0.1
 
 echo
+echo "=== a tablet of his: a mobile device, without the owner key ==="
+mkdir -p "$WORK/tablet"
+( (sleep 25; echo y) | docker exec -i "$P-laptop" ratlines-agent -state-dir /state -pair > "$WORK/pair2.out" 2>&1 ) &
+PAIRPID=$!
+check "a code for it" yes eventually 15 grep -q "ratlines-pair:v1:" "$WORK/pair2.out"
+PCODE=$(grep -o 'ratlines-pair:v1:[A-Za-z0-9_:-]*' "$WORK/pair2.out" | head -1)
+docker run --rm --network "$NET" -e RATLINES_CHASSIS=mobile -v "$WORK/tablet:/state" "$IMAGE" \
+  ratlines-agent -state-dir /state -join "$PCODE" -name tablet > "$WORK/join2.out" 2>&1 &
+JOINPID=$!
+wait $PAIRPID; wait $JOINPID
+check "the tablet got its certificate, marked mobile" yes bash -c "docker run --rm -v '$WORK/tablet:/state' $IMAGE cat /state/device.cert | jq -e '.mobile'"
+check "and no owner key" no test -e "$WORK/tablet/owner.key"
+docker run -d --name "$P-tablet" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -v "$WORK/tablet:/state" \
+  "$IMAGE" ratlines-agent -name tablet -state-dir /state -coordinator "http://$P-coord:8080" -port 51820 \
+  -advertise "$P-tablet:51820" -sync-interval 2s >/dev/null || exit 1
+check "the tablet is on the mesh" yes eventually 20 docker exec "$P-tablet" ping -c 1 -W 2 10.44.0.1
+
+echo
 echo "=== the login can't enroll a second time ==="
 mkdir -p "$WORK/again"
 docker run -d --name "$P-again" --network "$NET" -v "$WORK/again:/state" "$IMAGE" \
@@ -192,6 +210,8 @@ check "the report reaches the coordinator, sealed" yes eventually 20 bash -c "jq
 check "the laptop's sink relays the copy it got" yes eventually 30 bash -c "jq -e '[.lost[] | select(.name==\"second\") | .reports[].from | select(test(\"via laptop\") and (startswith(\"dns\") | not))] | length > 0' '$WORK/network.json'"
 check "the DNS fallback arrives too" yes eventually 30 bash -c "jq -e '[.lost[] | select(.name==\"second\") | .reports[].from | select(startswith(\"dns (via laptop)\"))] | length > 0' '$WORK/network.json'"
 check "only the owner key opens it (on the laptop)" yes eventually 10 bash -c "docker exec $P-laptop ratlines-agent -state-dir /state -lost-reports second | jq -e '.[0].report.device == \"second\" and (.[0].report.hostname | length > 0)'"
+check "the tablet (no key) reads it too: the laptop opens it for it" yes eventually 30 bash -c "docker exec $P-tablet ratlines-agent -state-dir /state -lost-reports second | jq -e '.[0].report.device == \"second\"'"
+check "the tablet still holds no key" no test -e "$WORK/tablet/owner.key"
 check "the coordinator's copy holds no plaintext" yes bash -c "! jq -r '.lost[] | select(.name==\"second\") | .reports[].sealed' '$WORK/network.json' | base64 -d 2>/dev/null | grep -qa second"
 check "its keys don't come back on a restart" yes bash -c "docker restart $P-second >/dev/null; sleep 4; docker run --rm -v '$WORK/second:/state' $IMAGE sh -c '! test -e /state/private.key'"
 

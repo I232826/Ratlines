@@ -113,26 +113,31 @@ type Notice struct {
 }
 
 type session struct {
-	lost     *agent.LostMode
-	ctx      context.Context
-	cancel   context.CancelFunc
-	cfg      Config
-	id       *identity.Identity
-	src      coord.Source
-	closeSrc func() error
-	rt       *agent.P2PRuntime
-	meshIP   string
-	cidr     int
-	started  bool
-	dev      *mesh.TUNDevice
-	node     *node.Node
-	fwd      *relay.Forwarder
-	api      http.Handler
-	guard    *agent.Guard
-	jobs     *agent.JobClient
-	zk       agentapi.ZKControl
-	routes   []string // what the VPN was set up with
-	done     chan struct{}
+	lost *agent.LostMode
+	// machine: this phone as its owner's machines set it up.
+	machine *agent.Machine
+	sib     *agent.Siblings
+	// reconnect: a new certificate came; the app reconnects with it.
+	reconnect bool
+	ctx       context.Context
+	cancel    context.CancelFunc
+	cfg       Config
+	id        *identity.Identity
+	src       coord.Source
+	closeSrc  func() error
+	rt        *agent.P2PRuntime
+	meshIP    string
+	cidr      int
+	started   bool
+	dev       *mesh.TUNDevice
+	node      *node.Node
+	fwd       *relay.Forwarder
+	api       http.Handler
+	guard     *agent.Guard
+	jobs      *agent.JobClient
+	zk        agentapi.ZKControl
+	routes    []string // what the VPN was set up with
+	done      chan struct{}
 }
 
 // New returns an engine keeping its identity and settings in dir (the
@@ -812,6 +817,14 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 			// the owner's stationary machines holds it.
 			go (&agent.OwnerKeys{Dir: e.dir, N: s.node, Siblings: sib, Peer: peer, Anchors: anchors, Logger: e.logger}).RunMobile(s.ctx)
 			api.Settings = settings
+			// The owner's stationary machines set this phone up too: its
+			// autopanic rules, name and roles (siblings.go: manageable).
+			m := &agent.Machine{Dir: e.dir, CertPath: filepath.Join(e.dir, "device.cert"), N: s.node, Peer: peer,
+				Siblings: sib, Anchors: anchors, Logger: e.logger, OnPhone: true}
+			m.CertInstalled = func(c cert.Certificate) error { return e.takeCert(c) }
+			api.Machine, s.machine, s.sib = m, m, sib
+			sib.Manage = api.Handler()
+			go sib.Serve(s.ctx)
 			ways := &agent.Ways{N: s.node, Settings: settings, Peer: peer, Logger: e.logger}
 			api.ExitCandidates = ways.Candidates
 			// A phone can't be a way out (Android can't forward): jobs,
@@ -827,7 +840,7 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 		s.zk = api.ZK
 	}
 	if hs, ok := s.src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
-		api.Lost = (&agent.LostControl{Src: hs, StateDir: e.dir}).API()
+		api.Lost = (&agent.LostControl{Src: hs, StateDir: e.dir, Siblings: s.sib}).API()
 		// Onion routing as a client (a phone doesn't relay).
 		on := &agent.Onion{N: s.node, Src: hs, Dir: e.dir, Logger: e.logger}
 		if on.LoadKey() == nil {
@@ -842,6 +855,10 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 	}
 	// Autopanic: every trigger, fed by the app's events (unlocks, SIM, ...).
 	s.guard = agent.NewGuard(s.node, api, agent.AllTriggers, e.logger)
+	s.guard.Dir = e.dir // the owner's own rules for this phone
+	if s.machine != nil {
+		s.machine.Guard = s.guard
+	}
 	s.guard.Wipe = func() {
 		if s.lost != nil {
 			s.lost.Enter(s.ctx, "autopanic") // wipes, then only reports where it is
@@ -941,6 +958,9 @@ func (e *Engine) state() State {
 		}
 		if e.sess.started && e.sess.node != nil {
 			st.RoutesChanged = !sameRoutes(e.sess.routes, e.currentRoutes(e.sess))
+		}
+		if e.sess.reconnect {
+			st.RoutesChanged = true // a new certificate: the app reconnects with it
 		}
 	}
 	return st
@@ -1292,4 +1312,31 @@ func (e *Engine) zkFile(put bool, body json.RawMessage) (any, error) {
 		return nil, err
 	}
 	return nil, f.Close()
+}
+
+// takeCert installs a new certificate for this phone, made by one of the
+// owner's stationary machines (another name, other roles), and has the
+// app reconnect with it.
+func (e *Engine) takeCert(c cert.Certificate) error {
+	raw, _ := json.Marshal(c)
+	if _, err := e.importCert(raw); err != nil {
+		return err
+	}
+	cfg, err := e.config()
+	if err != nil {
+		return err
+	}
+	cfg.Name = c.Name
+	if cfg.P2P != nil {
+		cfg.P2P.Roles = c.Roles
+	}
+	if err := e.saveConfig(cfg); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	if e.sess != nil {
+		e.sess.reconnect = true
+	}
+	e.mu.Unlock()
+	return nil
 }
