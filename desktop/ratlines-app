@@ -478,87 +478,117 @@ class Page:
         pass
 
 
-class OverviewPage(Page):
-    title, icon = "Overview", "go-home-symbolic"
+class NetworksPage(Page):
+    """The networks this machine is in: who's there, this machine's place
+    in each, how it's connected; joining another, leaving one; and what
+    the network you're looking at shares with you."""
+    title, icon = "Networks", "network-workgroup-symbolic"
 
     def __init__(self, win):
         super().__init__(win)
-        self.widget, self.box = page_scaffold("Your mesh")
+        self.widget, self.box = page_scaffold("Networks")
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         self.box.append(self.body)
 
     def refresh(self):
-        def both():
-            st = agent("GET", "/status")
-            try:
-                self.netshares = agent("GET", "/netshares")
-            except ApiError:
-                self.netshares = None
-            for attr, path in (("upkeep", "/upkeep"), ("upkeep_mine", "/upkeep/mine"), ("resources", "/resources"), ("offer", "/offer"),
-                               ("autopanic", "/autopanic"), ("alerts", "/alerts"), ("credits", "/credits")):
+        def load():
+            nets = []
+            for letter, sock in networks():
+                n = {"letter": letter, "sock": sock}
+                try:
+                    n["status"] = agent_at(sock, "GET", "/status")
+                    n["devices"] = agent_at(sock, "GET", "/devices") or []
+                except Exception as e:
+                    n["error"] = str(e)
+                nets.append(n)
+            for attr, path in (("netshares", "/netshares"), ("upkeep_mine", "/upkeep/mine"), ("credits", "/credits")):
                 try:
                     setattr(self, attr, agent("GET", path))
                 except ApiError:
                     setattr(self, attr, None)
-            return st
-        run(both, self.show, self.fail)
+            return nets
+        run(load, self.show, self.fail)
 
     def fail(self, msg, _status):
         clear(self.body)
         self.body.append(notice(msg, "warn"))
-        self.body.append(label("Start the agent on this machine, for example:", ("dim",), wrap=True))
-        self.body.append(label("sudo ratlines-agent -name laptop -coordinator https://coord.example.org \\\n"
-                               f"  -control-socket /run/ratlines/agent.sock -control-owner {os.environ.get('USER', 'you')}",
-                               ("code",), wrap=True, selectable=True))
-        self.win.set_status(None)
 
-    def show(self, st):
-        self.win.set_status(st)
+    def show(self, nets):
         clear(self.body)
+        cur = SETTINGS.socket_path()
+        for n in nets:
+            self.body.append(self.network_card(n, n["sock"] == cur and len(nets) > 1))
+        IdentityPage.show_other_networks(self)
+        st = next((n.get("status") for n in nets if n["sock"] == cur), None) or {}
+        self.show_shared(st)
+
+    def network_card(self, n, shown):
+        c = card()
+        head = Gtk.Box(spacing=10)
+        devs = [d for d in n.get("devices") or [] if not d.get("revoked")]
+        people = sorted({owner_name(d["owner"]) for d in devs if d.get("owner")})
+        t = label(f"Network {n['letter']}", ("card-title",))
+        t.set_hexpand(True)
+        head.append(t)
+        if shown:
+            head.append(label("shown", ("chip",)))
+        c.append(head)
+        if n.get("error"):
+            c.append(notice(n["error"], "warn"))
+            return c
+        st = n.get("status") or {}
         if st.get("cut_off"):
-            self.body.append(notice(f"This device is {st['cut_off']}. It has no tunnels until an admin "
-                                    + ("restores it." if st["cut_off"] == "quarantined" else "re-enrolls it."), "warn"))
+            c.append(notice(f"This machine is {st['cut_off']} here: it has no tunnels until "
+                            + ("its owner restores it." if st["cut_off"] == "quarantined" else "it's added again."), "warn"))
         elif st.get("last_error"):
-            self.body.append(notice("Last sync failed: " + st["last_error"], "warn"))
-        self.show_autopanic()
-        self.show_alerts(st)
-
-        me = card()
-        head = Gtk.Box(spacing=12)
-        head.append(label(st.get("name", "?"), ("card-title",)))
-        for r in st.get("roles") or []:
-            head.append(label(r, ("chip",)))
-        me.append(head)
-        grid = Gtk.Grid(column_spacing=28, row_spacing=6)
-        facts = [
-            ("Mesh address", st.get("mesh_ip") or "—"),
-            ("Mode", {"coordinator": "Coordinator", "p2p": "Decentralized", "static": "Static file"}.get(st.get("mode"), st.get("mode", "?"))),
-            ("WireGuard", f"{st.get('wireguard', '?')} · port {st.get('listen_port', '?')}"),
-            ("Last sync", ago(st.get("last_sync"))),
-        ]
-        for i, (k, v) in enumerate(facts):
-            grid.attach(eyebrow(k), i % 2 * 2, i // 2, 1, 1)
-            grid.attach(label(v), i % 2 * 2 + 1, i // 2, 1, 1)
-        me.append(grid)
-        self.body.append(me)
-
+            c.append(notice("Last sync failed: " + st["last_error"], "warn"))
+        if people:
+            c.append(label(", ".join(people), wrap=True))
         peers = st.get("peers") or []
         online = sum(1 for p in peers if p.get("online"))
-        mc = Gtk.Box(spacing=12)
-        cnt = label(f"{online} of {len(peers)} other machines connected", wrap=True)
-        cnt.set_hexpand(True)
-        mc.append(cnt)
-        go = pill_button("Machines", primary=True)
-        go.connect("clicked", lambda *_: self.win.show_page(MachinesPage))
-        mc.append(go)
-        self.body.append(mc)
+        meet = [d["name"] for d in devs if d.get("meeting_point")]
+        grid = Gtk.Grid(column_spacing=28, row_spacing=6)
+        facts = [
+            ("This machine", f"{st.get('name', '?')} · {st.get('mesh_ip') or '—'}"),
+            ("Connected", f"{online} of {len(peers)} machines"),
+            ("Found through", ", ".join(meet) if meet else "no meeting point"),
+            ("Last sync", ago(st.get("last_sync"))),
+        ]
+        if st.get("mode") == "coordinator":
+            facts.append(("Kept by", "a coordinator"))
+        for i, (k, v) in enumerate(facts):
+            grid.attach(eyebrow(k), i % 2 * 2, i // 2, 1, 1)
+            grid.attach(label(v, wrap=True), i % 2 * 2 + 1, i // 2, 1, 1)
+        c.append(grid)
+        row = Gtk.Box(spacing=8)
+        go = pill_button("Its machines", primary=True)
+        go.connect("clicked", lambda *_: self.open_machines(n["sock"]))
+        row.append(go)
+        if n["letter"] != "A":
+            lv = pill_button("Leave")
+            lv.connect("clicked", lambda *_: self.leave_network(n["letter"], n["sock"]))
+            row.append(lv)
+        c.append(row)
+        return c
 
+    def open_machines(self, sock):
+        for i, (_, s) in enumerate(self.win.net_list):
+            if s == sock:
+                self.win.net_pick.set_selected(i)
+        SETTINGS["socket"] = sock
+        self.win.show_page(MachinesPage)
+
+    def leave_network(self, letter, sock):
+        IdentityPage.leave_network(self, letter, sock)
+
+    def show_shared(self, st):
+        """What the network shown shares with you, and what you owe there."""
         ns = getattr(self, "netshares", None) or {}
         using = ns.get("using") or []
-        if using or ns.get("exit") or ns.get("gateway_for"):
+        if using or ns.get("exit"):
             self.body.append(label("Shared with you", ("section",)))
             self.body.append(label("Only these go through Ratlines; everything else uses your own connection"
-                                   + (f" — except your internet, which goes out through the exit “{ns['exit']}”." if ns.get("exit") else "."),
+                                   + (f", except your internet, which goes out through the exit “{ns['exit']}”." if ns.get("exit") else "."),
                                    ("dim",), wrap=True))
             if using:
                 sl = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
@@ -570,45 +600,12 @@ class OverviewPage(Page):
                     row.add_suffix(label(kind, ("chip",)))
                     sl.append(row)
                 self.body.append(sl)
-            if ns.get("gateway_for"):
-                self.body.append(label("This device shares: " + ", ".join(f"{g['name']} ({g['kind']})" for g in ns["gateway_for"]), ("dim",), wrap=True))
-
-
-        up, mine = getattr(self, "upkeep", None), getattr(self, "upkeep_mine", None)
-        owes = (mine or {}).get("owes") or []
-        if up or owes:
+        owes = (getattr(self, "upkeep_mine", None) or {}).get("owes") or []
+        if owes and not ((st.get("profile") or {}).get("credits")):
             self.body.append(label("Upkeep", ("section",)))
-            if up:
-                tm = up.get("this_month") or {}
-                cur = tm.get("currency", "")
-                self.body.append(label(f"This machine draws {up.get('watts', 0):.0f} W ({up.get('source', '?')}). "
-                                       f"This month so far: {tm.get('kwh', 0):.2f} kWh, {tm.get('total', 0):.2f} {cur}, split {tm.get('split')}.", wrap=True))
-                names = up.get("names") or {}
-                for p in tm.get("parts") or []:
-                    self.body.append(label(f"  {names.get(p['owner'], p['owner'])}{' (you, the host)' if p.get('host') else ''}: {p['amount']:.2f} {cur}", ("dim",)))
-            credits_on = ((st.get("profile") or {}).get("credits"))
-            if not credits_on:
-                for o in owes:
-                    self.body.append(label(f"You owe {o['host_owner'] or o['host']} {o['amount']:.2f} {o['currency']} for {o['host']} ({o['month']}).", wrap=True))
+            for o in owes:
+                self.body.append(label(f"You owe {o['host_owner'] or o['host']} {o['amount']:.2f} {o['currency']} for {o['host']} ({o['month']}).", wrap=True))
         self.show_credits(st)
-
-        bt = st.get("bluetooth")
-        if bt:
-            near = bt.get("peers") or []
-            fresh = [p for p in near if p.get("last_sync") and ago_seconds(p["last_sync"]) < 120]
-            self.body.append(label(f"Bluetooth · {bt.get('addr', '?')}", ("section",)))
-            self.body.append(label("When the network is down, this device keeps swapping network state, revocations and chat "
-                                   "with devices in Bluetooth range. Devices reachable over the mesh don't need it.",
-                                   ("dim",), wrap=True))
-            if near:
-                bl = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-                bl.add_css_class("boxed-list")
-                for p in sorted(near, key=lambda p: (p not in fresh, p.get("name") or "")):
-                    row = Adw.ActionRow(title=GLib.markup_escape_text(p.get("name") or "?"), subtitle=GLib.markup_escape_text(p.get("addr") or ""))
-                    row.add_prefix(dot("on" if p in fresh else "idle"))
-                    row.add_suffix(label("synced " + ago(p["last_sync"]) if p.get("last_sync") else "not needed yet", ("dim",)))
-                    bl.append(row)
-                self.body.append(bl)
 
 
 def until_text(iso):
@@ -650,7 +647,7 @@ def _autopanic(self):
     self.body.append(c)
 
 
-OverviewPage.show_autopanic = _autopanic
+
 
 
 def _alerts(self, st):
@@ -689,7 +686,7 @@ def _reply_dialog(self, a):
     dlg.present(self.win)
 
 
-OverviewPage.show_alerts = _alerts
+
 
 
 def _credits(self, st):
@@ -717,7 +714,7 @@ def _credits(self, st):
         self.body.append(row)
 
 
-OverviewPage.show_credits = _credits
+NetworksPage.show_credits = _credits
 
 
 def device_menu(name, quarantined):
@@ -2103,6 +2100,10 @@ class MachinesPage(Page):
         self.nav = Adw.NavigationView()
         self.widget = self.nav
         root, self.box = page_scaffold("Machines")
+        # What can't wait (an autopanic countdown, someone's lost device)
+        # sits above the machines.
+        self.banners = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.box.append(self.banners)
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
         self.box.append(self.body)
         self.nav.add(Adw.NavigationPage(title="Machines", child=root, tag="root"))
@@ -2122,8 +2123,31 @@ class MachinesPage(Page):
                 off = None
             return devs, res, off
         run(load, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+        self.refresh_banners()
         if self.open and self.nav.get_visible_page().get_tag() != "root":
             self.open[1]()
+
+    def refresh_banners(self):
+        def load():
+            out = {}
+            for attr, path in (("autopanic", "/autopanic"), ("alerts", "/alerts")):
+                try:
+                    out[attr] = agent("GET", path)
+                except ApiError:
+                    out[attr] = None
+            return out
+
+        def show(v):
+            self.autopanic, self.alerts = v.get("autopanic"), v.get("alerts")
+            clear(self.banners)
+            target, self.body_ = self.body, self.body
+            self.body = self.banners  # the banner helpers append to self.body
+            try:
+                self.show_autopanic()
+                self.show_alerts(self.win.status or {})
+            finally:
+                self.body = target
+        run(load, show, lambda *_: None)
 
     # ── the list ──
 
@@ -2392,6 +2416,11 @@ class MachinesPage(Page):
         def get():
             here = agent("GET", "/machine")
             there = agent("GET", prefix + "/machine") if prefix else here
+            if not prefix:
+                try:
+                    here["upkeep"] = agent("GET", "/upkeep")
+                except ApiError:
+                    pass
             return here, there
 
         def act(method, path, payload=None, ok=None, after=None):
@@ -2443,6 +2472,18 @@ class MachinesPage(Page):
             rb.connect("clicked", lambda *_: act("POST", prefix + "/machine/restart", ok="Its agent restarts (a few seconds)"))
             vrow.add_suffix(rb)
             lst.append(vrow)
+            if not prefix:
+                up = here.get("upkeep") or {}
+                if up.get("watts"):
+                    tm = up.get("this_month") or {}
+                    lst.append(Adw.ActionRow(title="Power", subtitle=GLib.markup_escape_text(
+                        f"{up['watts']:.0f} W ({up.get('source', '?')}) · this month {tm.get('kwh', 0):.2f} kWh, "
+                        f"{tm.get('total', 0):.2f} {tm.get('currency', '')}")))
+                bt = (self.win.status or {}).get("bluetooth")
+                if bt:
+                    near = [p for p in bt.get("peers") or [] if p.get("last_sync") and ago_seconds(p["last_sync"]) < 120]
+                    lst.append(Adw.ActionRow(title="Bluetooth", subtitle=GLib.markup_escape_text(
+                        f"{bt.get('addr', '?')} · {len(near)} nearby, swapping network state when the network is down")))
             box.append(lst)
             if prefix:
                 self.machine_networks(box, m, prefix, act)
@@ -3069,7 +3110,6 @@ class IdentityPage(Page):
             self.show_ways()
             self.show_backup(ident)
             self.show_invites(ident)
-            self.show_other_networks()
         else:
             self.body.append(notice("This device doesn't carry your identity: add it from one of your devices that does, "
                                     "or restore a backup on it.", "info"))
@@ -4048,6 +4088,10 @@ class SetupView:
         run(do, done, failed)
 
 
+MachinesPage.show_autopanic = _autopanic
+MachinesPage.show_alerts = _alerts
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Ratlines", default_width=1180, default_height=780)
@@ -4055,7 +4099,7 @@ class Window(Adw.ApplicationWindow):
         self.status = None
         self.toasts = Adw.ToastOverlay()
 
-        self.pages = [OverviewPage(self), MachinesPage(self), FilesPage(self), ChatPage(self), IdentityPage(self), AdminPage(self), SettingsPage(self)]
+        self.pages = [MachinesPage(self), NetworksPage(self), FilesPage(self), ChatPage(self), IdentityPage(self), AdminPage(self), SettingsPage(self)]
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         for p in self.pages:
             self.stack.add_named(p.widget, p.title)
@@ -4140,8 +4184,12 @@ class Window(Adw.ApplicationWindow):
         # The status feeds the sidebar pill and tells pages what's available.
         run(lambda: agent("GET", "/status"), self.set_status, lambda _m, _s: self.set_status(None))
         page = self.current()
-        if isinstance(page, (OverviewPage, ChatPage)):
-            page.refresh() if isinstance(page, OverviewPage) else page.load_messages()
+        if isinstance(page, NetworksPage):
+            page.refresh()
+        elif isinstance(page, ChatPage):
+            page.load_messages()
+        elif isinstance(page, MachinesPage):
+            page.refresh_banners()
         return True
 
     def refresh_all(self):
