@@ -1059,6 +1059,22 @@ def slider_row(title, lo, hi, step, value, describe):
     return row, lambda: round(adj.get_value() / step) * step
 
 
+def say_cores(cores):
+    """How a CPU slider reads: the cores and their share of the machine."""
+    def f(n):
+        s = f"{n:g} {'core' if n == 1 else 'cores'}"
+        return s + (f" · {100 * n / cores:.0f}% of this machine's {cores}" if cores else "")
+    return f
+
+
+def say_memory(total_mb):
+    """How a memory slider reads: the amount and its share of the machine."""
+    def f(mb):
+        s = f"{mb / 1024:.1f} GB" if mb >= 1024 else f"{mb:.0f} MB"
+        return s + (f" · {100 * mb / total_mb:.0f}% of this machine's {total_mb / 1024:.0f} GB" if total_mb else "")
+    return f
+
+
 def entry_row(title, text=""):
     r = Adw.EntryRow(title=title)
     r.set_text(text)
@@ -1190,11 +1206,10 @@ class OfferPanel:
         lst.add_css_class("boxed-list")
         cores = v.get("cores") or 64
         cpurow, cpu_value = slider_row("CPU cores per job", 0.5, cores, 0.5, (c or {}).get("cpus", min(2, cores)),
-                                       lambda n: f"{n:g} {'core' if n == 1 else 'cores'} · {100 * n / cores:.0f}% of this machine's {cores}"
-                                       if v.get("cores") else f"{n:g} cores")
-        mem = Adw.SpinRow.new_with_range(256, 262144, 256)
-        mem.set_title("Memory per job (MB)")
-        mem.set_value((c or {}).get("memory_mb", 4096))
+                                       say_cores(v.get("cores")))
+        ram = v.get("memory_total_mb") or 262144
+        mem, mem_value = slider_row("Memory per job", 256, ram, 256, (c or {}).get("memory_mb", min(4096, ram)),
+                                    say_memory(v.get("memory_total_mb")))
         mins = Adw.SpinRow.new_with_range(5, 10080, 5)
         mins.set_title("Longest job (minutes)")
         mins.set_value((c or {}).get("max_minutes", 120))
@@ -1209,7 +1224,7 @@ class OfferPanel:
         row = Gtk.Box(spacing=10)
         save = pill_button("Offer compute" if not c else "Update", primary=True)
         save.connect("clicked", lambda _b: self.act("PUT", "/offers/compute", {
-            "cpus": cpu_value(), "memory_mb": int(mem.get_value()), "max_minutes": int(mins.get_value()),
+            "cpus": cpu_value(), "memory_mb": int(mem_value()), "max_minutes": int(mins.get_value()),
             "concurrent": int(conc.get_value()), "gpu": gpu.get_active()}, ok="Compute offered"))
         row.append(save)
         if c:
@@ -1319,12 +1334,11 @@ class OfferPanel:
         self.body.append(label("Each container", ("section",)))
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
-        cpus = Adw.SpinRow.new_with_range(0.5, 64, 0.5)
-        cpus.set_title("CPUs")
-        cpus.set_value((co or {}).get("cpus", 1))
-        mem = Adw.SpinRow.new_with_range(128, 262144, 128)
-        mem.set_title("Memory (MB)")
-        mem.set_value((co or {}).get("memory_mb", 1024))
+        cores, ram = v.get("cores") or 64, v.get("memory_total_mb") or 262144
+        cpus, cpus_value = slider_row("CPU cores", 0.5, cores, 0.5, (co or {}).get("cpus", min(1, cores)),
+                                      say_cores(v.get("cores")))
+        mem, mem_value = slider_row("Memory", 128, ram, 128, (co or {}).get("memory_mb", min(1024, ram)),
+                                    say_memory(v.get("memory_total_mb")))
         each = Adw.SpinRow.new_with_range(1, 50, 1)
         each.set_title("Containers per person")
         each.set_value((co or {}).get("per_person") or 1)
@@ -1356,7 +1370,7 @@ class OfferPanel:
 
         def save(*_):
             who = ["*"] if everyone.get_active() else [o for o, c in checks if c.get_active()]
-            self.act("PUT", "/offers/containers", {"cpus": cpus.get_value(), "memory_mb": int(mem.get_value()),
+            self.act("PUT", "/offers/containers", {"cpus": cpus_value(), "memory_mb": int(mem_value()),
                                                    "per_person": int(each.get_value()), "for": who},
                      ok="Containers offered" if not co else "Updated")
 

@@ -56,6 +56,9 @@ func (o *Offers) SetContainers(c *ContainerOffer) error {
 		if c.CPUs <= 0 || c.MemoryMB < 128 {
 			return fmt.Errorf("%w: containers need cpus and at least 128 MB", ErrBadOffer)
 		}
+		if err := fitsMachine(c.CPUs, c.MemoryMB); err != nil {
+			return err
+		}
 		if c.PerPerson <= 0 {
 			c.PerPerson = 1
 		}

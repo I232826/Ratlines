@@ -2,6 +2,8 @@ package agent
 
 import (
 	"os"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -29,4 +31,19 @@ func parentDir(p string) string {
 		}
 	}
 	return "/"
+}
+
+// MemoryMB is this machine's memory (MemTotal), in MB (0: unknown).
+func MemoryMB() int {
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemTotal:" {
+			kb, _ := strconv.Atoi(f[1])
+			return kb / 1024
+		}
+	}
+	return 0
 }
