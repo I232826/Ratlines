@@ -2437,10 +2437,10 @@ class MachinesPage(Page):
                     and (hv.get("time") or "") > (v.get("time") or ""):
                 ub = Gtk.Button(label="Update", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
                 ub.connect("clicked", lambda *_: act("POST", prefix + "/machine/update", {"from": here.get("name")},
-                                                     ok="Updated: it starts again"))
+                                                     ok="Updated: its agent restarts (a few seconds)"))
                 vrow.add_suffix(ub)
             rb = Gtk.Button(label="Restart", valign=Gtk.Align.CENTER)
-            rb.connect("clicked", lambda *_: act("POST", prefix + "/machine/restart", ok="It starts again"))
+            rb.connect("clicked", lambda *_: act("POST", prefix + "/machine/restart", ok="Its agent restarts (a few seconds)"))
             vrow.add_suffix(rb)
             lst.append(vrow)
             box.append(lst)
@@ -2506,7 +2506,7 @@ class MachinesPage(Page):
 
     def rename_machine(self, m, device):
         """Another name or other roles: this machine certifies it anew."""
-        dlg = Adw.AlertDialog(heading=f"Rename {m.get('name')}", body="It starts again under the new name.")
+        dlg = Adw.AlertDialog(heading=f"Rename {m.get('name')}", body="Its agent restarts under the new name (a few seconds).")
         name = entry_row("Name", m.get("name") or "")
         roles = entry_row("Roles (comma separated)", ", ".join(m.get("roles") or []))
         bx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -2522,7 +2522,7 @@ class MachinesPage(Page):
                 return
             rs = [x.strip() for x in roles.get_text().split(",") if x.strip()]
             run(lambda: agent("POST", "/machine/recertify", {"device": device, "name": name.get_text().strip(), "roles": rs}),
-                lambda _r: (self.win.toast("Saved: it starts again"), self.refresh_list_only()),
+                lambda _r: (self.win.toast("Saved: its agent restarts (a few seconds)"), self.refresh_list_only()),
                 lambda msg, _s: self.win.toast(msg))
         dlg.connect("response", chosen)
         dlg.present(self.win)
@@ -2545,7 +2545,7 @@ class MachinesPage(Page):
             row = Adw.SwitchRow(title="Meeting point", subtitle=sub)
             row.set_active(bool(m.get("on")))
             row.connect("notify::active", lambda r, _p: panel.act("PUT", "/meeting-point", {"on": r.get_active(), "port": m.get("port") or 0},
-                                                                   ok="It starts again with that"))
+                                                                   ok="Saved: its agent restarts to apply it (a few seconds)"))
             lst.append(row)
             box.append(lst)
 
