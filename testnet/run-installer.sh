@@ -76,7 +76,7 @@ spec = importlib.util.spec_from_loader("ratlines_app", loader)
 app = importlib.util.module_from_spec(spec)
 loader.exec_module(app)
 rel = app.fetch_release()
-assert rel["tag"] == "test" and set(rel["arch"]) == {"amd64", "arm64"}, rel
+assert rel["tag"] == "test" and set(rel["arch"]) == {"amd64", "arm64", "armv7"}, rel
 # The PCs reach the stand-in by its name in the test network.
 rel["arch"] = {a: (u.replace("127.0.0.1:18097", web + ":8000"), s) for a, (u, s) in rel["arch"].items()}
 inv = lambda n: json.load(open(f"{work}/inst/{n}.json"))

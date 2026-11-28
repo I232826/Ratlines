@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds what a GitHub release carries for Linux, into packaging/dist:
-#   ratlines-<version>-linux-amd64.tar.gz, ratlines-<version>-linux-arm64.tar.gz
+#   ratlines-<version>-linux-{amd64,arm64,armv7}.tar.gz (armv7: 32-bit
+#   Raspberry Pi OS and other ARMv7 boards)
 #     ratlines-agent (also rali), desktop/ (the app, its installer, icon, fonts)
 #   SHA256SUMS
 # The small installers an invite makes (the app, "Make installer…") fetch
@@ -12,12 +13,14 @@ VERSION="${VERSION:-$(cd "$ROOT" && git describe --tags --always 2>/dev/null | s
 DIST="$HERE/dist"
 mkdir -p "$DIST"
 rm -f "$DIST"/ratlines-*-linux-*.tar.gz "$DIST/SHA256SUMS"
-for ARCH in amd64 arm64; do
+for ARCH in amd64 arm64 armv7; do
   NAME="ratlines-$VERSION-linux-$ARCH"
+  GOARCH=$ARCH; GOARM=
+  [ "$ARCH" = armv7 ] && GOARCH=arm GOARM=7
   PKG="$HERE/build/$NAME"
   rm -rf "$PKG"
   mkdir -p "$PKG/desktop/fonts"
-  ( cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath \
+  ( cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH=$GOARCH GOARM=$GOARM go build -trimpath \
       -ldflags "-s -w -X main.Version=$VERSION" -o "$PKG/ratlines-agent" ./cmd/ratlines-agent )
   install -m755 "$ROOT/desktop/ratlines-app" "$ROOT/desktop/install.sh" "$PKG/desktop/"
   install -m644 "$ROOT/desktop/org.ratlines.Ratlines.desktop" "$ROOT/desktop/org.ratlines.Ratlines.svg" "$PKG/desktop/"

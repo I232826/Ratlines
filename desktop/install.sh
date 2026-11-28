@@ -27,6 +27,11 @@ fi
 
 python3 -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1"); from gi.repository import Gtk, Adw' 2>/dev/null || {
   echo "Python GTK 4 / libadwaita bindings are missing; see the top of this script." >&2; exit 1; }
+# libadwaita 1.5 or newer (Debian 13, Ubuntu 24.04, Fedora 40 and newer).
+ADW=$(python3 -c 'import gi; gi.require_version("Adw","1"); from gi.repository import Adw; print(f"{Adw.get_major_version()}.{Adw.get_minor_version()}")' 2>/dev/null)
+case "$ADW" in
+  1.[0-4]) echo "The app needs libadwaita 1.5 or newer; this system has $ADW. Ratlines itself runs here: set this machine up from another of yours." >&2; exit 1 ;;
+esac
 
 install -Dm755 "$HERE/ratlines-app" "$BIN/ratlines-app"
 # The full path: the desktop's own PATH often lacks ~/.local/bin, and

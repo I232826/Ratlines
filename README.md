@@ -1201,7 +1201,7 @@ package restarts the agent. `desktop/install-agent.sh` remains for
 running from a checkout.
 
 `packaging/release-linux.sh` builds what a GitHub release carries for
-Linux: `ratlines-<version>-linux-{amd64,arm64}.tar.gz` (the agent and the
+Linux: `ratlines-<version>-linux-{amd64,arm64,armv7}.tar.gz` (the agent and the
 desktop app) and `SHA256SUMS`, which the small invite installers fetch.
 `testnet/run-installer.sh` covers both kinds of installer.
 
@@ -1238,7 +1238,10 @@ desktop app) and `SHA256SUMS`, which the small invite installers fetch.
 - **Linux distributions.** The invite installers are plain POSIX sh
   (Debian's dash too), use sudo or su, and offer to install what's
   missing (iptables; Python, GTK 4 and libadwaita for the app) with apt,
-  zypper, dnf or pacman; tested on Debian and Alpine. Image-based systems
+  zypper, dnf or pacman; tested on Debian and Alpine. Builds for x86-64,
+  64-bit ARM and 32-bit ARMv7 (Raspberry Pi OS 32-bit). The desktop app
+  needs libadwaita 1.5 (Debian 13, Ubuntu 24.04, Fedora 40 or newer);
+  on older systems Ratlines runs and is set up from your other machines. Image-based systems
   (Silverblue, Aeon/MicroOS) where /usr/local can't be written aren't
   supported yet. firewalld (openSUSE, Fedora) blocks incoming
   connections: machines still reach each other by hole punching and

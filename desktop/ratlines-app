@@ -32,6 +32,14 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
+# libadwaita 1.5 (Debian 13, Ubuntu 24.04, Fedora 40 and newer): its
+# dialogs. Older systems run the agent; the app says why it doesn't.
+ADW_MIN = (1, 5)
+if (Adw.get_major_version(), Adw.get_minor_version()) < ADW_MIN and __name__ == "__main__":
+    sys.exit(f"Ratlines' app needs libadwaita {ADW_MIN[0]}.{ADW_MIN[1]} or newer; this system has "
+             f"{Adw.get_major_version()}.{Adw.get_minor_version()}. Ratlines itself runs here: "
+             "set this machine up from another of yours.")
+
 try:  # play sessions need GStreamer; everything else works without it
     gi.require_version("Gst", "1.0")
     from gi.repository import Gst  # noqa: E402
@@ -3080,6 +3088,7 @@ UNPACK_OFFLINE = r"""sed -n '/^__PAYLOAD__$/,$p' "$0" | tail -n +2 | base64 -d |
 UNPACK_ONLINE = r"""case "$(uname -m)" in
   x86_64|amd64) URL='@URL_amd64@'; SUM='@SUM_amd64@' ;;
   aarch64|arm64) URL='@URL_arm64@'; SUM='@SUM_arm64@' ;;
+  armv7*|armv8l|armhf) URL='@URL_armv7@'; SUM='@SUM_armv7@' ;;
   *) echo "Ratlines has no build for $(uname -m) yet: ask for the complete installer."; exit 1 ;;
 esac
 if [ -z "$URL" ]; then echo "This release has no build for $(uname -m): ask for the complete installer."; exit 1; fi
@@ -3126,7 +3135,7 @@ def fetch_release():
     for line in sums_text.splitlines():
         parts = line.split()
         if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
-            m = re.fullmatch(r"ratlines-.+-linux-(amd64|arm64)\.tar\.gz", parts[1].lstrip("*"))
+            m = re.fullmatch(r"ratlines-.+-linux-(amd64|arm64|armv7)\.tar\.gz", parts[1].lstrip("*"))
             if m and url_of(parts[1].lstrip("*")):
                 out["arch"][m.group(1)] = (url_of(parts[1].lstrip("*")), parts[0])
     if not out["arch"]:
@@ -3152,7 +3161,7 @@ def build_installer(dest, invite, agent_bin=None, release=None):
         unpack = UNPACK_OFFLINE
     else:
         unpack = UNPACK_ONLINE.replace("@TAG@", release["tag"])
-        for arch in ("amd64", "arm64"):
+        for arch in ("amd64", "arm64", "armv7"):
             url, sha = release["arch"].get(arch, ("", ""))
             if "'" in url:
                 raise ApiError("odd download address")
