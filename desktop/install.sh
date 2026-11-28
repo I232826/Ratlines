@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Install the Ratlines desktop app for this user (no root needed):
 # the app, its launcher and icon, and the Burrowfolk fonts.
 #
@@ -7,9 +7,11 @@
 #
 # Needs Python 3 with GTK 4 and libadwaita bindings
 # (Fedora: python3-gobject gtk4 libadwaita; Debian/Ubuntu:
-#  python3-gi gir1.2-gtk-4.0 gir1.2-adw-1).
-set -euo pipefail
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+#  python3-gi gir1.2-gtk-4.0 gir1.2-adw-1; openSUSE: python3-gobject
+#  typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1; Arch: python-gobject gtk4
+#  libadwaita). Plain POSIX sh: Debian's sh is dash.
+set -eu
+HERE="$(cd "$(dirname "$0")" && pwd)"
 BIN="$HOME/.local/bin"
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 ICONS="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"

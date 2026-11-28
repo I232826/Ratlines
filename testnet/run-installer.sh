@@ -6,8 +6,9 @@
 # A web server stands in for GitHub. Each installer runs on a fresh
 # "PC" (a container; systemctl is a stand-in there) and lets it in.
 #
-# Requires: docker, Go, python3 with GTK 4 / libadwaita bindings (the
-# app is imported to build the installers).
+# Requires: docker (it pulls debian:stable-slim for the Debian PC), Go,
+# python3 with GTK 4 / libadwaita bindings (the app is imported to build
+# the installers).
 set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d ${RATLINES_WORK:+-p "$RATLINES_WORK"})"
@@ -39,6 +40,11 @@ mkdir -p "$CTX/bin" "$WORK/founder" "$WORK/web" "$WORK/inst"
 ( cd "$REPO_ROOT" && CGO_ENABLED=0 go build -trimpath -o "$CTX/bin/ratlines-coord" ./cmd/ratlines-coord ) || exit 1
 cp "$REPO_ROOT/testnet/Dockerfile" "$CTX/Dockerfile"
 docker build --network=host -q -t "$IMAGE" "$CTX" >/dev/null || exit 1
+# A Debian PC too (sh is dash there); SKIP_DEBIAN=1 leaves it out.
+DEBIAN_IMAGE=
+if [ "${SKIP_DEBIAN:-}" != 1 ]; then
+  docker build --network=host -q -t ratlines-test-debian "$REPO_ROOT/testnet/debian-pc" >/dev/null && DEBIAN_IMAGE=ratlines-test-debian
+fi
 VERSION=test bash "$REPO_ROOT/packaging/release-linux.sh" >/dev/null || exit 1
 cp "$REPO_ROOT"/packaging/dist/ratlines-test-linux-*.tar.gz "$REPO_ROOT/packaging/dist/SHA256SUMS" "$WORK/web/"
 docker network rm "$NET" >/dev/null 2>&1 || true
@@ -53,7 +59,7 @@ docker run -d --name "$P-web" --network "$NET" -p 127.0.0.1:18097:8000 -v "$WORK
 api() { docker exec "$P-$1" curl -sf --unix-socket /state/agent.sock -X "$2" -H "Content-Type: application/json" ${4:+--data "$4"} "http://agent$3"; }
 eventually "the founder's agent runs" 30 api founder GET /identity
 sleep 5
-for who in small complete tampered; do
+for who in small complete tampered debian noipt; do
   api founder POST /invites "{\"name\":\"$who\",\"roles\":[\"member\"],\"days\":1}" > "$WORK/inst/$who.json"
 done
 check "three invites" yes test -s "$WORK/inst/tampered.json"
@@ -75,6 +81,8 @@ assert rel["tag"] == "test" and set(rel["arch"]) == {"amd64", "arm64"}, rel
 rel["arch"] = {a: (u.replace("127.0.0.1:18097", web + ":8000"), s) for a, (u, s) in rel["arch"].items()}
 inv = lambda n: json.load(open(f"{work}/inst/{n}.json"))
 app.build_installer(f"{work}/inst/small.sh", inv("small"), release=rel)
+app.build_installer(f"{work}/inst/debian.sh", inv("debian"), release=rel)
+app.build_installer(f"{work}/inst/noipt.sh", inv("noipt"), release=rel)
 bad = {"tag": "test", "arch": {a: (u, "0" * 64) for a, (u, s) in rel["arch"].items()}}
 app.build_installer(f"{work}/inst/tampered.sh", inv("tampered"), release=bad)
 app.build_installer(f"{work}/inst/complete.sh", inv("complete"), agent_bin=open(agent, "rb").read())
@@ -104,6 +112,27 @@ grep -q "Downloading Ratlines test" "$WORK/inst/pc-small.out" && ok "it download
 grep -q "you're in" "$WORK/inst/pc-small.out" && ok "and lets the PC in" || bad "small: $(tail -5 "$WORK/inst/pc-small.out")"
 check "the PC carries its own certificate" yes test -s "$WORK/pc-small/device.cert"
 check "certified through rafe" yes bash -c "docker run --rm -v '$WORK/pc-small:/s' $IMAGE jq -e '.via.owner_name == \"rafe\"' /s/owner.cert"
+
+echo
+echo "=== the small installer on Debian, run by a user with sudo ==="
+if [ -z "${DEBIAN_IMAGE:-}" ]; then
+  echo "  (skipped: no Debian image)"
+else
+  mkdir -p "$WORK/pc-debian"
+  docker run --rm --name "$P-pc-debian" --network "$NET" --cap-add NET_ADMIN -v "$WORK/inst:/inst:ro" -v "$WORK/pc-debian:/var/lib/ratlines" "$DEBIAN_IMAGE" \
+    su - rafe -c 'cp /inst/debian.sh ~ && sh ~/debian.sh pc-debian; echo "exit=$?"' > "$WORK/inst/pc-debian.out" 2>&1
+  grep -q "you're in" "$WORK/inst/pc-debian.out" && ok "Debian: it lets the PC in" || bad "Debian: $(tail -6 "$WORK/inst/pc-debian.out")"
+  check "Debian: no shell error on the way (sh is dash)" no grep -E -q "Bad substitution|Illegal option|Syntax error|unexpected|cannot open|Permission denied|No such file|not found" "$WORK/inst/pc-debian.out"
+  check "Debian: the app's part ran, and named what it needs" yes grep -q "Python with GTK 4 and libadwaita" "$WORK/inst/pc-debian.out"
+  check "Debian: with the right install command" yes grep -q "apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-adw-1" "$WORK/inst/pc-debian.out"
+  check "Debian: the PC carries its own certificate" yes test -s "$WORK/pc-debian/device.cert"
+  mkdir -p "$WORK/pc-noipt"
+  docker run --rm --network "$NET" -v "$WORK/inst:/inst:ro" -v "$WORK/pc-noipt:/var/lib/ratlines" "$DEBIAN_IMAGE" \
+    sh -c 'rm -f /usr/sbin/iptables* /sbin/iptables*; sh /inst/noipt.sh pc-noipt; echo "exit=$?"; ls /usr/local/bin/ratlines-agent 2>/dev/null' > "$WORK/inst/pc-noipt.out" 2>&1
+  check "Debian without iptables: it says so" yes grep -q "Ratlines needs iptables" "$WORK/inst/pc-noipt.out"
+  check "and stops before installing anything" no grep -q '^/usr/local/bin/ratlines-agent$' "$WORK/inst/pc-noipt.out"
+  check "nobody let in" no test -s "$WORK/pc-noipt/device.cert"
+fi
 
 echo
 echo "=== a download that isn't what the installer was made for ==="

@@ -1235,6 +1235,14 @@ desktop app) and `SHA256SUMS`, which the small invite installers fetch.
   network; play sessions ran on real hardware.
 - **Restoring a backup without a coordinator** picks a mesh address at
   random in the network's /24; it can clash.
+- **Linux distributions.** The invite installers are plain POSIX sh
+  (Debian's dash too), use sudo or su, and offer to install what's
+  missing (iptables; Python, GTK 4 and libadwaita for the app) with apt,
+  zypper, dnf or pacman; tested on Debian and Alpine. Image-based systems
+  (Silverblue, Aeon/MicroOS) where /usr/local can't be written aren't
+  supported yet. firewalld (openSUSE, Fedora) blocks incoming
+  connections: machines still reach each other by hole punching and
+  relays, more slowly.
 - **Not yet:** Windows, signed release builds and updates, an outside
   security review of the identity, invite, storage, container and
   shell code.

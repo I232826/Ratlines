@@ -2974,24 +2974,63 @@ INSTALLER = r"""#!/bin/sh
 # Run it on your Linux PC:   sh @FILE@
 # It installs Ratlines, makes your own identity on this PC (its keys never
 # leave it), lets you in with the invite, and starts everything.
+# Plain POSIX sh (Debian's sh is dash); sudo, or su where there's none.
 set -e
 INVITE='@INVITE@'
 ARGS='@ARGS@'
-DEVICE="${1:-$(hostname -s 2>/dev/null || hostname)}"
+DEVICE="${1:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo linux)}"
+DEVICE=$(printf '%s' "$DEVICE" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-63)
 if [ "$(id -u)" != 0 ]; then
-  echo "Ratlines needs to install a system service: asking for your password."
-  exec sudo sh "$0" "$@"
+  if command -v sudo >/dev/null 2>&1; then
+    echo "Ratlines needs to install a system service: asking for your password."
+    exec sudo sh "$0" "$@"
+  fi
+  echo "Ratlines needs to install a system service: asking for the root password."
+  exec su root -c "RATLINES_FOR='$(id -un)' sh '$0' '$DEVICE'"
 fi
 if ! command -v systemctl >/dev/null 2>&1; then
   echo "Ratlines runs as a systemd service, and this system has no systemd."
   exit 1
 fi
-USER_NAME="${SUDO_USER:-$(logname 2>/dev/null || echo root)}"
+USER_NAME="${RATLINES_FOR:-${SUDO_USER:-$(logname 2>/dev/null || echo root)}}"
+
+# Packages it needs, from the system's own package manager, if you agree.
+ask() {
+  printf '%s [Y/n] ' "$1"
+  if read -r a 2>/dev/null </dev/tty; then :; else echo; return 1; fi
+  case "$a" in n*|N*) return 1 ;; esac
+}
+pkg_cmd() { # pkg_cmd DEBIAN SUSE FEDORA ARCH: the install command here, or nothing
+  if command -v apt-get >/dev/null 2>&1; then echo "apt-get install -y $1"
+  elif command -v zypper >/dev/null 2>&1; then echo "zypper --non-interactive install $2"
+  elif command -v dnf >/dev/null 2>&1; then echo "dnf install -y $3"
+  elif command -v pacman >/dev/null 2>&1; then echo "pacman -S --noconfirm --needed $4"
+  fi
+}
+need() { # need WHAT DEBIAN SUSE FEDORA ARCH
+  cmd=$(pkg_cmd "$2" "$3" "$4" "$5")
+  if [ -z "$cmd" ]; then echo "Ratlines needs $1: install it, then run this again."; return 1; fi
+  if ask "Ratlines needs $1. Install it now ($cmd)?"; then
+    command -v apt-get >/dev/null 2>&1 && apt-get update -qq || true
+    $cmd && return 0
+  fi
+  echo "Install it with:  sudo $cmd   and run this again."
+  return 1
+}
+if ! command -v iptables >/dev/null 2>&1 && ! command -v iptables-legacy >/dev/null 2>&1; then
+  need "iptables (it keeps others out of this PC)" iptables iptables iptables-nft iptables-nft || exit 1
+fi
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 @UNPACK@
-install -m755 "$TMP/ratlines-agent" /usr/local/bin/ratlines-agent
+chmod 755 "$TMP"
+if ! install -m755 "$TMP/ratlines-agent" /usr/local/bin/ratlines-agent 2>/dev/null; then
+  echo "/usr/local/bin can't be written here (an image-based system?): Ratlines can't install itself on it yet."
+  exit 1
+fi
 ln -sf ratlines-agent /usr/local/bin/rali
+command -v restorecon >/dev/null 2>&1 && restorecon /usr/local/bin/ratlines-agent /usr/local/bin/rali 2>/dev/null || true
 mkdir -p /var/lib/ratlines && chmod 700 /var/lib/ratlines
 if [ ! -s /var/lib/ratlines/device.cert ]; then
   /usr/local/bin/ratlines-agent -state-dir /var/lib/ratlines -accept-invite "$INVITE" -name "$DEVICE"
@@ -3005,6 +3044,8 @@ Wants=network-online.target
 
 [Service]
 ExecStart=/usr/local/bin/ratlines-agent -name $DEVICE -state-dir /var/lib/ratlines $ARGS -control-socket /run/ratlines/agent.sock -control-owner $USER_NAME
+RuntimeDirectory=ratlines
+RuntimeDirectoryPreserve=yes
 Restart=on-failure
 RestartSec=5
 
@@ -3013,9 +3054,17 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 systemctl enable --now ratlines-agent
+
+# The desktop app, for the person who ran this.
 if [ "$USER_NAME" != root ] && [ -f "$TMP/desktop/install.sh" ]; then
+  if ! python3 -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1")' >/dev/null 2>&1; then
+    need "Python with GTK 4 and libadwaita for its app" "python3-gi gir1.2-gtk-4.0 gir1.2-adw-1" \
+      "python3-gobject typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1" "python3-gobject gtk4 libadwaita" "python-gobject gtk4 libadwaita" || true
+  fi
   chown -R "$USER_NAME" "$TMP/desktop"
-  sudo -u "$USER_NAME" -H sh "$TMP/desktop/install.sh" || echo "The app needs Python with GTK 4 and libadwaita; Ratlines itself is running."
+  HOME_OF=$(getent passwd "$USER_NAME" | cut -d: -f6)
+  runuser -u "$USER_NAME" -- env HOME="$HOME_OF" sh "$TMP/desktop/install.sh" ||
+    echo "The app isn't installed (see above); Ratlines itself is running."
 fi
 echo
 echo "Done: you're in. Open \"Ratlines\" from your apps."
