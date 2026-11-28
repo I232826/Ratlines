@@ -409,7 +409,7 @@ def keep_scroll(outer):
     want = adj.get_value()
     if want <= 0:
         return
-    until = time.monotonic() + 6
+    until = time.monotonic() + 20  # another machine's answer can take a while
     hid = [None]
 
     def changed(a):
@@ -2275,6 +2275,9 @@ class MachinesPage(Page):
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
         self.box.append(self.body)
         self.nav.add(Adw.NavigationPage(title="Machines", child=root, tag="root"))
+        # Back from a machine's sub-page (gaming, storage, …): its page
+        # shows what was just set up there.
+        self.nav.connect("popped", lambda nav, _page: self.refresh() if nav.get_visible_page().get_tag() == "machine" else None)
         self.devices, self.resources, self.offers = [], [], None
         self.open = None  # (name, refresh) of the machine page shown
 
@@ -2290,10 +2293,14 @@ class MachinesPage(Page):
             except ApiError:
                 off = None
             return devs, res, off
-        run(load, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+        def shown(result):
+            self.show(result)
+            # The machine's page, drawn anew with the fresh list (what you
+            # can book there may just have changed).
+            if self.open and self.nav.get_visible_page().get_tag() != "root":
+                self.open[1]()
+        run(load, shown, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
         self.refresh_banners()
-        if self.open and self.nav.get_visible_page().get_tag() != "root":
-            self.open[1]()
 
     def refresh_quiet(self):
         """The list again, drawn anew only when something changed (who's
@@ -2580,12 +2587,13 @@ class MachinesPage(Page):
             ]
             body.append(label("What it offers", ("section",)))
             body.append(self.action_list(rows))
-            self.meeting_row(body, panel)
-            self.machine_section(body, d, prefix)
+            # Gaming on it: book it and play (you always come first).
             mine_play = [r for r in self.resources if r.get("host") == d["name"] and r.get("play")]
             if mine_play:
-                body.append(label("Its calendar", ("section",)))
+                body.append(label("Gaming", ("section",)))
                 PlayPanel(self.win, body, refresh).show(mine_play[0])
+            self.meeting_row(body, panel)
+            self.machine_section(body, d, prefix)
             panel.body = body
             if prefix:
                 return
