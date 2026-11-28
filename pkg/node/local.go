@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"strconv"
 
-	"github.com/anyrat/ratlines/pkg/coord"
+	"github.com/I232826/ratlines/pkg/coord"
 )
 
 // localPrefixes returns this host's IPv4 LAN networks (address plus

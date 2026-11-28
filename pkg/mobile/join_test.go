@@ -9,10 +9,10 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"github.com/anyrat/ratlines/pkg/cert"
-	"github.com/anyrat/ratlines/pkg/coord"
-	"github.com/anyrat/ratlines/pkg/pair"
-	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/I232826/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/coord"
+	"github.com/I232826/ratlines/pkg/pair"
+	"github.com/I232826/ratlines/pkg/roles"
 )
 
 // The phone joins its owner's identity with the main device's code.

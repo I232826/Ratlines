@@ -7,7 +7,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"github.com/anyrat/ratlines/pkg/mesh"
+	"github.com/I232826/ratlines/pkg/mesh"
 )
 
 type fakeRelay struct{ ports map[wgtypes.Key]int }

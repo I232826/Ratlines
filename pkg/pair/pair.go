@@ -24,9 +24,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/cert"
-	"github.com/anyrat/ratlines/pkg/coord"
-	"github.com/anyrat/ratlines/pkg/vault"
+	"github.com/I232826/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/coord"
+	"github.com/I232826/ratlines/pkg/vault"
 )
 
 const (

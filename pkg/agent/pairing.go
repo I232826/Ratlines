@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/anyrat/ratlines/pkg/vault"
+	"github.com/I232826/ratlines/pkg/vault"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,11 +16,11 @@ import (
 
 	"rsc.io/qr"
 
-	"github.com/anyrat/ratlines/pkg/agentapi"
-	"github.com/anyrat/ratlines/pkg/cert"
-	"github.com/anyrat/ratlines/pkg/coord"
-	"github.com/anyrat/ratlines/pkg/p2p"
-	"github.com/anyrat/ratlines/pkg/pair"
+	"github.com/I232826/ratlines/pkg/agentapi"
+	"github.com/I232826/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/coord"
+	"github.com/I232826/ratlines/pkg/p2p"
+	"github.com/I232826/ratlines/pkg/pair"
 )
 
 // Pairing runs "add a device" on the owner's main device (pkg/pair): one

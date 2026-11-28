@@ -33,8 +33,8 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"github.com/anyrat/ratlines/pkg/cert"
-	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/I232826/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/roles"
 )
 
 // DefaultRoom always exists and cannot be deleted.

@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/enroll"
+	"github.com/I232826/ratlines/pkg/enroll"
 )
 
 func main() {

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/vault"
-	"github.com/anyrat/ratlines/pkg/zk"
+	"github.com/I232826/ratlines/pkg/vault"
+	"github.com/I232826/ratlines/pkg/zk"
 )
 
 type zkCLI struct {

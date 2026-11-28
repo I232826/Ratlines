@@ -5,9 +5,9 @@ import (
 	"crypto/hmac"
 	"errors"
 
-	"github.com/anyrat/ratlines/pkg/cert"
-	"github.com/anyrat/ratlines/pkg/coord"
-	"github.com/anyrat/ratlines/pkg/p2p"
+	"github.com/I232826/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/coord"
+	"github.com/I232826/ratlines/pkg/p2p"
 )
 
 // JoinInviteP2P takes an invite into a network without a coordinator:

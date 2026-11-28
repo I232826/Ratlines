@@ -13,7 +13,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/beacon"
+	"github.com/I232826/ratlines/pkg/beacon"
 )
 
 // Descriptor tells clients where a hidden service waits.

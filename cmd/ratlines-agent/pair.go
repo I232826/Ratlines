@@ -6,7 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"github.com/anyrat/ratlines/pkg/vault"
+	"github.com/I232826/ratlines/pkg/vault"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,13 +15,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/agent"
-	"github.com/anyrat/ratlines/pkg/agentapi"
-	"github.com/anyrat/ratlines/pkg/cert"
-	"github.com/anyrat/ratlines/pkg/coord"
-	"github.com/anyrat/ratlines/pkg/identity"
-	"github.com/anyrat/ratlines/pkg/p2p"
-	"github.com/anyrat/ratlines/pkg/pair"
+	"github.com/I232826/ratlines/pkg/agent"
+	"github.com/I232826/ratlines/pkg/agentapi"
+	"github.com/I232826/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/coord"
+	"github.com/I232826/ratlines/pkg/identity"
+	"github.com/I232826/ratlines/pkg/p2p"
+	"github.com/I232826/ratlines/pkg/pair"
 )
 
 // runPair adds a device from the main device: show the code, wait for a

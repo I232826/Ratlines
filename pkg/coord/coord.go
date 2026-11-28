@@ -11,12 +11,12 @@ package coord
 import (
 	"context"
 	"fmt"
-	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/cert"
 	"net"
 	"strings"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/I232826/ratlines/pkg/roles"
 )
 
 // Device is one enrolled device as seen in the network state. Only

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/I232826/ratlines/pkg/roles"
 )
 
 // Event is something the device observed.

@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/vault"
-	"github.com/anyrat/ratlines/pkg/zk"
+	"github.com/I232826/ratlines/pkg/vault"
+	"github.com/I232826/ratlines/pkg/zk"
 )
 
 // ZKAPI is the zero-knowledge cloud for the agent's socket (the desktop

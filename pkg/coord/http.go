@@ -17,11 +17,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/cert"
-	"github.com/anyrat/ratlines/pkg/energy"
-	"github.com/anyrat/ratlines/pkg/netmark"
-	"github.com/anyrat/ratlines/pkg/relay"
-	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/I232826/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/energy"
+	"github.com/I232826/ratlines/pkg/netmark"
+	"github.com/I232826/ratlines/pkg/relay"
+	"github.com/I232826/ratlines/pkg/roles"
 )
 
 // Announcement is a node telling the coordinator where it can currently

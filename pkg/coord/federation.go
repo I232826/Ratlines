@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/I232826/ratlines/pkg/roles"
 )
 
 // Federation between networks (SHARING.md 7). Two coordinators that list

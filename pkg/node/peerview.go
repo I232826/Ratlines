@@ -12,9 +12,9 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"github.com/anyrat/ratlines/pkg/coord"
-	"github.com/anyrat/ratlines/pkg/mesh"
-	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/I232826/ratlines/pkg/coord"
+	"github.com/I232826/ratlines/pkg/mesh"
+	"github.com/I232826/ratlines/pkg/roles"
 )
 
 // BuildPeers computes the WireGuard peers this device should have, given

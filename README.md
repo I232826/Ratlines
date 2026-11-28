@@ -1225,7 +1225,7 @@ running from a checkout.
 
 ## How it was made
 
-Ratlines is designed and directed by its author (anyrat). Most of the
+Ratlines is designed and directed by its author. Most of the
 code was written with AI assistance: Claude Opus 5.5 by Anthropic,
 working in Claude Code. Every feature is checked by the Docker test
 networks in `testnet/` and, where it touches hardware (phones,

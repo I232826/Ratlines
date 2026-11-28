@@ -39,7 +39,7 @@ import (
 	_ "time/tzdata" // lending hours are in the owner's zone, also where the system has no zone files
 	"unsafe"
 
-	"github.com/anyrat/ratlines/pkg/mobile"
+	"github.com/I232826/ratlines/pkg/mobile"
 )
 
 var (

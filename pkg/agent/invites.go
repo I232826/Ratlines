@@ -5,7 +5,7 @@ import (
 	"net/netip"
 
 	"crypto/hmac"
-	"github.com/anyrat/ratlines/pkg/node"
+	"github.com/I232826/ratlines/pkg/node"
 	"strings"
 
 	"context"
@@ -14,7 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/anyrat/ratlines/pkg/p2p"
+	"github.com/I232826/ratlines/pkg/p2p"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -22,9 +22,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/cert"
-	"github.com/anyrat/ratlines/pkg/coord"
-	"github.com/anyrat/ratlines/pkg/pair"
+	"github.com/I232826/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/coord"
+	"github.com/I232826/ratlines/pkg/pair"
 )
 
 // Invites are friends invited from this device: each an invite code (in

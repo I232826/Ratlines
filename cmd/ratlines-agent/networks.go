@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/pair"
+	"github.com/I232826/ratlines/pkg/pair"
 )
 
 // Several networks on one machine: the first lives in the state dir as

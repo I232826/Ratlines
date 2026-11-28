@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/cert"
-	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/I232826/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/roles"
 )
 
 func testNetwork() Network {

@@ -21,7 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/anyrat/ratlines/pkg/verify"
+	"github.com/I232826/ratlines/pkg/verify"
 	"io"
 	"net"
 	"net/http"
@@ -32,10 +32,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/cert"
-	"github.com/anyrat/ratlines/pkg/coord"
-	"github.com/anyrat/ratlines/pkg/node"
-	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/I232826/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/coord"
+	"github.com/I232826/ratlines/pkg/node"
+	"github.com/I232826/ratlines/pkg/roles"
 )
 
 // Room is a chat room, the same shape in both modes.

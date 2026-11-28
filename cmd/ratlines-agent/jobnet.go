@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/anyrat/ratlines/pkg/agent"
-	"github.com/anyrat/ratlines/pkg/agentapi"
+	"github.com/I232826/ratlines/pkg/agent"
+	"github.com/I232826/ratlines/pkg/agentapi"
 )
 
 func runJobNetCLI(sock, open, closeName, attach, cfgPath string) error {

@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/playsession"
+	"github.com/I232826/ratlines/pkg/playsession"
 )
 
 // PlaySetup makes this machine ready to be shared for gaming, at the

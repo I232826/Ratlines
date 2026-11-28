@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/agentapi"
+	"github.com/I232826/ratlines/pkg/agentapi"
 )
 
 // runResourcesCLI handles -resources, -book, -release and -offer by

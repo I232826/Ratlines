@@ -17,9 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/cert"
-	"github.com/anyrat/ratlines/pkg/node"
-	"github.com/anyrat/ratlines/pkg/roles"
+	"github.com/I232826/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/node"
+	"github.com/I232826/ratlines/pkg/roles"
 )
 
 // An owner's way out to the internet is their network, not one device:

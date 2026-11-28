@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/anyrat/ratlines/pkg/cert"
+	"github.com/I232826/ratlines/pkg/cert"
 )
 
 // Pairing (certificates only, SHARING.md 8a): a new device joins through
