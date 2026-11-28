@@ -2078,7 +2078,7 @@ class PlayPanel:
                     if y2 - y1 > 14:
                         cr.set_source_rgb(*(col["mine_text"] if key == "mine" else col["text"]))
                         cr.move_to(gutter + d * dw + 7, y1 + 13)
-                        cr.show_text(("you" if b.get("mine") else b.get("who", "")).split(" #")[0][:14])
+                        cr.show_text("booking…" if b.get("pending") else ("you" if b.get("mine") else b.get("who", "")).split(" #")[0][:14])
                     f = seg
             now = time.time()
             d = int((now - t0) // 86400)
@@ -2110,6 +2110,8 @@ class PlayPanel:
             at = t0 + d * 86400 + int(hours * 2) / 2 * 3600  # half hours
             for f, u, b in bookings:
                 if f <= at + 1 < u:
+                    if b.get("pending"):
+                        return  # still on its way
                     if b.get("mine"):
                         self.cancel(b)
                     else:
@@ -2120,6 +2122,8 @@ class PlayPanel:
         g = Gtk.GestureClick()
         g.connect("released", clicked)
         area.add_controller(g)
+        # Changes show at once (book_at, cancel), before the machine answers.
+        self.shown = (bookings, area)
         # Its own scroll area, opening at the current hour.
         sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=12 * self.HOUR_PX)
         sc.set_child(area)
@@ -2155,17 +2159,44 @@ class PlayPanel:
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("book", "Book")
         dlg.set_response_appearance("book", Adw.ResponseAppearance.SUGGESTED)
-        dlg.connect("response", lambda _d, resp: resp == "book" and self.act(
-            "POST", "/bookings", {"resource": r["name"], "from": when.isoformat(), "minutes": int(hours.get_value() * 60)},
-            ok="Booked " + when.strftime("%a %H:%M")))
+        def chosen(_d, resp):
+            if resp != "book":
+                return
+            minutes = int(hours.get_value() * 60)
+            # In the calendar at once; the machine confirms (or not).
+            entry = (at, at + minutes * 60, {"mine": True, "pending": True, "from": when.isoformat()})
+            self.change(lambda bs: bs.append(entry), lambda bs: entry in bs and bs.remove(entry))
+            self.act_or(lambda: agent("POST", "/bookings", {"resource": r["name"], "from": when.isoformat(), "minutes": minutes}),
+                        "Booked " + when.strftime("%a %H:%M"), lambda bs: entry in bs and bs.remove(entry))
+        dlg.connect("response", chosen)
         dlg.present(self.win)
+
+    def change(self, do, undo=None):
+        """Changes the calendar shown, at once."""
+        if getattr(self, "shown", None):
+            bookings, area = self.shown
+            do(bookings)
+            area.queue_draw()
+
+    def act_or(self, call, ok, undo):
+        """call, then the page anew; if it fails, the calendar as it was."""
+        def failed(m, _s):
+            self.change(undo)
+            self.win.toast(m)
+        run(call, lambda _r: (self.win.toast(ok), self.refresh()), failed)
 
     def cancel(self, b):
         dlg = Adw.AlertDialog(heading="Cancel your booking?", body=f"{hhmm(b['from'])}–{hhmm(b['until'])}")
         dlg.add_response("keep", "Keep it")
         dlg.add_response("cancel", "Cancel it")
         dlg.set_response_appearance("cancel", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.connect("response", lambda _d, resp: resp == "cancel" and self.act("DELETE", "/bookings/" + b["id"], ok="Cancelled"))
+        def chosen(_d, resp):
+            if resp != "cancel":
+                return
+            gone = [e for e in (self.shown[0] if getattr(self, "shown", None) else []) if e[2] is b]
+            self.change(lambda bs: [bs.remove(e) for e in gone])
+            self.act_or(lambda: agent("DELETE", "/bookings/" + b["id"]), "Cancelled", lambda bs: bs.extend(gone))
+        dlg.connect("response", chosen)
         dlg.present(self.win)
 
 
