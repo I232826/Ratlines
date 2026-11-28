@@ -1228,7 +1228,8 @@ class OfferPanel:
         # (the agent's own GB are GiB).
         room = int((free + kept) // (1 << 30)) if free is not None and total else None
         if total:
-            disk = Adw.ActionRow(title="This disk", subtitle=f"{human_bytes(free or 0)} free of {human_bytes(total)}"
+            # The same GB as offers count (1024³ bytes), so the numbers agree.
+            disk = Adw.ActionRow(title="This disk", subtitle=f"{(free or 0) / (1 << 30):.0f} GB free of {total / (1 << 30):.0f} GB"
                                  + (f" · room for {room} GB" if room is not None else ""))
             lst.append(disk)
         top = max(room, 1) if room is not None else max((st or {}).get("gb", 50) * 4, 100)
