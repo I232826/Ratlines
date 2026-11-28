@@ -2787,6 +2787,12 @@ class MachinesPage(Page):
         if plays:
             PlayPanel(self.win, body, refresh, owner=owner_name(d.get("owner")) if d.get("owner") else None).show(plays[0])
         rows = []
+        games = [r for r in self.resources if r.get("host") == d["name"] and r.get("play")]
+        if games:
+            g = games[0]["name"]
+            rows.append(("folder-symbolic", "Your space on it", "Your games, saves and files",
+                         lambda: self.push_sub(d["name"], "Your space on " + d["name"],
+                                               lambda b, r: SpacePanel(self.win, b, r, d["name"], g).load())))
         if "compute" in gives:
             rows.append(("system-run-symbolic", "Run a job on it", "Containers, in a sandbox",
                          lambda: self.push_sub(d["name"], "Jobs on " + d["name"], lambda b, r: JobsPanel(self.win, b, r, d["name"]).load())))
@@ -3360,6 +3366,189 @@ def agent_raw(path):
         return raw, resp.getheader("X-Arch") or ""
     finally:
         conn.close()
+
+
+def agent_bytes(method, path, data=None):
+    """One request with raw bytes either way (pieces of files); returns
+    (bytes, headers)."""
+    conn = UnixHTTPConnection(SETTINGS.socket_path(), timeout=120)
+    try:
+        conn.request(method, path, body=data, headers={"Content-Type": "application/octet-stream"} if data is not None else {})
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status >= 300:
+            raise ApiError(raw.decode(errors="replace").strip() or resp.reason, resp.status)
+        return raw, dict(resp.getheaders())
+    finally:
+        conn.close()
+
+
+SPACE_PIECE = 1 << 20  # what one signed request carries
+
+
+class SpacePanel:
+    """Your space on a gaming machine: your games, saves and files there.
+    Upload what you bring (a game's files, a launcher, mods), take home
+    what you want; it goes in 1 MB pieces, a few at once."""
+
+    def __init__(self, win, body, refresh, host, resource):
+        self.win, self.body, self.refresh, self.host, self.res = win, body, refresh, host, resource
+        self.path = ""
+        self.progress = None
+
+    def url(self, op="", path=None, **q):
+        q["path"] = self.path if path is None else path
+        return (f"/play-space/{urllib.parse.quote(self.host, safe='')}/{urllib.parse.quote(self.res, safe='')}"
+                + (("/" + op) if op else "") + "?" + urllib.parse.urlencode(q))
+
+    def load(self):
+        run(lambda: agent("GET", self.url()), self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+
+    def show(self, v):
+        clear(self.body)
+        used, total = v.get("used") or 0, v.get("total") or 0
+        if total:
+            bar = Gtk.LevelBar(min_value=0, max_value=total, value=min(used, total))
+            bar.add_css_class("space-bar")
+            self.body.append(bar)
+            self.body.append(label(f"{used / (1 << 30):.1f} GB of {total / (1 << 30):.0f} GB used", ("dim",)))
+        tools = Gtk.Box(spacing=8)
+        up = pill_button("Upload files…", primary=True)
+        up.connect("clicked", lambda *_: self.pick_upload())
+        tools.append(up)
+        nf = pill_button("New folder")
+        nf.connect("clicked", lambda *_: self.new_folder())
+        tools.append(nf)
+        self.body.append(tools)
+        self.progress = label("", ("dim",))
+        self.body.append(self.progress)
+        here = "/" + self.path if self.path else "Your space"
+        crumbs = Gtk.Box(spacing=8)
+        if self.path:
+            back = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Up")
+            back.add_css_class("flat")
+            back.connect("clicked", lambda *_: self.go(self.path.rpartition("/")[0]))
+            crumbs.append(back)
+        crumbs.append(label(here, ("section",)))
+        self.body.append(crumbs)
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        ents = v.get("entries") or []
+        if not ents:
+            lst.append(Adw.ActionRow(title="Empty"))
+        for e in ents:
+            sub = "folder" if e.get("dir") else human_bytes(e.get("size") or 0)
+            row = Adw.ActionRow(title=GLib.markup_escape_text(e["name"]), subtitle=sub)
+            row.add_prefix(Gtk.Image(icon_name="folder-symbolic" if e.get("dir") else "text-x-generic-symbolic"))
+            full = (self.path + "/" if self.path else "") + e["name"]
+            if e.get("dir"):
+                row.set_activatable(True)
+                row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+                row.connect("activated", lambda _r, f=full: self.go(f))
+            else:
+                dl = Gtk.Button(icon_name="document-save-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Download")
+                dl.add_css_class("flat")
+                dl.connect("clicked", lambda _b, f=full, n=e["name"], sz=e.get("size") or 0: self.pick_download(f, n, sz))
+                row.add_suffix(dl)
+            rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Delete")
+            rm.add_css_class("flat")
+            rm.connect("clicked", lambda _b, f=full, n=e["name"]: self.delete(f, n))
+            row.add_suffix(rm)
+            lst.append(row)
+        self.body.append(lst)
+
+    def go(self, path):
+        self.path = path.strip("/")
+        self.load()
+
+    def say(self, text):
+        GLib.idle_add(lambda: (self.progress.set_label(text) if self.progress else None, False)[1])
+
+    def pick_upload(self):
+        dlg = Gtk.FileDialog(title="Upload into your space")
+
+        def picked(d, res):
+            try:
+                files = d.open_multiple_finish(res)
+            except GLib.Error:
+                return
+            paths = [files.get_item(i).get_path() for i in range(files.get_n_items())]
+            run(lambda: self.upload(paths), lambda n: (self.win.toast(f"Uploaded {n} file{'s' if n != 1 else ''}"), self.load()),
+                lambda m, _s: (self.win.toast(m), self.load()))
+        dlg.open_multiple(self.win, None, picked)
+
+    def upload(self, paths):
+        """Each file in pieces, four at a time; the first piece makes it."""
+        from concurrent.futures import ThreadPoolExecutor
+        total = sum(os.path.getsize(p) for p in paths)
+        done = [0]
+        lock = threading.Lock()
+        for p in paths:
+            dest = (self.path + "/" if self.path else "") + os.path.basename(p)
+            size = os.path.getsize(p)
+
+            def piece(off, p=p, dest=dest):
+                with open(p, "rb") as f:
+                    f.seek(off)
+                    data = f.read(SPACE_PIECE)
+                agent_bytes("PUT", self.url("file", dest, offset=off), data)
+                with lock:
+                    done[0] += len(data)
+                    self.say(f"Uploading: {human_bytes(done[0])} of {human_bytes(total)}")
+            piece(0)  # makes (or empties) the file
+            with ThreadPoolExecutor(4) as ex:
+                list(ex.map(piece, range(SPACE_PIECE, size, SPACE_PIECE)))
+        self.say("")
+        return len(paths)
+
+    def pick_download(self, path, name, size):
+        dlg = Gtk.FileDialog(title="Save", initial_name=name)
+
+        def picked(d, res):
+            try:
+                dest = d.save_finish(res).get_path()
+            except GLib.Error:
+                return
+            run(lambda: self.download(path, dest, size), lambda _r: self.win.toast(f"Saved {name}"),
+                lambda m, _s: self.win.toast(m))
+        dlg.save(self.win, None, picked)
+
+    def download(self, path, dest, size):
+        with open(dest, "wb") as f:
+            off = 0
+            while True:
+                data, _h = agent_bytes("GET", self.url("file", path, offset=off, length=SPACE_PIECE))
+                if not data:
+                    break
+                f.write(data)
+                off += len(data)
+                self.say(f"Downloading: {human_bytes(off)} of {human_bytes(size)}")
+        self.say("")
+
+    def new_folder(self):
+        dlg = Adw.AlertDialog(heading="New folder")
+        e = entry_row("Name")
+        dlg.set_extra_child(e)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("make", "Make")
+        dlg.set_response_appearance("make", Adw.ResponseAppearance.SUGGESTED)
+
+        def chosen(_d, r):
+            name = e.get_text().strip().strip("/")
+            if r == "make" and name:
+                full = (self.path + "/" if self.path else "") + name
+                run(lambda: agent("POST", self.url("dir", full)), lambda _r: self.load(), lambda m, _s: self.win.toast(m))
+        dlg.connect("response", chosen)
+        dlg.present(self.win)
+
+    def delete(self, path, name):
+        dlg = Adw.AlertDialog(heading=f"Delete {name}?", body="It's gone from your space for good.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("delete", "Delete")
+        dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, r: run(lambda: agent("DELETE", self.url("file", path)), lambda _r: self.load(),
+                                                  lambda m, _s: self.win.toast(m)) if r == "delete" else None)
+        dlg.present(self.win)
 
 
 class IdentityPage(Page):
