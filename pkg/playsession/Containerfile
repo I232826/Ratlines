@@ -12,10 +12,11 @@ RUN dnf install -y \
       gamescope mesa-vulkan-drivers mesa-dri-drivers vulkan-tools libva-utils \
       pipewire wireplumber pipewire-gstreamer pipewire-pulseaudio pulseaudio-utils dbus-daemon \
       gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free \
-      xdotool procps-ng util-linux glibc-langpack-en steam \
+      xdotool procps-ng util-linux glibc-langpack-en steam lutris \
  && dnf clean all
 RUN useradd --uid 1000 --home-dir /data --no-create-home player
 COPY ratlines-play /usr/local/bin/ratlines-play
-# Steam and everything it keeps live in the guest's /data.
+# Steam, Lutris (it fetches its Wine runners itself) and everything they
+# keep live in the guest's /data, their space.
 ENV HOME=/data LANG=en_US.UTF-8
 ENTRYPOINT ["/usr/local/bin/ratlines-play"]

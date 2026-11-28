@@ -1426,14 +1426,22 @@ class OfferPanel:
     QUALITIES = [("1080p, 60 fps", 1920, 1080, 60, 20000), ("1080p, 120 fps", 1920, 1080, 120, 30000),
                  ("1440p, 60 fps", 2560, 1440, 60, 30000), ("4K, 30 fps", 3840, 2160, 30, 40000)]
 
-    def show_play_setup(self):
-        """The machine isn't ready for play sessions: one button sets it up."""
+    def show_play_setup(self, update=False):
+        """The machine isn't ready for play sessions: one button sets it up.
+        update: it is; the same button builds the gaming image anew (Steam,
+        Lutris, drivers as they are now)."""
         c = card()
-        c.append(label("Set it up for gaming", ("card-title",)))
-        c.append(label("One button, on the machine itself: Podman, a guest account for the sessions with access to the "
-                       "graphics card, and the play image (a few GB to download). You can leave this page meanwhile.",
-                       ("dim",), wrap=True))
-        btn = FillButton("Set up for gaming")
+        if update:
+            c.append(label("The gaming image", ("card-title",)))
+            c.append(label("Builds it anew with today's Steam, Lutris and drivers. Players' spaces stay as they are.",
+                           ("dim",), wrap=True))
+            btn = FillButton("Update the gaming image")
+        else:
+            c.append(label("Set it up for gaming", ("card-title",)))
+            c.append(label("One button, on the machine itself: Podman, a guest account for the sessions with access to the "
+                           "graphics card, and the play image (a few GB to download). You can leave this page meanwhile.",
+                           ("dim",), wrap=True))
+            btn = FillButton("Set up for gaming")
         btn.set_halign(Gtk.Align.START)
         c.append(btn)
         info = label("", ("dim",), wrap=True)
@@ -1578,6 +1586,7 @@ class OfferPanel:
             stop.connect("clicked", lambda *_: self.act("PUT", "/offers/play", None, ok="No longer shared"))
             row.append(stop)
         self.body.append(row)
+        self.show_play_setup(update=True)
 
     SAFETY = 0.25  # on top of the power estimate, so a guess never costs the owner
 
@@ -3402,10 +3411,32 @@ class SpacePanel:
                 + (("/" + op) if op else "") + "?" + urllib.parse.urlencode(q))
 
     def load(self):
-        run(lambda: agent("GET", self.url()), self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
+        def get():
+            v = agent("GET", self.url())
+            try:
+                raw, _h = agent_bytes("GET", self.url("file", ".ratlines/launcher"))
+                v["launcher"] = raw.decode().strip()
+            except ApiError:
+                v["launcher"] = "steam"
+            return v
+        run(get, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
 
     def show(self, v):
         clear(self.body)
+        lst0 = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst0.add_css_class("boxed-list")
+        launchers = [("Steam", "steam"), ("Lutris", "lutris")]
+        start = Adw.ComboRow(title="Start my sessions with", model=Gtk.StringList.new([n for n, _ in launchers]))
+        start.set_selected(1 if v.get("launcher") == "lutris" else 0)
+
+        def chose(r, _p):
+            pick = launchers[r.get_selected()][1].encode()
+            run(lambda: agent_bytes("PUT", self.url("file", ".ratlines/launcher", offset=0), pick),
+                lambda _r: self.win.toast("Your next session starts with " + launchers[r.get_selected()][0]),
+                lambda m, _s: self.win.toast(m))
+        start.connect("notify::selected", chose)
+        lst0.append(start)
+        self.body.append(lst0)
         used, total = v.get("used") or 0, v.get("total") or 0
         if total:
             bar = Gtk.LevelBar(min_value=0, max_value=total, value=min(used, total))

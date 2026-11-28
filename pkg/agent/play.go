@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,13 +37,14 @@ type PlayRequest struct {
 }
 
 type playSession struct {
-	pad     *vpad.Pad // the session's controller (nil: couldn't make one)
-	padUser bool      // handed to the game user yet
-	owner   string
-	network bool // has a way out (the player's exit)
-	id      string
-	dir     string // the shared /session directory
-	release func()
+	launcher string    // "steam" or "lutris"
+	pad      *vpad.Pad // the session's controller (nil: couldn't make one)
+	padUser  bool      // handed to the game user yet
+	owner    string
+	network  bool // has a way out (the player's exit)
+	id       string
+	dir      string // the shared /session directory
+	release  func()
 }
 
 // playSessions are a host's running sessions, by resource.
@@ -144,13 +143,12 @@ func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, 
 	}
 	if s := h.plays.m[res.Name]; s != nil {
 		// Rejoin it, unless the player now brings the internet it lacked.
-		if s.owner == owner && h.sessionAlive(ctx, s) && (s.network || exit == nil) {
+		if s.owner == owner && h.sessionAlive(ctx, s) && (s.network || exit == nil) && s.launcher == h.launcherOf(owner) {
 			return s, nil
 		}
 		h.stopSession(res.Name, s)
 	}
-	sum := sha256.Sum256([]byte(owner))
-	guest := hex.EncodeToString(sum[:8])
+	guest := guestOf(owner)
 	data, err := h.Runner.DataDir(guest)
 	if err != nil {
 		return nil, err
@@ -164,6 +162,11 @@ func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, 
 		if err := h.Spaces.Ensure(guest, data, gb, total); err != nil {
 			return nil, fmt.Errorf("your space here: %w", err)
 		}
+	}
+	// Steam, or Lutris: the player's choice, kept in their space.
+	launcher := "steam"
+	if b, err := os.ReadFile(filepath.Join(data, ".ratlines", "launcher")); err == nil && strings.TrimSpace(string(b)) == "lutris" {
+		launcher = "lutris"
 	}
 	id := "play-" + safeID(res.Name)
 	sdir, err := h.Runner.DataDir(guest + "-session-" + safeID(res.Name))
@@ -180,6 +183,8 @@ func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, 
 	}
 	if len(p.Command) > 0 {
 		args = append(append(args, "--"), p.Command...)
+	} else if launcher == "lutris" {
+		args = append(args, "--", "lutris")
 	}
 	spec := sandbox.Spec{ID: id, Image: p.Image, Cmd: args, GPU: true, DataDir: data, SessionDir: sdir,
 		CPUs: 0, MemoryMB: 0, Labels: map[string]string{"owner": guest, "play": safeID(res.Name)}}
@@ -223,7 +228,7 @@ func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, 
 		}
 		return nil, fmt.Errorf("the session didn't start: %w", err)
 	}
-	s := &playSession{owner: owner, id: id, dir: sdir, release: release, network: exit != nil, pad: pad}
+	s := &playSession{owner: owner, launcher: launcher, id: id, dir: sdir, release: release, network: exit != nil, pad: pad}
 	if p.Performance {
 		gpuPerformance(true)
 	}
@@ -454,4 +459,17 @@ func gpuPerformance(on bool) {
 		os.WriteFile(f, []byte(level), 0o644)
 	}
 	gpuLevels.saved = nil
+}
+
+// launcherOf is what owner chose to start sessions with (their space's
+// .ratlines/launcher: "lutris", or Steam).
+func (h *JobHost) launcherOf(owner string) string {
+	data, err := h.Runner.DataDir(guestOf(owner))
+	if err != nil {
+		return "steam"
+	}
+	if b, err := os.ReadFile(filepath.Join(data, ".ratlines", "launcher")); err == nil && strings.TrimSpace(string(b)) == "lutris" {
+		return "lutris"
+	}
+	return "steam"
 }
