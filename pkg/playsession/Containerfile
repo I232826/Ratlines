@@ -18,6 +18,18 @@ RUN dnf install -y \
       libFAudio libFAudio.i686 libXScrnSaver.i686 mesa-dri-drivers.i686 mesa-vulkan-drivers.i686 \
       mesa-libGL.i686 vulkan-loader.i686 pipewire-libs.i686 \
  && dnf clean all
+# GTK loads images through glycin, which sandboxes each with bwrap. Inside
+# the session's own sandbox (rootless Podman), bwrap can't mount a fresh
+# /dev (devpts): this bwrap, first on the path, binds the session's /dev
+# instead and changes nothing else.
+RUN printf '%s\n' '#!/bin/bash' \
+      'args=()' \
+      'while [ $# -gt 0 ]; do' \
+      '  if [ "$1" = --dev ] && [ $# -ge 2 ]; then args+=(--dev-bind "$2" "$2"); shift 2; continue; fi' \
+      '  args+=("$1"); shift' \
+      'done' \
+      'exec /usr/bin/bwrap "${args[@]}"' > /usr/local/bin/bwrap \
+ && chmod 755 /usr/local/bin/bwrap
 RUN useradd --uid 1000 --home-dir /data --no-create-home player
 COPY ratlines-play /usr/local/bin/ratlines-play
 # Lutris needs xlib's typelib (gobject-introspection), which nothing
