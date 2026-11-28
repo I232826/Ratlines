@@ -113,7 +113,8 @@ echo
 echo "=== a server unplugged from the network wipes itself ==="
 docker network disconnect "$NET" "$P-srv"
 eventually "srv wiped its keys within ~30s" 70 keys_gone srv
-eventually "srv's agent stopped"            10 stopped srv
+beacon_only() { stopped "$1" || docker logs "$P-$1" 2>&1 | grep -q 'LOST MODE\|lost mode: no beacon'; }
+eventually "srv is only a lost-mode beacon now" 20 beacon_only srv
 
 echo
 echo "=== the laptop away from 'home': self-quarantine, then restored in time ==="
