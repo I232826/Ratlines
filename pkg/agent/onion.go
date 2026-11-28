@@ -11,9 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/I232826/ratlines/pkg/blindsig"
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/blindsig"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/roles"
 	"io"
 	"log/slog"
 	"net"
@@ -25,10 +25,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/coord"
-	"github.com/I232826/ratlines/pkg/node"
-	"github.com/I232826/ratlines/pkg/onion"
-	"github.com/I232826/ratlines/pkg/secretfile"
+	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/node"
+	"github.com/I232826/Ratlines/pkg/onion"
+	"github.com/I232826/Ratlines/pkg/secretfile"
 )
 
 // OnionPort is where devices relay onion circuits, on their mesh address.

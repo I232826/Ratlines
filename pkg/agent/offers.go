@@ -19,11 +19,11 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"github.com/I232826/ratlines/pkg/agentapi"
-	"github.com/I232826/ratlines/pkg/coord"
-	"github.com/I232826/ratlines/pkg/mesh"
-	"github.com/I232826/ratlines/pkg/node"
-	"github.com/I232826/ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/agentapi"
+	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/mesh"
+	"github.com/I232826/Ratlines/pkg/node"
+	"github.com/I232826/Ratlines/pkg/roles"
 )
 
 // Offers is what this machine's owner offers from it and to whom, with

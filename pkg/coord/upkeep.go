@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sort"
 
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/energy"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/energy"
 )
 
 // Upkeep statements, as hosts report them (Announcement.Upkeep).

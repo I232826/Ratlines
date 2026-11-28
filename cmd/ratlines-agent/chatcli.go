@@ -12,7 +12,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/agentapi"
+	"github.com/I232826/Ratlines/pkg/agentapi"
 )
 
 const chatUsage = `usage: ratlines-agent [-state-dir DIR | -control-socket PATH] -chat COMMAND

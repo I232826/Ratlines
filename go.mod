@@ -1,4 +1,4 @@
-module github.com/I232826/ratlines
+module github.com/I232826/Ratlines
 
 go 1.25.7
 

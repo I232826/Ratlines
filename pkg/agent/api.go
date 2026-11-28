@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/agentapi"
-	"github.com/I232826/ratlines/pkg/coord"
-	"github.com/I232826/ratlines/pkg/node"
+	"github.com/I232826/Ratlines/pkg/agentapi"
+	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/node"
 )
 
 // NewAPI builds the agent API for a node and its source: what chat,

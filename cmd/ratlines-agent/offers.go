@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/agentapi"
+	"github.com/I232826/Ratlines/pkg/agentapi"
 )
 
 type offersCLI struct {

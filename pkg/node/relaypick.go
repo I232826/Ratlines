@@ -6,7 +6,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"github.com/I232826/ratlines/pkg/mesh"
+	"github.com/I232826/Ratlines/pkg/mesh"
 )
 
 // RelayAfter is how long a peer may go without a handshake on its direct

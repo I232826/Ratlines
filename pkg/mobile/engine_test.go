@@ -10,8 +10,8 @@ import (
 
 	"golang.zx2c4.com/wireguard/tun/tuntest"
 
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/mesh"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/mesh"
 )
 
 func call(t *testing.T, e *Engine, req string) Response {

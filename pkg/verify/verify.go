@@ -21,7 +21,7 @@ import (
 
 	"golang.org/x/crypto/chacha20poly1305"
 
-	"github.com/I232826/ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/cert"
 )
 
 // Statement is what a verifier signs: subject's owner key is a real, known

@@ -10,14 +10,14 @@ import (
 	"slices"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/agentapi"
-	"github.com/I232826/ratlines/pkg/bluetooth"
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/chat"
-	"github.com/I232826/ratlines/pkg/coord"
-	"github.com/I232826/ratlines/pkg/identity"
-	"github.com/I232826/ratlines/pkg/p2p"
-	"github.com/I232826/ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/agentapi"
+	"github.com/I232826/Ratlines/pkg/bluetooth"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/chat"
+	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/identity"
+	"github.com/I232826/Ratlines/pkg/p2p"
+	"github.com/I232826/Ratlines/pkg/roles"
 )
 
 // P2PConfig is the local configuration for decentralized mode.

@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/identity"
-	"github.com/I232826/ratlines/pkg/p2p"
-	"github.com/I232826/ratlines/pkg/roles"
-	"github.com/I232826/ratlines/pkg/vault"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/identity"
+	"github.com/I232826/Ratlines/pkg/p2p"
+	"github.com/I232826/Ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/vault"
 )
 
 // defaultPolicy is what a new network starts with: everyone's devices

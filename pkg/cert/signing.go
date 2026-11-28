@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/I232826/ratlines/pkg/secretfile"
+	"github.com/I232826/Ratlines/pkg/secretfile"
 	"os"
 	"path/filepath"
 )

@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/agentapi"
-	"github.com/I232826/ratlines/pkg/coord"
-	"github.com/I232826/ratlines/pkg/node"
+	"github.com/I232826/Ratlines/pkg/agentapi"
+	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/node"
 )
 
 // Credits is prepaid credits on this device (SHARING.md 8; coord/credits.go):

@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/agent"
-	"github.com/I232826/ratlines/pkg/agentapi"
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/coord"
-	"github.com/I232826/ratlines/pkg/mesh"
+	"github.com/I232826/Ratlines/pkg/agent"
+	"github.com/I232826/Ratlines/pkg/agentapi"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/mesh"
 )
 
 // Safety actions: panic (a device revokes itself and destroys its keys),

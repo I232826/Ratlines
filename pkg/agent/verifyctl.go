@@ -12,13 +12,13 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/agentapi"
-	"github.com/I232826/ratlines/pkg/beacon"
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/coord"
-	"github.com/I232826/ratlines/pkg/node"
-	"github.com/I232826/ratlines/pkg/secretfile"
-	"github.com/I232826/ratlines/pkg/verify"
+	"github.com/I232826/Ratlines/pkg/agentapi"
+	"github.com/I232826/Ratlines/pkg/beacon"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/node"
+	"github.com/I232826/Ratlines/pkg/secretfile"
+	"github.com/I232826/Ratlines/pkg/verify"
 )
 
 // Verification and co-ownership, this device's side (SHARING.md 9a). What

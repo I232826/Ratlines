@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/coord"
-	"github.com/I232826/ratlines/pkg/p2p"
-	"github.com/I232826/ratlines/pkg/vault"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/p2p"
+	"github.com/I232826/Ratlines/pkg/vault"
 )
 
 // Adding one of the owner's own devices without a coordinator: the new

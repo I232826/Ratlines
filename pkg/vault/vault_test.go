@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/secretfile"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/secretfile"
 )
 
 // laptop makes a device carrying an identity certified by a network anchor.

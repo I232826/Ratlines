@@ -14,9 +14,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/blobstore"
-	"github.com/I232826/ratlines/pkg/node"
-	"github.com/I232826/ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/blobstore"
+	"github.com/I232826/Ratlines/pkg/node"
+	"github.com/I232826/Ratlines/pkg/roles"
 )
 
 // StoragePort is where a machine that offers storage keeps others' cloud

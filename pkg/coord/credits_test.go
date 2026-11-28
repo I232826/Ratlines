@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/energy"
-	"github.com/I232826/ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/energy"
+	"github.com/I232826/Ratlines/pkg/roles"
 )
 
 func TestPrepaidCredits(t *testing.T) {

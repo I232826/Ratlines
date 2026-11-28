@@ -9,7 +9,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"github.com/I232826/ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/coord"
 )
 
 func shareNet(t *testing.T) (coord.Network, map[string]string) {

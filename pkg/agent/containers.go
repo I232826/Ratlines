@@ -23,10 +23,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/mesh"
-	"github.com/I232826/ratlines/pkg/roles"
-	"github.com/I232826/ratlines/pkg/rshell"
-	"github.com/I232826/ratlines/pkg/sandbox"
+	"github.com/I232826/Ratlines/pkg/mesh"
+	"github.com/I232826/Ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/rshell"
+	"github.com/I232826/Ratlines/pkg/sandbox"
 )
 
 // Containers: small servers people keep on someone else's machine, and

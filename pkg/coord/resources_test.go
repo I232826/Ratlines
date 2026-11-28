@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/roles"
 )
 
 // A gaming PC three friends bought together, offered to members when idle.

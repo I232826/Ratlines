@@ -8,7 +8,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/roles"
 )
 
 // Address attestation (SHARING.md 8b). Servers (roles with the attest

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/roles"
 )
 
 // Paid play (a machine's owner sets a price per hour on it): guests pay

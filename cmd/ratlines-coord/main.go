@@ -23,10 +23,10 @@ import (
 	"time"
 	_ "time/tzdata" // lending hours are in the owner's zone, also where the system has no zone files
 
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/coord"
-	"github.com/I232826/ratlines/pkg/enroll"
-	"github.com/I232826/ratlines/pkg/webui"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/enroll"
+	"github.com/I232826/Ratlines/pkg/webui"
 )
 
 func main() {

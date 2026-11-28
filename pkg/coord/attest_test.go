@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/roles"
-	"github.com/I232826/ratlines/pkg/verify"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/verify"
 )
 
 func TestAddressAttestation(t *testing.T) {

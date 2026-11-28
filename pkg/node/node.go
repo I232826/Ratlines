@@ -12,11 +12,11 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"github.com/I232826/ratlines/pkg/coord"
-	"github.com/I232826/ratlines/pkg/energy"
-	"github.com/I232826/ratlines/pkg/identity"
-	"github.com/I232826/ratlines/pkg/mesh"
-	"github.com/I232826/ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/energy"
+	"github.com/I232826/Ratlines/pkg/identity"
+	"github.com/I232826/Ratlines/pkg/mesh"
+	"github.com/I232826/Ratlines/pkg/roles"
 )
 
 // Config is the local configuration of this node.

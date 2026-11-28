@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/revocation"
-	"github.com/I232826/ratlines/pkg/roles"
+	"github.com/I232826/Ratlines/pkg/revocation"
+	"github.com/I232826/Ratlines/pkg/roles"
 )
 
 // Dead-man's switch in decentralized mode.

@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/I232826/ratlines/pkg/vault"
+	"github.com/I232826/Ratlines/pkg/vault"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,12 +17,12 @@ import (
 
 	"rsc.io/qr"
 
-	"github.com/I232826/ratlines/pkg/agentapi"
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/coord"
-	"github.com/I232826/ratlines/pkg/node"
-	"github.com/I232826/ratlines/pkg/p2p"
-	"github.com/I232826/ratlines/pkg/pair"
+	"github.com/I232826/Ratlines/pkg/agentapi"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/node"
+	"github.com/I232826/Ratlines/pkg/p2p"
+	"github.com/I232826/Ratlines/pkg/pair"
 )
 
 // Pairing runs "add a device" on the owner's main device (pkg/pair): one

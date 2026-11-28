@@ -16,14 +16,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/I232826/ratlines/pkg/agent"
-	"github.com/I232826/ratlines/pkg/agentapi"
-	"github.com/I232826/ratlines/pkg/cert"
-	"github.com/I232826/ratlines/pkg/coord"
-	"github.com/I232826/ratlines/pkg/identity"
-	"github.com/I232826/ratlines/pkg/p2p"
-	"github.com/I232826/ratlines/pkg/pair"
-	"github.com/I232826/ratlines/pkg/vault"
+	"github.com/I232826/Ratlines/pkg/agent"
+	"github.com/I232826/Ratlines/pkg/agentapi"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/identity"
+	"github.com/I232826/Ratlines/pkg/p2p"
+	"github.com/I232826/Ratlines/pkg/pair"
+	"github.com/I232826/Ratlines/pkg/vault"
 )
 
 // identityAPI is the identity this device carries, for the app.

@@ -16,7 +16,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
-	"github.com/I232826/ratlines/pkg/netmark"
+	"github.com/I232826/Ratlines/pkg/netmark"
 )
 
 // UpgradeProtocol is the HTTP Upgrade token for a relay connection.
