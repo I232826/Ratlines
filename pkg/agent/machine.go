@@ -71,12 +71,12 @@ func AgentVersion() Version {
 
 // MachineView is GET /machine.
 type MachineView struct {
-	Name      string           `json:"name"`
-	Roles     []string         `json:"roles"`
-	Mobile    bool             `json:"mobile"`
-	Version   Version          `json:"version"`
-	Networks  []string         `json:"networks"` // further networks' letters (b, c, …)
-	Autopanic *roles.Autopanic `json:"autopanic"` // this machine's own rules (nil: the roles')
+	Name      string            `json:"name"`
+	Roles     []string          `json:"roles"`
+	Mobile    bool              `json:"mobile"`
+	Version   Version           `json:"version"`
+	Networks  []string          `json:"networks"`  // further networks' letters (b, c, …)
+	Autopanic *roles.Autopanic  `json:"autopanic"` // this machine's own rules (nil: the roles')
 	Cert      *cert.Certificate `json:"cert,omitempty"`
 }
 
