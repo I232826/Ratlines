@@ -162,5 +162,11 @@ eventually "it lets the key go" 120 bash -c "! test -e '$WORK/laptop/owner.key'"
 eventually "and can't set up his machines any more" 60 bash -c "! docker exec $P-laptop curl -sf --unix-socket /state/agent.sock -X PUT -H 'Content-Type: application/json' --data '{\"gb\":3}' http://agent/machines/rafe-tower/manage/offers/storage"
 
 echo
+echo "=== a machine switched off stays listed, as last seen ==="
+check "the founder knows when it last saw the laptop" yes bash -c "docker exec $P-founder curl -sf --unix-socket /state/agent.sock http://agent/devices | jq -e '.[] | select(.name==\"rafe-laptop\") | .last_seen'"
+docker stop "$P-laptop" >/dev/null
+eventually "after the network forgets it, it's still listed: offline, with when it was last seen" 150 bash -c "docker exec $P-founder curl -sf --unix-socket /state/agent.sock http://agent/devices | jq -e '.[] | select(.name==\"rafe-laptop\" and .offline and (.last_seen | startswith(\"20\")) and .mine)'"
+
+echo
 echo "=== results: $PASS passed, $FAIL failed ==="
 [ "$FAIL" = 0 ]

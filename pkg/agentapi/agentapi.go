@@ -78,6 +78,23 @@ type Device struct {
 	// Mobile: a phone, tablet or laptop (its certificate says so). It's
 	// set up on itself, never from another machine.
 	Mobile bool `json:"mobile,omitempty"`
+	// LastSeen is when this device last heard from it (its last
+	// handshake); Offline: the network has forgotten it for now (it's
+	// switched off), and only this device remembers it.
+	LastSeen time.Time `json:"last_seen,omitzero"`
+	Offline  bool      `json:"offline,omitempty"`
+}
+
+// SeenDevice is a device as this one last saw it (pkg/agent: SeenBook).
+type SeenDevice struct {
+	Name      string    `json:"name"`
+	PublicKey string    `json:"public_key"`
+	MeshIP    string    `json:"mesh_ip"`
+	Roles     []string  `json:"roles,omitempty"`
+	Owner     string    `json:"owner,omitempty"`
+	OwnerName string    `json:"owner_name,omitempty"`
+	Mobile    bool      `json:"mobile,omitempty"`
+	LastSeen  time.Time `json:"last_seen,omitzero"`
 }
 
 // gives is what me may use on device d.
@@ -221,6 +238,9 @@ type Server struct {
 	// Machine is this machine's housekeeping: autopanic rules, name and
 	// roles, restart, update, further networks (GET/PUT/POST /machine...).
 	Machine MachineControl
+	// Seen is every device this one remembers, with when it last saw it
+	// (nil: none kept).
+	Seen func() map[string]SeenDevice
 	// KeyLock: the owner key on a mobile device signs only after its
 	// owner unlocked it (GET /identity/lock, POST /identity/unlock and
 	// /identity/lock). Nil: no lock here.
@@ -1376,6 +1396,26 @@ func (s *Server) Handler() http.Handler {
 			}
 			if !listed && q.Name != "" {
 				out = append(out, Device{Name: q.Name, PublicKey: q.PublicKey, Quarantined: true})
+			}
+		}
+		// Devices that are switched off: the network forgets them for a
+		// while; this device remembers when it last saw them.
+		if s.Seen != nil {
+			seen := s.Seen()
+			listed := map[string]bool{}
+			for i := range out {
+				listed[out[i].Name] = true
+				if sd, ok := seen[out[i].Name]; ok && sd.PublicKey == out[i].PublicKey {
+					out[i].LastSeen = sd.LastSeen
+				}
+			}
+			for _, sd := range seen {
+				if listed[sd.Name] || sd.Name == self || n.IsRevoked(sd.PublicKey) {
+					continue
+				}
+				out = append(out, Device{Name: sd.Name, MeshIP: sd.MeshIP, Roles: sd.Roles, PublicKey: sd.PublicKey,
+					Owner: cert.Owner{ID: sd.Owner, Name: sd.OwnerName}.String(), Mine: sd.Owner != "" && sd.Owner == me.Owner,
+					Mobile: sd.Mobile, LastSeen: sd.LastSeen, Offline: true})
 			}
 		}
 		writeJSON(w, http.StatusOK, out)

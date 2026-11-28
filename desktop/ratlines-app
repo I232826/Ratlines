@@ -2396,7 +2396,7 @@ class MachinesPage(Page):
         if d.get("quarantined"):
             who += " · quarantined"
         elif not online:
-            who += " · offline"
+            who += " · last seen " + ago(d["last_seen"]) if d.get("last_seen") else " · offline"
         box.append(label(who, ("dim",)))
         uses = self.my_uses() if d.get("self") else d.get("gives") or []
         if hasattr(Adw, "WrapBox"):  # libadwaita 1.7
@@ -2448,7 +2448,7 @@ class MachinesPage(Page):
     def fill_machine(self, d, body, refresh):
         on = self.online().get(d["name"])
         facts = ["this device" if d.get("self") else "yours" if d.get("mine") else (owner_name(d.get("owner")) + "'s") if d.get("owner") else "the network's own",
-                 "online" if on else "offline", d.get("mesh_ip") or ""]
+                 "online" if on else ("last seen " + ago(d["last_seen"]) if d.get("last_seen") else "offline"), d.get("mesh_ip") or ""]
         body.append(label(" · ".join(f for f in facts if f), ("dim",)))
         if d.get("self"):
             self.fill_this(d, body, refresh)

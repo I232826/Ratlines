@@ -626,6 +626,10 @@ func main() {
 	}
 
 	api := agent.NewAPI(n, src, rt)
+	// Devices that are switched off stay listed, as last seen.
+	seen := agent.NewSeenBook(n, dir)
+	go seen.Run(ctx)
+	api.Seen = seen.All
 	machine := &agent.Machine{Dir: dir, CertPath: *certFile, P2PPath: *p2pConf, Owner: *ctlOwner, N: n, Logger: logger,
 		Exit: func() { logger.Info("restarting: the service starts the agent again"); os.Exit(75) }}
 	if machine.CertPath == "" {

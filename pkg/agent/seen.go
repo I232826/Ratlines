@@ -1,0 +1,114 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/I232826/Ratlines/pkg/agentapi"
+	"github.com/I232826/Ratlines/pkg/node"
+)
+
+// SeenBook remembers every device this one has seen and when it last
+// heard from it (its last WireGuard handshake), so a machine that's
+// switched off stays in the list as "last seen …" instead of vanishing
+// once the network forgets it. Revoked devices drop out.
+type SeenBook struct {
+	Path string // seen.json in the state dir
+	N    *node.Node
+
+	mu  sync.Mutex
+	got map[string]SeenDevice
+}
+
+// SeenDevice is a device as last seen.
+type SeenDevice = agentapi.SeenDevice
+
+func (b *SeenBook) load() {
+	if b.got != nil {
+		return
+	}
+	b.got = map[string]SeenDevice{}
+	if raw, err := os.ReadFile(b.Path); err == nil {
+		json.Unmarshal(raw, &b.got)
+	}
+}
+
+// Note takes in what this device sees now.
+func (b *SeenBook) Note() {
+	nw := b.N.Network()
+	st := b.N.Status()
+	hs := map[string]time.Time{}
+	for _, p := range st.Peers {
+		hs[p.Name] = p.LastHandshake
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.load()
+	changed := false
+	for _, d := range nw.Devices {
+		if d.Name == st.Name {
+			continue
+		}
+		s := b.got[d.Name]
+		if s.PublicKey != "" && s.PublicKey != d.PublicKey {
+			s = SeenDevice{} // the name went to another device
+		}
+		s.Name, s.PublicKey, s.MeshIP, s.Roles = d.Name, d.PublicKey, d.MeshIP, d.Roles
+		s.Owner, s.OwnerName, s.Mobile = d.Owner, d.OwnerName, d.Mobile
+		if t := hs[d.Name]; t.After(s.LastSeen) {
+			s.LastSeen = t
+		}
+		if old, ok := b.got[d.Name]; !ok || old.LastSeen != s.LastSeen || old.MeshIP != s.MeshIP || old.Owner != s.Owner {
+			changed = true
+		}
+		b.got[d.Name] = s
+	}
+	for name, s := range b.got {
+		if nw.IsRevoked(s.PublicKey) {
+			delete(b.got, name)
+			changed = true
+		}
+	}
+	if changed {
+		raw, _ := json.MarshalIndent(b.got, "", "  ")
+		tmp := b.Path + ".new"
+		if os.WriteFile(tmp, raw, 0o600) == nil {
+			os.Rename(tmp, b.Path)
+		}
+	}
+}
+
+// All is every device remembered.
+func (b *SeenBook) All() map[string]SeenDevice {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.load()
+	out := make(map[string]SeenDevice, len(b.got))
+	for k, v := range b.got {
+		out[k] = v
+	}
+	return out
+}
+
+// Run takes notes every half minute until ctx ends.
+func (b *SeenBook) Run(ctx context.Context) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		b.Note()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// NewSeenBook keeps the book in stateDir.
+func NewSeenBook(n *node.Node, stateDir string) *SeenBook {
+	return &SeenBook{N: n, Path: filepath.Join(stateDir, "seen.json")}
+}
