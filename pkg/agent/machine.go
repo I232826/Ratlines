@@ -233,7 +233,7 @@ func (m *Machine) UpdateFrom(ctx context.Context, from string, force bool) (any,
 	defer cancel()
 	resp, err := m.Siblings.Peer.PeerRequest(ctx, http.MethodGet, "http://"+net.JoinHostPort(d.MeshIP, strconv.Itoa(SiblingPort))+"/v1/sibling/agent", nil)
 	if err != nil {
-		return nil, err
+		return nil, reachErr(from, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

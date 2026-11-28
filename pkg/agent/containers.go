@@ -531,7 +531,7 @@ func (c *JobClient) ccall(ctx context.Context, method, host, path string, in, ou
 	}
 	resp, err := c.Src.PeerRequest(ctx, method, base+"/v1/containers"+path, body)
 	if err != nil {
-		return fmt.Errorf("%s: %w", host, err)
+		return reachErr(host, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {

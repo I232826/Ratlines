@@ -388,7 +388,7 @@ func (c *JobClient) call(ctx context.Context, method, host, path string, in, out
 	}
 	resp, err := c.Src.PeerRequest(ctx, method, base+"/v1/jobs"+path, body)
 	if err != nil {
-		return fmt.Errorf("%s: %w", host, err)
+		return reachErr(host, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {

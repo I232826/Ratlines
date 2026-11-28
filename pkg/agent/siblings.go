@@ -251,7 +251,8 @@ func (s *Siblings) ManageRemote(ctx context.Context, device, method, path string
 	case s.Peer.DeviceCert() != nil && s.Peer.DeviceCert().Mobile:
 		return nil, errors.New("your machines don't take configuration from mobile devices")
 	}
-	return s.Peer.PeerRequest(ctx, method, "http://"+net.JoinHostPort(d.MeshIP, strconv.Itoa(SiblingPort))+"/v1/sibling/manage"+path, body)
+	resp, err := s.Peer.PeerRequest(ctx, method, "http://"+net.JoinHostPort(d.MeshIP, strconv.Itoa(SiblingPort))+"/v1/sibling/manage"+path, body)
+	return resp, reachErr(device, err)
 }
 
 // Each calls fn with what every other device of the owner serves at path

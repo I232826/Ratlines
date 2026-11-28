@@ -105,7 +105,7 @@ func (c *Calendars) machine(name string) calendar {
 		}
 		resp, err := c.Peer.PeerRequest(ctx, method, "http://"+net.JoinHostPort(d.MeshIP, strconv.Itoa(BookingPort))+path, body)
 		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+			return reachErr(name, err)
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode >= 300 {
