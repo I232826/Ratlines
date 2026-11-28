@@ -179,6 +179,39 @@ func (k *OwnerKeys) dropIfHeldElsewhere(ctx context.Context, o *cert.OwnerIdenti
 	})
 }
 
+// fetchKey takes the owner key (the same one, or its successor) from a
+// sibling: a machine that became stationary.
+func (k *OwnerKeys) fetchKey(ctx context.Context, cur cert.OwnerCert) {
+	seal, err := vault.LoadOrCreateSealKey(k.Dir)
+	if err != nil {
+		return
+	}
+	done := false
+	k.Siblings.EachStationary(ctx, "/v1/sibling/ownerkey/"+seal.Public(), func(device string, raw json.RawMessage) {
+		var s sealedOwnerKey
+		if done || json.Unmarshal(raw, &s) != nil || len(s.Sealed) == 0 {
+			return
+		}
+		plain, err := seal.OpenBytes(s.Sealed)
+		if err != nil {
+			return
+		}
+		var v struct {
+			Key  string         `json:"key"`
+			Cert cert.OwnerCert `json:"cert"`
+		}
+		if json.Unmarshal(plain, &v) != nil || (v.Cert.Key != cur.Key && !succeeds(v.Cert, cur.Key)) || cert.Retired(v.Cert.Key) || v.Cert.Verify(k.Anchors) != nil {
+			return
+		}
+		nk, err := cert.SigningIdentityFromSeedHex(v.Key)
+		if err != nil || nk.PublicKeyHex() != v.Cert.Key || cert.ReplaceOwnerKey(k.Dir, nk, v.Cert) != nil {
+			return
+		}
+		done = true
+		k.Logger.Info("this machine is stationary now: it carries your owner key", "from", device)
+	})
+}
+
 // fetchCert takes the owner's new certificate (mobile devices: no key).
 func (k *OwnerKeys) fetchCert(ctx context.Context, cur cert.OwnerCert) {
 	done := false
@@ -275,6 +308,9 @@ func (k *OwnerKeys) run(ctx context.Context) {
 			k.dropIfHeldElsewhere(ctx, o)
 		} else if oc, err := cert.LoadOwnerCert(k.Dir); err == nil && cert.Retired(oc.Key) {
 			k.fetchCert(ctx, oc)
+		} else if _, kerr := cert.LoadOwnerKey(k.Dir); err == nil && kerr != nil && !k.isMobile() && k.Peer.DeviceCert() != nil {
+			// Made stationary (it was mobile): it takes the key now.
+			k.fetchKey(ctx, oc)
 		}
 		select {
 		case <-ctx.Done():

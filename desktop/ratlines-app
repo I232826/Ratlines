@@ -2410,7 +2410,7 @@ class MachinesPage(Page):
             row = Adw.ActionRow(title=GLib.markup_escape_text(m.get("name") or who),
                                 subtitle=GLib.markup_escape_text(" · ".join([kind] + (m.get("roles") or []))))
             if not here.get("mobile"):
-                b = Gtk.Button(label="Rename", valign=Gtk.Align.CENTER)
+                b = Gtk.Button(label="Change", valign=Gtk.Align.CENTER)
                 b.connect("clicked", lambda *_: self.rename_machine(m, who if prefix else ""))
                 row.add_suffix(b)
             lst.append(row)
@@ -2506,12 +2506,17 @@ class MachinesPage(Page):
 
     def rename_machine(self, m, device):
         """Another name or other roles: this machine certifies it anew."""
-        dlg = Adw.AlertDialog(heading=f"Rename {m.get('name')}", body="Its agent restarts under the new name (a few seconds).")
+        dlg = Adw.AlertDialog(heading=f"Change {m.get('name')}", body="Its agent restarts with that (a few seconds).")
         name = entry_row("Name", m.get("name") or "")
         roles = entry_row("Roles (comma separated)", ", ".join(m.get("roles") or []))
+        mob = Adw.SwitchRow(title="Mobile", subtitle="A phone, tablet or laptop: it doesn't carry your key or set up your other machines")
+        mob.set_active(bool(m.get("mobile")))
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for r in (name, roles, mob):
+            lst.append(r)
         bx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        bx.append(name)
-        bx.append(roles)
+        bx.append(lst)
         dlg.set_extra_child(bx)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("save", "Save")
@@ -2521,7 +2526,8 @@ class MachinesPage(Page):
             if r != "save":
                 return
             rs = [x.strip() for x in roles.get_text().split(",") if x.strip()]
-            run(lambda: agent("POST", "/machine/recertify", {"device": device, "name": name.get_text().strip(), "roles": rs}),
+            run(lambda: agent("POST", "/machine/recertify", {"device": device, "name": name.get_text().strip(), "roles": rs,
+                                                              "mobile": mob.get_active()}),
                 lambda _r: (self.win.toast("Saved: its agent restarts (a few seconds)"), self.refresh_list_only()),
                 lambda msg, _s: self.win.toast(msg))
         dlg.connect("response", chosen)

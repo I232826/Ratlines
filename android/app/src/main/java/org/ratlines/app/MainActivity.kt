@@ -129,13 +129,13 @@ class MainActivity : ComponentActivity() {
                         if (code.startsWith("ratlines-invite:")) {
                             androidx.compose.material3.AlertDialog(
                                 onDismissRequest = { vm.setPairCode("") },
-                                title = { Text("An invite") },
+                                title = { Text("Another network") },
                                 text = {
                                     Column {
                                         Text("This phone is in a network already, as ${id.certName}. It can join this one too, as the same " +
                                                 "person with the same cloud. The networks stay apart: nothing passes between them.")
                                         androidx.compose.material3.OutlinedTextField(meet, { meet = it }, singleLine = true,
-                                            label = { Text("Meeting point, host:port (only if the invite's is out of date)") })
+                                            label = { Text("Meeting point, host:port (only if the code's is out of date)") })
                                         androidx.compose.material3.TextButton({ vm.reset() }) { Text("Leave the other network instead", color = p.red) }
                                     }
                                 },

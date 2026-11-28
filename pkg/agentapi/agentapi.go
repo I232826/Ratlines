@@ -225,7 +225,7 @@ type MachineControl interface {
 	View() any
 	SetAutopanic(a *roles.Autopanic) error
 	InstallCert(c cert.Certificate) error
-	Recertify(ctx context.Context, device, name string, roles []string) (any, error)
+	Recertify(ctx context.Context, device, name string, roles []string, mobile *bool) (any, error)
 	Restart() error
 	UpdateFrom(ctx context.Context, from string, force bool) (any, error)
 	JoinNetwork(ctx context.Context, invite, meeting string) (any, error)
@@ -1455,12 +1455,13 @@ func (s *Server) Handler() http.Handler {
 			Device string   `json:"device"`
 			Name   string   `json:"name"`
 			Roles  []string `json:"roles"`
+			Mobile *bool    `json:"mobile"` // unset: as it is
 		}
 		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		v, err := s.Machine.Recertify(r.Context(), req.Device, req.Name, req.Roles)
+		v, err := s.Machine.Recertify(r.Context(), req.Device, req.Name, req.Roles, req.Mobile)
 		reply(w, v, badIf(err))
 	}))
 	mux.HandleFunc("POST /machine/restart", machine(func(w http.ResponseWriter, r *http.Request) {

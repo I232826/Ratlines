@@ -71,8 +71,11 @@ func (e *Engine) extraDirs() [][2]string {
 	return out
 }
 
-// joinAlso takes an invite into another network, as the person this phone
-// carries (op "join.also").
+// joinAlso joins another network as the person this phone carries (op
+// "join.also"): with an "Add a device" code from one of the owner's
+// stationary machines in that network (it certifies the phone, which
+// carries no owner key), or, on a phone that still holds the key (the
+// owner's only device), with an invite.
 func (e *Engine) joinAlso(codeText, name string) (any, error) {
 	if !joiningAlso.TryLock() {
 		return nil, errors.New("it's joining a network already")
@@ -82,16 +85,18 @@ func (e *Engine) joinAlso(codeText, name string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !code.Invite || code.P2P == nil {
-		return nil, errors.New("joining another network takes an invite into a network without a coordinator")
+	if code.P2P == nil || (!code.Invite && !code.Own) {
+		return nil, errors.New("that takes an Add-a-device code from one of your machines in that network (or an invite)")
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, errors.New("joining needs a name for this phone")
 	}
-	ok, err := cert.LoadOwnerKey(e.dir)
-	if err != nil {
-		return nil, errors.New("mobile devices don't carry your key: join that network on one of your stationary machines, then add this phone there")
+	var ok *cert.SigningIdentity
+	if code.Invite {
+		if ok, err = cert.LoadOwnerKey(e.dir); err != nil {
+			return nil, errors.New("this phone doesn't carry your key: on one of your machines in that network, Identity → Add a device, and use that code here")
+		}
 	}
 	letter := ""
 	for _, l := range netLetters {
@@ -108,12 +113,6 @@ func (e *Engine) joinAlso(codeText, name string) (any, error) {
 		return nil, err
 	}
 	fail := func(err error) (any, error) { os.RemoveAll(dir); return nil, err }
-	if err := cert.SaveOwnerKey(dir, ok); err != nil {
-		return fail(err)
-	}
-	if ck, err := vault.CloudKey(e.dir); err == nil {
-		vault.SetCloudKey(dir, ck, max(vault.CloudVersion(e.dir), 1))
-	}
 	id, err := identity.LoadOrCreate(dir)
 	if err != nil {
 		return fail(err)
@@ -128,21 +127,52 @@ func (e *Engine) joinAlso(codeText, name string) (any, error) {
 	if err != nil {
 		return fail(err)
 	}
-	oc, meshIP, err := pair.JoinInviteP2P(ctx, nd, code, name, id.PublicKey.String(), signer.PublicKeyHex(), ok.PublicKeyHex())
-	nd.Close()
-	if err != nil {
-		return fail(err)
-	}
-	if err := cert.SaveOwnerCert(dir, oc); err != nil {
-		return fail(err)
-	}
-	rs := oc.Roles
-	if slices.Contains(rs, "mobile") {
-		rs = []string{"mobile"}
-	}
-	c, err := cert.SignMobileCert(name, id.PublicKey.String(), signer.PublicKeyHex(), rs, time.Time{}, oc, ok)
-	if err != nil {
-		return fail(err)
+	var c cert.Certificate
+	var oc cert.OwnerCert
+	var meshIP string
+	if code.Own {
+		// One of the owner's machines there certifies this phone and hands
+		// over the identity, without the key.
+		seal, err := vault.LoadOrCreateSealKey(dir)
+		if err != nil {
+			nd.Close()
+			return fail(err)
+		}
+		res, err := pair.JoinOwnP2P(ctx, nd, code, name, id.PublicKey.String(), signer.PublicKeyHex(), seal.Public(), true)
+		nd.Close()
+		if err != nil {
+			return fail(err)
+		}
+		if c, err = pair.FinishOwn(dir, seal, res, name, id.PublicKey.String(), signer.PublicKeyHex(), nil, true); err != nil {
+			return fail(err)
+		}
+		if oc, err = cert.LoadOwnerCert(dir); err != nil {
+			return fail(err)
+		}
+		meshIP = res.MeshIP
+	} else {
+		if err := cert.SaveOwnerKey(dir, ok); err != nil {
+			nd.Close()
+			return fail(err)
+		}
+		if ck, err := vault.CloudKey(e.dir); err == nil {
+			vault.SetCloudKey(dir, ck, max(vault.CloudVersion(e.dir), 1))
+		}
+		oc, meshIP, err = pair.JoinInviteP2P(ctx, nd, code, name, id.PublicKey.String(), signer.PublicKeyHex(), ok.PublicKeyHex())
+		nd.Close()
+		if err != nil {
+			return fail(err)
+		}
+		if err := cert.SaveOwnerCert(dir, oc); err != nil {
+			return fail(err)
+		}
+		rs := oc.Roles
+		if slices.Contains(rs, "mobile") {
+			rs = []string{"mobile"}
+		}
+		if c, err = cert.SignMobileCert(name, id.PublicKey.String(), signer.PublicKeyHex(), rs, time.Time{}, oc, ok); err != nil {
+			return fail(err)
+		}
 	}
 	raw, _ := json.MarshalIndent(c, "", "  ")
 	if err := os.WriteFile(filepath.Join(dir, "device.cert"), raw, 0o600); err != nil {

@@ -111,10 +111,9 @@ func (m *Machine) SetAutopanic(a *roles.Autopanic) error {
 	return m.Guard.SetOwn(a)
 }
 
-// InstallCert takes a new certificate for this machine (another name or
-// other roles), made by one of the owner's stationary machines, and
-// restarts with it. It must be for this machine's own keys and owner;
-// a mobile device stays mobile.
+// InstallCert takes a new certificate for this machine (another name,
+// other roles, mobile or stationary), made with the owner key, and
+// restarts with it. It must be for this machine's own keys and owner.
 func (m *Machine) InstallCert(c cert.Certificate) error {
 	cur := m.Peer.DeviceCert()
 	nw := m.N.Network()
@@ -125,8 +124,6 @@ func (m *Machine) InstallCert(c cert.Certificate) error {
 		return errors.New("that certificate is for another machine")
 	case c.Owner == "" || c.Owner != cur.Owner:
 		return errors.New("that certificate is for another owner")
-	case cur.Mobile && !c.Mobile:
-		return errors.New("a mobile device stays mobile")
 	case !deviceNameRE.MatchString(c.Name):
 		return errors.New("a name is letters, digits, dots, dashes (up to 63)")
 	case c.Verify(m.Anchors) != nil:
@@ -391,7 +388,7 @@ func lastLine(s string) string {
 // another name or other roles: this machine, stationary and holding the
 // owner key, makes the certificate and hands it over. Empty name or
 // roles keep what the machine has.
-func (m *Machine) Recertify(ctx context.Context, device, name string, rs []string) (any, error) {
+func (m *Machine) Recertify(ctx context.Context, device, name string, rs []string, mobile *bool) (any, error) {
 	me := m.Peer.DeviceCert()
 	if me == nil {
 		return nil, errors.New("this machine has no certificate")
@@ -438,8 +435,16 @@ func (m *Machine) Recertify(ctx context.Context, device, name string, rs []strin
 	if d, ok := m.N.Network().Device(name); ok && d.PublicKey != cur.PublicKey {
 		return nil, fmt.Errorf("%s is taken in this network", name)
 	}
+	// Mobile or stationary: as it is, or as the owner decides now (a
+	// laptop that became a home server; a desktop that became a laptop's
+	// job). A stationary machine then takes the owner key from its
+	// siblings; a mobile one lets it go (ownerkeys.go).
+	isMobile := cur.Mobile
+	if mobile != nil {
+		isMobile = *mobile
+	}
 	sign := cert.SignDeviceCert
-	if cur.Mobile {
+	if isMobile {
 		sign = cert.SignMobileCert
 	}
 	nc, err := sign(name, cur.PublicKey, cur.SigningKey, rs, time.Time{}, o.Cert, o.Key)
@@ -459,5 +464,5 @@ func (m *Machine) Recertify(ctx context.Context, device, name string, rs []strin
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return nil, fmt.Errorf("%s: %s", device, strings.TrimSpace(string(msg)))
 	}
-	return map[string]any{"name": name, "roles": rs}, nil
+	return map[string]any{"name": name, "roles": rs, "mobile": isMobile}, nil
 }

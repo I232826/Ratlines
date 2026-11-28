@@ -943,7 +943,11 @@ them certifies them. They're the ones that get lost or stolen, and
 without the key one can't certify anything, so it can't turn itself
 into a machine that configures your others. A mobile device that still
 holds the key (it was your first device) lets go of it once one of your
-stationary machines holds it. Mobile devices can still cut off a lost
+stationary machines holds it. A machine's page in the app (*Change*)
+makes it mobile or stationary later, from a stationary machine: a laptop
+that became a home server takes your key from your other machines; a
+machine made mobile lets it go. When you add a device, you can add one
+that says it's stationary as mobile. Mobile devices can still cut off a lost
 machine of yours (revoke, quarantine, lost mode). Backups, invites,
 adding devices and joining further networks happen on a stationary
 machine.
@@ -1163,8 +1167,10 @@ passes between them. Each network keeps its own addresses (10.44.x.y); on
 a device in more than one, each further network gets a local range of its
 own (10.101.0.0/16, 10.102.0.0/16, …) and the agent swaps the prefix at
 the tunnel's edge. Join another network from the Identity page (desktop),
-the invite dialog (phone: *Join this one too*), or `ratlines-agent
--also-join CODE` (it runs as its own service). A new owner key reaches all
+or `ratlines-agent -also-join CODE` (it runs as its own service). A
+phone carries no owner key, so it joins with an *Add a device* code from
+one of your stationary machines in that network (scan it: *Join this one
+too*); that machine certifies it. A new owner key reaches all
 of them. `testnet/run-networks.sh` covers it.
 
 ## Setting up your machines from your computers
@@ -1212,9 +1218,11 @@ running from a checkout.
   fast-pathed through always-on nodes.
 - **A lost device and old files.** Files a lost device had already read
   the list of could still be opened with the file keys it kept.
-- **Phones in several networks** can't join a further network themselves
-  any more (they carry no owner key); adding a phone to a further network
-  from a stationary machine isn't built yet.
+- **Phones in a further network** join with an *Add a device* code from
+  a stationary machine there; that path hasn't run on a phone yet.
+- **Mobile devices** can't read lost-mode reports (sealed to the owner
+  key) and aren't set up from your computers (the phone app serves no
+  setup); someone with only mobile devices has one carrying the key.
 - **Containers have only run against a stand-in for Podman** in the test
   network; play sessions ran on real hardware.
 - **Restoring a backup without a coordinator** picks a mesh address at

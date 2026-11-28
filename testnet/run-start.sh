@@ -99,7 +99,7 @@ docker rm -f "$P-laptop" >/dev/null
 check "its certificate says mobile" yes bash -c "docker run --rm -v '$WORK/laptop:/state' $IMAGE jq -e '.mobile and .owner_name == \"rafe\"' /state/device.cert"
 check "it carries his owner certificate" yes test -f "$WORK/laptop/owner.cert"
 check "but not his key" no test -e "$WORK/laptop/owner.key"
-docker run -d --name "$P-laptop" --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -e RATLINES_CHASSIS=mobile -v "$WORK/laptop:/state" "$IMAGE" \
+docker run -d --name "$P-laptop" --restart on-failure --network "$NET" --cap-add NET_ADMIN --device /dev/net/tun -e RATLINES_CHASSIS=mobile -v "$WORK/laptop:/state" "$IMAGE" \
   ratlines-agent -name rafe-laptop -state-dir /state -p2p-config /state/p2p.json -port 51820 -advertise "$P-laptop:51820" -sync-interval 3s >/dev/null
 eventually "the laptop reaches the founder" 90 docker exec "$P-laptop" ping -c1 -W2 10.44.0.1
 eventually "the PC sees the laptop as mobile" 60 bash -c "docker exec $P-pc curl -sf --unix-socket /state/agent.sock http://agent/devices | jq -e '.[] | select(.name==\"rafe-laptop\")' >/dev/null"
@@ -148,6 +148,16 @@ eventually "renamed from here" 60 api founder POST /machine/recertify '{"device"
 eventually "it comes back under its new name" 120 bash -c "docker exec $P-founder curl -sf --unix-socket /state/agent.sock http://agent/devices | jq -e '.[] | select(.name==\"rafe-tower\")'"
 check "its certificate has the new name" yes bash -c "docker run --rm -v '$WORK/pc:/state' $IMAGE jq -e '.name == \"rafe-tower\" and (.mobile | not)' /state/device.cert"
 eventually "and it's set up from here under it" 90 bash -c "docker exec $P-founder curl -sf --unix-socket /state/agent.sock http://agent/machines/rafe-tower/manage/offers | jq -e '.storage.gb == 1'"
+
+echo
+echo "=== the laptop becomes a home server, and a laptop again ==="
+check "made stationary from the founder" yes api founder POST /machine/recertify '{"device":"rafe-laptop","mobile":false}'
+eventually "it carries his key now" 120 test -f "$WORK/laptop/owner.key"
+check "its certificate says stationary" yes bash -c "docker run --rm -v '$WORK/laptop:/state' $IMAGE jq -e '(.mobile | not)' /state/device.cert"
+eventually "and it sets up his other machines" 90 api laptop PUT /machines/rafe-tower/manage/offers/storage '{"gb":2}'
+check "made mobile again" yes api founder POST /machine/recertify '{"device":"rafe-laptop","mobile":true}'
+eventually "it lets the key go" 120 bash -c "! test -e '$WORK/laptop/owner.key'"
+eventually "and can't set up his machines any more" 60 bash -c "! docker exec $P-laptop curl -sf --unix-socket /state/agent.sock -X PUT -H 'Content-Type: application/json' --data '{\"gb\":3}' http://agent/machines/rafe-tower/manage/offers/storage"
 
 echo
 echo "=== results: $PASS passed, $FAIL failed ==="

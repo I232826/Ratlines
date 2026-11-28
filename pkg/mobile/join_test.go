@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"net/http/httptest"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/I232826/ratlines/pkg/coord"
 	"github.com/I232826/ratlines/pkg/pair"
 	"github.com/I232826/ratlines/pkg/roles"
+	"github.com/I232826/ratlines/pkg/vault"
 )
 
 // The phone joins its owner's identity with the main device's code.
@@ -34,7 +36,9 @@ func TestJoinByCode(t *testing.T) {
 	defer ts.Close()
 	src := coord.NewHTTPSource(ts.URL, "main-pc", "")
 	src.SetDeviceAuth(pcCert, pcSig)
-	main := pair.Main{Src: src, Owner: &cert.OwnerIdentity{Key: ownerKey, Cert: oc}}
+	var ck [32]byte
+	id := vault.Bundle{OwnerKey: hex.EncodeToString(ownerKey.Private.Seed()), OwnerCert: oc, CloudKey: hex.EncodeToString(ck[:])}
+	main := pair.Main{Src: src, Owner: &cert.OwnerIdentity{Key: ownerKey, Cert: oc}, Identity: &id}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	code, err := main.Open(ctx)
@@ -42,7 +46,8 @@ func TestJoinByCode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	e, err := New(t.TempDir())
+	phoneDir := t.TempDir()
+	e, err := New(phoneDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +79,14 @@ func TestJoinByCode(t *testing.T) {
 	}
 	k := ok(t, e, `{"op":"keys"}`).(map[string]any)
 	c, _ := k["cert"].(map[string]any)
-	if c == nil || c["owner"] != owner.ID || c["delegation"] == nil {
+	if c == nil || c["owner"] != owner.ID || c["delegation"] == nil || c["mobile"] != true {
 		t.Fatalf("the phone's certificate: %v", k["cert"])
+	}
+	// The identity came, without the owner key: a phone certifies nothing.
+	if _, err := cert.LoadOwnerCert(phoneDir); err != nil {
+		t.Fatalf("no owner certificate on the phone: %v", err)
+	}
+	if _, err := cert.LoadOwnerKey(phoneDir); err == nil {
+		t.Fatal("the owner key went to the phone")
 	}
 }
