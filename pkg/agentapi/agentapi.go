@@ -367,6 +367,9 @@ type JobsControl interface {
 	Stop(ctx context.Context, host, id string) error
 	// Play opens a play session's stream (see cmd/ratlines-play).
 	Play(ctx context.Context, host, resource string, codecs []string, egress bool) (net.Conn, error)
+	// Space asks a gaming machine about the caller's space there
+	// (pathQuery: "/{resource}[/file|/dir]?..."; body at most 1 MB).
+	Space(ctx context.Context, method, host, pathQuery string, body []byte) (*http.Response, error)
 }
 
 // ResourcesControl is the agent's side of exclusive resources.
@@ -1435,6 +1438,35 @@ func (s *Server) Handler() http.Handler {
 		}
 		return err
 	}))
+	// Your space on a gaming machine: list, files in 1 MB pieces, folders.
+	mux.HandleFunc("/play-space/{host}/{rest...}", func(w http.ResponseWriter, r *http.Request) {
+		if s.Jobs == nil {
+			http.Error(w, "not available here", http.StatusNotFound)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
+		if err != nil || len(body) > 1<<20 {
+			http.Error(w, "at most 1 MB at a time", http.StatusRequestEntityTooLarge)
+			return
+		}
+		pq := "/" + r.PathValue("rest")
+		if r.URL.RawQuery != "" {
+			pq += "?" + r.URL.RawQuery
+		}
+		resp, err := s.Jobs.Space(r.Context(), r.Method, r.PathValue("host"), pq, body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for _, h := range []string{"Content-Type", "X-Size"} {
+			if v := resp.Header.Get(h); v != "" {
+				w.Header().Set(h, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		io.Copy(w, resp.Body)
+	})
 	mux.HandleFunc("GET /identity/lock", func(w http.ResponseWriter, r *http.Request) {
 		if s.KeyLock == nil {
 			writeJSON(w, http.StatusOK, map[string]bool{"lockable": false})

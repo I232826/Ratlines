@@ -126,5 +126,36 @@ nohold() { ! holds_it laptop; }
 eventually "and no longer holds it" 30 nohold
 
 echo
+echo "=== rafe's space on mara's PC: files in 1 MB pieces ==="
+docker exec "$P-pc" sh -c 'id rlguest >/dev/null 2>&1 || adduser -D rlguest' >/dev/null  # the sandbox account (sessions never run here)
+sp() { docker exec "$P-laptop" curl -sf --unix-socket /state/agent.sock "$@"; }
+check "his space lists" yes bash -c "docker exec $P-laptop curl -sf --unix-socket /state/agent.sock 'http://agent/play-space/pc/mara-pc?path=' | jq -e '.entries | type == \"array\"'"
+docker exec "$P-laptop" sh -c 'dd if=/dev/urandom of=/tmp/big.bin bs=1000000 count=3 2>/dev/null; printf tail >> /tmp/big.bin'
+up() { docker exec "$P-laptop" sh -c '
+  size=$(stat -c %s /tmp/big.bin); off=0
+  while [ $off -lt $size ]; do
+    dd if=/tmp/big.bin bs=1048576 skip=$((off / 1048576)) count=1 2>/dev/null > /tmp/piece
+    curl -sf --unix-socket /state/agent.sock -X PUT --data-binary @/tmp/piece "http://agent/play-space/pc/mara-pc/file?path=games/big.bin&offset=$off" || exit 1
+    off=$((off + 1048576))
+  done'; }
+check "he uploads a 3 MB file in pieces" yes up
+down() { docker exec "$P-laptop" sh -c '
+  rm -f /tmp/back.bin; off=0
+  while :; do
+    curl -sf --unix-socket /state/agent.sock "http://agent/play-space/pc/mara-pc/file?path=games/big.bin&offset=$off&length=1048576" > /tmp/piece || exit 1
+    n=$(stat -c %s /tmp/piece); [ "$n" = 0 ] && break
+    cat /tmp/piece >> /tmp/back.bin; off=$((off + n))
+  done
+  [ "$(sha256sum < /tmp/big.bin)" = "$(sha256sum < /tmp/back.bin)" ]'; }
+check "and gets the very same file back" yes down
+check "it's listed in his folder, with its size" yes bash -c "docker exec $P-laptop curl -sf --unix-socket /state/agent.sock 'http://agent/play-space/pc/mara-pc?path=games' | jq -e '.entries[] | select(.name==\"big.bin\" and .size == 3000004)'"
+check "a path out of his space stays in it" yes sp -X PUT --data-binary nope "http://agent/play-space/pc/mara-pc/file?path=../../../etc/escaped.txt&offset=0"
+check "(it landed inside, not in /etc)" yes bash -c "docker exec $P-laptop curl -sf --unix-socket /state/agent.sock 'http://agent/play-space/pc/mara-pc?path=etc' | jq -e '.entries[] | select(.name==\"escaped.txt\")' && ! docker exec $P-pc test -e /etc/escaped.txt"
+check "he makes a folder" yes sp -X POST "http://agent/play-space/pc/mara-pc/dir?path=mods/new"
+check "and deletes" yes sp -X DELETE "http://agent/play-space/pc/mara-pc/file?path=games"
+check "gone" no bash -c "docker exec $P-laptop curl -sf --unix-socket /state/agent.sock 'http://agent/play-space/pc/mara-pc?path=' | jq -e '.entries[] | select(.name==\"games\")'"
+check "no space on a machine that doesn't host that game" no sp "http://agent/play-space/pc/nobody-pc?path="
+
+echo
 echo "=== results: $PASS passed, $FAIL failed ==="
 [ "$FAIL" = 0 ]

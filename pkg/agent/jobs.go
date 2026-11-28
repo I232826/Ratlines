@@ -185,6 +185,10 @@ func (h *JobHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.containers(w, r, m, owner)
 		return
 	}
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/space/"); ok {
+		h.space(w, r, m, owner, rest)
+		return
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/v1/jobs")
 	switch {
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/play/"):
@@ -540,6 +544,10 @@ func (c *JobClient) Sweep(ctx context.Context) {
 func (c *JobClient) API() agentapi.JobsControl { return jobsAPI{c} }
 
 type jobsAPI struct{ c *JobClient }
+
+func (a jobsAPI) Space(ctx context.Context, method, host, pathQuery string, body []byte) (*http.Response, error) {
+	return a.c.SpaceRequest(ctx, method, host, pathQuery, body)
+}
 
 // Run takes {"host", "egress", and the JobRequest fields}.
 func (a jobsAPI) Run(ctx context.Context, raw json.RawMessage) (any, error) {
