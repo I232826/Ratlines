@@ -107,6 +107,9 @@ func (h *JobHost) space(w http.ResponseWriter, r *http.Request, m roles.Member, 
 			return
 		}
 		for _, e := range ents {
+			if p == "." && e.Name() == "lost+found" {
+				continue // ext4's own, not theirs
+			}
 			fi, err := e.Info()
 			if err != nil {
 				continue

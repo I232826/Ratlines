@@ -866,7 +866,8 @@ func main() {
 				fatal(logger, err)
 			}
 			offers.CanPlay = true
-			jh := &agent.JobHost{N: n, Offers: offers, Runner: sandbox.Runner{User: *sbUser, Podman: *sbPodman}, Anchors: anchors, Logger: logger, StateDir: dir}
+			jh := &agent.JobHost{N: n, Offers: offers, Runner: sandbox.Runner{User: *sbUser, Podman: *sbPodman}, Anchors: anchors, Logger: logger, StateDir: dir,
+				Spaces: &agent.PlaySpaces{StateDir: dir}}
 			go jh.Serve(ctx)
 			logger.Info("taking granted jobs", "sandbox_user", *sbUser, "port", agent.JobPort)
 		}
