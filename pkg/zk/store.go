@@ -131,6 +131,8 @@ func (s *Store) Reconcile(ctx context.Context) ([]string, error) {
 // Manifest lists the files; it is stored encrypted like everything else.
 type Manifest struct {
 	Files map[string]*File `json:"files"`
+	// Dirs are folders made on their own (they stay while empty).
+	Dirs map[string]time.Time `json:"dirs,omitempty"`
 }
 
 // File is one stored file.
@@ -397,10 +399,19 @@ func (s *Store) place(n, offset int, avoid map[string]bool) []string {
 
 // Put stores r as name (replacing any file of that name).
 func (s *Store) Put(ctx context.Context, name string, r io.Reader) error {
+	name, err := CleanPath(name)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.init(); err != nil {
 		return err
+	}
+	if _, ok := s.man.Files[name]; !ok {
+		if err := s.fits(name); err != nil {
+			return err
+		}
 	}
 	f := &File{Key: make([]byte, 32), Added: time.Now().UTC()}
 	rand.Read(f.Key)
@@ -527,14 +538,16 @@ func (s *Store) Get(ctx context.Context, name string, w io.Writer) error {
 	return nil
 }
 
-// Entry is a file as listed.
+// Entry is a file or folder as listed (Name: its path).
 type Entry struct {
 	Name  string    `json:"name"`
-	Size  int64     `json:"size"`
+	Size  int64     `json:"size"` // a folder: all in it
 	Added time.Time `json:"added"`
+	Dir   bool      `json:"dir,omitempty"`
+	Files int       `json:"files,omitempty"` // a folder: how many files in it, all the way down
 }
 
-// List lists the files.
+// List lists every file and folder.
 func (s *Store) List() ([]Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -542,30 +555,81 @@ func (s *Store) List() ([]Entry, error) {
 		return nil, err
 	}
 	out := []Entry{}
+	dirs := map[string]*Entry{}
+	dir := func(p string) *Entry {
+		if e := dirs[p]; e != nil {
+			return e
+		}
+		e := &Entry{Name: p, Dir: true, Added: s.man.Dirs[p]}
+		dirs[p] = e
+		return e
+	}
+	for p := range s.man.Dirs {
+		for d := p; ; d = d[:strings.LastIndex(d, "/")] {
+			dir(d)
+			if !strings.Contains(d, "/") {
+				break
+			}
+		}
+	}
 	for n, f := range s.man.Files {
 		out = append(out, Entry{Name: n, Size: f.Size, Added: f.Added})
+		for d := n; strings.Contains(d, "/"); {
+			d = d[:strings.LastIndex(d, "/")]
+			e := dir(d)
+			e.Size += f.Size
+			e.Files++
+			if f.Added.After(e.Added) {
+				e.Added = f.Added
+			}
+		}
+	}
+	for _, e := range dirs {
+		out = append(out, *e)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
 
-// Delete removes a file and its pieces.
+// Delete removes a file and its pieces, or a folder with all in it.
 func (s *Store) Delete(ctx context.Context, name string) error {
+	name, err := CleanPath(name)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.init(); err != nil {
 		return err
 	}
-	f, ok := s.man.Files[name]
-	if !ok {
+	files, dirs := s.snapshot()
+	var gone []*File
+	if f, ok := s.man.Files[name]; ok {
+		delete(s.man.Files, name)
+		gone = append(gone, f)
+	} else if s.isDir(name) {
+		pre := name + "/"
+		for n, f := range files {
+			if strings.HasPrefix(n, pre) {
+				delete(s.man.Files, n)
+				gone = append(gone, f)
+			}
+		}
+		for n := range dirs {
+			if n == name || strings.HasPrefix(n, pre) {
+				delete(s.man.Dirs, n)
+			}
+		}
+	} else {
 		return fmt.Errorf("zk: no file %q", name)
 	}
-	delete(s.man.Files, name)
 	if err := s.saveManifest(ctx); err != nil {
-		s.man.Files[name] = f
+		s.restore(files, dirs)
 		return err
 	}
-	s.deletePieces(ctx, f)
+	for _, f := range gone {
+		s.deletePieces(ctx, f)
+	}
 	return nil
 }
 

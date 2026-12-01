@@ -132,6 +132,22 @@ func (z ZKAPI) Delete(ctx context.Context, name string) error {
 	return s.Delete(ctx, name)
 }
 
+func (z ZKAPI) MakeDir(ctx context.Context, path string) error {
+	s, err := z.store()
+	if err != nil {
+		return err
+	}
+	return s.MakeDir(ctx, path)
+}
+
+func (z ZKAPI) Move(ctx context.Context, from, to string) error {
+	s, err := z.store()
+	if err != nil {
+		return err
+	}
+	return s.Move(ctx, from, to)
+}
+
 // NewZKAPI is the agent's store: -zk-nodes and the storage it's granted.
 func NewZKAPI(stateDir, nodes string, k, m int, client *http.Client, found func() []string) *ZKAPI {
 	var ns []string

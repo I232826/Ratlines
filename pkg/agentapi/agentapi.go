@@ -300,6 +300,8 @@ type ZKControl interface {
 	Put(ctx context.Context, name string, r io.Reader) error
 	Get(ctx context.Context, name string, w io.Writer) error
 	Delete(ctx context.Context, name string) error
+	MakeDir(ctx context.Context, path string) error
+	Move(ctx context.Context, from, to string) error
 	// Storage is how many machines offer this device storage, and how
 	// many of them answer right now.
 	Storage(ctx context.Context) any
@@ -873,13 +875,13 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /zk/files", func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("name")
-		if !zkOr(w) || name == "" || strings.ContainsAny(name, "/\x00") {
+		if !zkOr(w) || name == "" || strings.ContainsRune(name, 0) {
 			http.Error(w, "bad name", http.StatusBadRequest)
 			return
 		}
 		reply(w, nil, s.ZK.Put(r.Context(), name, r.Body))
 	})
-	mux.HandleFunc("GET /zk/files/{name}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /zk/files/{name...}", func(w http.ResponseWriter, r *http.Request) {
 		if zkOr(w) {
 			w.Header().Set("Content-Type", "application/octet-stream")
 			if err := s.ZK.Get(r.Context(), r.PathValue("name"), w); err != nil {
@@ -887,9 +889,27 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 	})
-	mux.HandleFunc("DELETE /zk/files/{name}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /zk/files/{name...}", func(w http.ResponseWriter, r *http.Request) {
 		if zkOr(w) {
 			reply(w, nil, s.ZK.Delete(r.Context(), r.PathValue("name")))
+		}
+	})
+	mux.HandleFunc("POST /zk/dirs", func(w http.ResponseWriter, r *http.Request) {
+		if zkOr(w) {
+			reply(w, nil, s.ZK.MakeDir(r.Context(), r.URL.Query().Get("name")))
+		}
+	})
+	mux.HandleFunc("POST /zk/move", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			From string `json:"from"`
+			To   string `json:"to"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if zkOr(w) {
+			reply(w, nil, s.ZK.Move(r.Context(), req.From, req.To))
 		}
 	})
 	mux.HandleFunc("POST /onion/connect", func(w http.ResponseWriter, r *http.Request) {

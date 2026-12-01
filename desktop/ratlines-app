@@ -9,6 +9,7 @@ use it), and to a Ratlines cloud server over HTTP(S) for files."""
 
 import http.client
 import http.cookies
+import copy
 import json
 import math
 import os
@@ -105,7 +106,8 @@ def networks():
     """The networks this machine is in: (letter, control socket). The
     first is the main agent's; each further one runs as its own service
     (ratlines-agent -also-join) with a socket per letter."""
-    out = [("A", "/run/ratlines/agent.sock" if os.path.exists("/run/ratlines/agent.sock") else SETTINGS.socket_path())]
+    first = os.environ.get("RATLINES_SOCKET") or ("/run/ratlines/agent.sock" if os.path.exists("/run/ratlines/agent.sock") else SETTINGS.socket_path())
+    out = [("A", first)]
     for p in sorted(glob.glob("/run/ratlines/[b-p].sock")):
         out.append((os.path.basename(p)[0].upper(), p))
     return out
@@ -174,9 +176,10 @@ def agent_at(sock, method, path, body=None, timeout=30):
 
 
 
-def zk_upload(path, progress):
-    """Streams a file into the zero-knowledge cloud through the agent."""
-    name = os.path.basename(path)
+def zk_upload(path, progress, name=None):
+    """Streams a file into the zero-knowledge cloud through the agent, as
+    name (a path in it; its own name at the top if not given)."""
+    name = name or os.path.basename(path)
     size = os.path.getsize(path)
     conn = UnixHTTPConnection(main_socket(), timeout=1800)
     try:
@@ -421,6 +424,17 @@ def keep_scroll(outer):
             a.disconnect(hid[0])
             hid[0] = None
     hid[0] = adj.connect("changed", changed)
+
+
+def vanish(win, row, call, ok=None, then=None):
+    """Takes a row away at once and asks the agent; back it comes, with
+    the reason, if the agent says no."""
+    row.set_visible(False)
+
+    def failed(m, _s):
+        row.set_visible(True)
+        win.toast(m)
+    run(call, lambda _r: (win.toast(ok) if ok else None, then() if then else None), failed)
 
 
 def card():
@@ -910,8 +924,23 @@ class ChatPage(Page):
             return
         self.entry.set_text("")
         room = self.room
+        # It shows at once, a little faint until the room has it.
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, opacity=0.55)
+        head = Gtk.Box(spacing=8)
+        head.append(label((self.win.status or {}).get("name", "you"), ("msg-author", "msg-me")))
+        head.append(label("sending…", ("dim", "small")))
+        box.append(head)
+        box.append(label(text, ("msg-body",), wrap=True, selectable=True))
+        self.msgs.append(box)
+        GLib.idle_add(lambda: self.scroller.get_vadjustment().set_value(self.scroller.get_vadjustment().get_upper()) and False)
+
+        def failed(m, _s):
+            if box.get_parent() is not None:
+                self.msgs.remove(box)
+            self.win.toast(m)
+            self.entry.set_text(text)
         run(lambda: agent("POST", f"/rooms/{urllib.parse.quote(room)}/messages", {"body": text}),
-            lambda _r: self.load_messages(), lambda m, _s: (self.win.toast(m), self.entry.set_text(text)))
+            lambda _r: self.load_messages(), failed)
 
     def new_room(self):
         dlg = Adw.AlertDialog(heading="New room", body="Lower-case letters, digits and dashes.")
@@ -936,33 +965,205 @@ class ChatPage(Page):
         dlg.present(self.win)
 
 
+def zk_parent(name):
+    """The folder a cloud path is in ("" for the top)."""
+    return name.rsplit("/", 1)[0] if "/" in name else ""
+
+
+def zk_base(name):
+    return name.rsplit("/", 1)[-1]
+
+
+def zk_join(folder, name):
+    return f"{folder}/{name}" if folder else name
+
+
+def file_icon(name):
+    """A symbolic icon for a file, by what its name says it is."""
+    ctype, _ = Gio.content_type_guess(name, None)
+    icon = Gio.content_type_get_symbolic_icon(ctype)
+    names = icon.get_names() if isinstance(icon, Gio.ThemedIcon) else []
+    theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+    return next((n for n in names if theme.has_icon(n)), "text-x-generic-symbolic")
+
+
+def file_tile(icon, folder=False):
+    """A file's or folder's icon on a small rounded tile."""
+    t = Gtk.Image(icon_name=icon, pixel_size=20, valign=Gtk.Align.CENTER)
+    t.add_css_class("file-tile")
+    if folder:
+        t.add_css_class("folder-tile")
+    return t
+
+
+def row_menu(items):
+    """A ⋮ button with a small menu: items are (label, fn, danger)."""
+    mb = Gtk.MenuButton(icon_name="view-more-symbolic", valign=Gtk.Align.CENTER, tooltip_text="More")
+    mb.add_css_class("flat")
+    pop = Gtk.Popover()
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=4, margin_bottom=4, margin_start=4, margin_end=4)
+    for text, fn, danger in items:
+        b = Gtk.Button(label=text)
+        b.add_css_class("flat")
+        b.get_child().set_xalign(0)
+        if danger:
+            b.add_css_class("error")
+        b.connect("clicked", lambda _b, fn=fn: (pop.popdown(), fn()))
+        box.append(b)
+    pop.set_child(box)
+    mb.set_popover(pop)
+    return mb
+
+
 class FilesPage(Page):
+    """Your private cloud, in folders: open them, upload files or whole
+    folders (or drop them on the page), download, rename, move, delete.
+    Everything shows at once; the cloud catches up behind it."""
     title, icon = "Files", "folder-symbolic"
 
     def __init__(self, win):
         super().__init__(win)
-        self.widget, self.box = page_scaffold("Files", "Your private cloud: encrypted on your devices with your identity's key, "
-                                                       "spread over the machines that offer you storage, in all your networks. "
-                                                       "They hold pieces they can't read.")
-        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.widget, self.box = page_scaffold("Files")
+        self.top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.box.append(self.top)
         self.box.append(self.body)
-        self.busy = False
+        self.cwd = ""
+        self.entries = None   # what the cloud lists (files and folders, by path)
+        self.st = {}
+        self.pending = {}     # cloud path -> {"frac", "size", "label"}: on their way up or down
+        self.query = ""
+        self.loaded = False
+        self.build_top()
+        drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        drop.connect("drop", self.dropped)
+        drop.connect("enter", lambda *_: (self.body.add_css_class("drop-here"), Gdk.DragAction.COPY)[1])
+        drop.connect("leave", lambda *_: self.body.remove_css_class("drop-here"))
+        self.widget.add_controller(drop)
+
+    # ── the bar on top: where you are, search, new folder, upload
+
+    def build_top(self):
+        bar = Gtk.Box(spacing=8)
+        self.crumbs = Gtk.Box(spacing=0, hexpand=True)
+        self.crumbs.add_css_class("crumbs")
+        bar.append(self.crumbs)
+        self.search = Gtk.SearchEntry(placeholder_text="Search your cloud", width_chars=18)
+        self.search.connect("search-changed", lambda e: (setattr(self, "query", e.get_text().strip().lower()), self.draw()))
+        bar.append(self.search)
+        self.top.append(bar)
+        acts = Gtk.Box(spacing=8)
+        up = pill_button("Upload files", primary=True)
+        up.connect("clicked", lambda *_: self.pick_upload())
+        acts.append(up)
+        upd = pill_button("Upload a folder")
+        upd.connect("clicked", lambda *_: self.pick_upload_folder())
+        acts.append(upd)
+        nf = Gtk.Button(icon_name="folder-new-symbolic", tooltip_text="New folder", valign=Gtk.Align.CENTER)
+        nf.add_css_class("flat")
+        nf.connect("clicked", lambda *_: self.new_folder())
+        acts.append(nf)
+        self.summary = label("", ("dim",), wrap=True)
+        self.summary.set_hexpand(True)
+        self.summary.set_xalign(1.0)
+        acts.append(self.summary)
+        self.top.append(acts)
+        self.top.set_visible(False)
+
+    def draw_crumbs(self):
+        clear(self.crumbs)
+        parts = self.cwd.split("/") if self.cwd else []
+        trail = [("Cloud", "")] + [(p, "/".join(parts[:i + 1])) for i, p in enumerate(parts)]
+        for i, (name, path) in enumerate(trail):
+            if i:
+                self.crumbs.append(label("›", ("dim",)))
+            b = Gtk.Button(label=name)
+            b.add_css_class("flat")
+            if i == len(trail) - 1:
+                b.add_css_class("crumb-here")
+            b.connect("clicked", lambda _b, p=path: self.go(p))
+            self.drop_into(b, path)  # drop a row on it: it moves there
+            self.crumbs.append(b)
+
+    # ── loading
 
     def refresh(self):
-        if self.busy:
-            return
+        if self.pending:
+            return  # what's on its way shows already; the list comes after
 
         def load():
             st = agent_at(main_socket(), "GET", "/zk/storage") or {}
             if not st.get("usable"):
                 return st, None
             return st, agent_at(main_socket(), "GET", "/zk/files") or []
-        run(load, lambda r: self.show(r[1], r[0]), self.fail)
+        run(load, self.loaded_, self.fail)
 
-    def show(self, zk, st=None):
-        self.zk, self.st = zk, st or {}
+    def loaded_(self, r):
+        self.st, self.entries = r
+        self.loaded = True
+        if self.entries is not None and self.cwd and not self.is_dir(self.cwd):
+            self.cwd = ""  # gone (from another device)
+        self.draw()
+
+    def fail(self, msg, _status):
+        if self.entries is not None:
+            self.win.toast(msg)  # keep what's shown
+            return
+        self.top.set_visible(False)
         clear(self.body)
-        if zk is None:
+        self.body.append(notice(msg, "warn"))
+
+    # ── what's where
+
+    def is_dir(self, p):
+        return p == "" or any(e["name"] == p and e.get("dir") for e in self.entries or [])
+
+    def children(self, folder):
+        return [e for e in self.entries or [] if zk_parent(e["name"]) == folder]
+
+    def recount(self):
+        """Folders' sizes and file counts, from the files (after a change
+        made here, before the cloud says)."""
+        files = [e for e in self.entries if not e.get("dir")]
+        names = {e["name"] for e in self.entries}
+        for f in files:  # folders a file is in, listed even if new
+            d = zk_parent(f["name"])
+            while d and d not in names:
+                self.entries.append({"name": d, "dir": True, "size": 0, "files": 0, "added": f.get("added")})
+                names.add(d)
+                d = zk_parent(d)
+        for e in self.entries:
+            if e.get("dir"):
+                inside = [f for f in files if f["name"].startswith(e["name"] + "/")]
+                e["size"], e["files"] = sum(f["size"] for f in inside), len(inside)
+
+    def change(self, local, call, ok=None, after=None):
+        """Shows local(entries) at once and asks the cloud; as it was if
+        the cloud says no."""
+        old = copy.deepcopy(self.entries)
+        local(self.entries)
+        self.recount()
+        self.draw()
+
+        def done(_r):
+            if ok:
+                self.win.toast(ok)
+            if after:
+                after()
+            self.refresh()
+
+        def failed(m, _s):
+            self.entries = old
+            self.draw()
+            self.win.toast(m)
+        run(call, done, failed)
+
+    # ── drawing
+
+    def draw(self):
+        if self.entries is None:
+            self.top.set_visible(False)
+            clear(self.body)
             st = self.st
             if st.get("identity") is False:
                 msg = "This device doesn't carry your identity, so it can't open your cloud."
@@ -972,88 +1173,390 @@ class FilesPage(Page):
                 msg = "No storage yet: nobody offers you storage. A machine's owner offers it under Machines."
             self.body.append(notice(msg, "info"))
             return
-        self.show_zk()
-
-    def fail(self, msg, _status):
+        self.top.set_visible(True)
+        self.draw_crumbs()
+        files = [e for e in self.entries if not e.get("dir")]
+        n = self.st.get("usable") or 0
+        self.summary.set_label(f"{len(files)} file{'s' if len(files) != 1 else ''} · {size_text(sum(f['size'] for f in files))}"
+                               f" · kept on {n} machine{'s' if n != 1 else ''}")
         clear(self.body)
-        self.body.append(notice(msg, "warn"))
-
-    def show_zk(self):
-        zk = getattr(self, "zk", None)
-        if zk is None:
-            return
-        bar = Gtk.Box(spacing=8)
-        self.up = FillButton("Upload…")
-        self.up.connect("clicked", lambda *_: self.pick_zk_upload())
-        bar.append(self.up)
-        self.zk_progress = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER, visible=False)
-        bar.append(self.zk_progress)
-        self.body.append(bar)
-        if not zk:
-            self.body.append(label("Nothing stored yet.", ("dim",)))
+        if self.query:
+            shown = [e for e in self.entries if self.query in zk_base(e["name"]).lower()]
+        else:
+            shown = self.children(self.cwd)
+        shown.sort(key=lambda e: (not e.get("dir"), zk_base(e["name"]).lower()))
+        here = [p for p, job in self.pending.items() if not job.get("down") and zk_parent(p) == self.cwd and not self.query]
+        if not shown and not here:
+            self.body.append(self.empty_state())
             return
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
-        for f in zk:
-            row = Adw.ActionRow(title=GLib.markup_escape_text(f["name"]),
-                                subtitle=GLib.markup_escape_text(f"{size_text(f['size'])} · added {ago(f.get('added'))}"))
-            dl = Gtk.Button(icon_name="folder-download-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Download")
-            dl.add_css_class("flat")
-            dl.connect("clicked", lambda _b, f=f: self.pick_zk_download(f))
-            rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Delete")
-            rm.add_css_class("flat")
-            rm.connect("clicked", lambda _b, f=f: run(lambda: agent_at(main_socket(), "DELETE", "/zk/files/" + urllib.parse.quote(f["name"], safe="")),
-                                                      lambda _r: self.done(f"Deleted {f['name']}"), lambda m, _s: self.win.toast(m)))
-            row.add_suffix(dl)
-            row.add_suffix(rm)
-            lst.append(row)
+        lst.add_css_class("files-list")
+        for p in here:
+            if not any(e["name"] == p for e in shown):
+                lst.append(self.pending_row(p))
+        for e in shown:
+            lst.append(self.dir_row(e) if e.get("dir") else self.file_row(e))
         self.body.append(lst)
 
-    def zk_set(self, frac, text):
-        self.zk_progress.set_visible(True)
-        self.zk_progress.set_fraction(min(1.0, frac))
-        self.zk_progress.set_text(text)
-        self.zk_progress.set_show_text(True)
+    def empty_state(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=36, margin_bottom=36, halign=Gtk.Align.CENTER)
+        box.add_css_class("drop-zone")
+        img = Gtk.Image(icon_name="folder-open-symbolic" if not self.query else "system-search-symbolic", pixel_size=56)
+        img.add_css_class("dim")
+        box.append(img)
+        if self.query:
+            box.append(label("Nothing by that name", ("card-title",), xalign=0.5))
+        else:
+            box.append(label("Nothing here yet" if self.cwd else "Your cloud is empty", ("card-title",), xalign=0.5))
+            box.append(label("Drop files or folders here, or upload them.", ("dim",), xalign=0.5))
+        return box
+
+    def subtitle_where(self, e):
+        return (f" · in {zk_parent(e['name']) or 'Cloud'}") if self.query else ""
+
+    def dir_row(self, e):
+        name = e["name"]
+        sub = (f"{e.get('files', 0)} file{'s' if e.get('files', 0) != 1 else ''} · {size_text(e['size'])}"
+               if e.get("files") else "Empty") + self.subtitle_where(e)
+        going = sum(1 for p, j in self.pending.items() if not j.get("down") and p.startswith(name + "/"))
+        if going:
+            sub = f"{going} file{'s' if going != 1 else ''} going up" + ("" if sub.startswith("Empty") else " · " + sub)
+        row = Adw.ActionRow(title=GLib.markup_escape_text(zk_base(name)), subtitle=GLib.markup_escape_text(sub), activatable=True)
+        row.add_prefix(file_tile("folder-symbolic", True))
+        row.add_suffix(row_menu([("Download", lambda: self.pick_download_folder(name), False),
+                                 ("Rename", lambda: self.rename(name), False),
+                                 ("Move to…", lambda: self.move(name), False),
+                                 ("Delete", lambda: self.delete(e), True)]))
+        row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        row.connect("activated", lambda *_: self.go(name))
+        self.drop_into(row, name)
+        self.drag_from(row, name)
+        return row
+
+    def file_row(self, e):
+        name = e["name"]
+        row = Adw.ActionRow(title=GLib.markup_escape_text(zk_base(name)),
+                            subtitle=GLib.markup_escape_text(f"{size_text(e['size'])} · added {ago(e.get('added'))}" + self.subtitle_where(e)))
+        row.add_prefix(file_tile(file_icon(name)))
+        dl = Gtk.Button(icon_name="folder-download-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Download")
+        dl.add_css_class("flat")
+        dl.connect("clicked", lambda *_: self.pick_download(e))
+        row.add_suffix(dl)
+        row.add_suffix(row_menu([("Rename", lambda: self.rename(name), False),
+                                 ("Move to…", lambda: self.move(name), False),
+                                 ("Delete", lambda: self.delete(e), True)]))
+        self.drag_from(row, name)
+        return row
+
+    def pending_row(self, p):
+        job = self.pending[p]
+        row = Adw.ActionRow(title=GLib.markup_escape_text(zk_base(p)), subtitle=GLib.markup_escape_text(job["label"]))
+        row.set_opacity(0.75)
+        row.add_prefix(file_tile(file_icon(p)))
+        bar = Gtk.ProgressBar(valign=Gtk.Align.CENTER, width_request=140, fraction=job["frac"])
+        job["bar"] = bar
+        row.add_suffix(bar)
+        return row
+
+    # ── moving things by dragging: a row onto a folder, or onto a crumb
+
+    def drag_from(self, row, name):
+        src = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+        src.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value("ratlines-zk:" + name))
+        row.add_controller(src)
+
+    def drop_into(self, widget, folder):
+        t = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
+
+        def dropped(_t, value, _x, _y):
+            if not isinstance(value, str) or not value.startswith("ratlines-zk:"):
+                return False
+            src = value.removeprefix("ratlines-zk:")
+            if src != folder and zk_parent(src) != folder:
+                self.move_to(src, folder)
+            return True
+        t.connect("drop", dropped)
+        widget.add_controller(t)
+
+    # ── going places
+
+    def go(self, folder):
+        self.cwd = folder
+        if self.query:
+            self.search.set_text("")  # draws
+        else:
+            self.draw()
+
+    # ── making, renaming, moving, deleting: all show at once
+
+    def ask_name(self, heading, text, ok, then):
+        dlg = Adw.AlertDialog(heading=heading)
+        entry = Gtk.Entry(text=text, activates_default=True)
+        dlg.set_extra_child(entry)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("ok", ok)
+        dlg.set_default_response("ok")
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        stem = text.rsplit(".", 1)[0] if "." in text[1:] else text
+        GLib.idle_add(lambda: (entry.grab_focus(), entry.select_region(0, len(stem)), False)[2])
+
+        def chosen(_d, resp):
+            name = entry.get_text().strip()
+            if resp == "ok" and name and name != text:
+                if "/" in name or name in (".", ".."):
+                    self.win.toast("A name can't have a / in it")
+                    return
+                then(name)
+        dlg.connect("response", chosen)
+        dlg.present(self.win)
+
+    def taken(self, path):
+        return any(e["name"] == path for e in self.entries or [])
+
+    def new_folder(self):
+        def made(name):
+            path = zk_join(self.cwd, name)
+            if self.taken(path):
+                self.win.toast(f"There's already something called {name} here")
+                return
+            self.change(lambda es: es.append({"name": path, "dir": True, "size": 0, "files": 0, "added": None}),
+                        lambda: agent_at(main_socket(), "POST", "/zk/dirs?name=" + urllib.parse.quote(path, safe="")))
+        self.ask_name("New folder", "", "Make", made)
+
+    def rename(self, path):
+        def renamed(name):
+            self.move_to(path, zk_parent(path), name)
+        self.ask_name("Rename", zk_base(path), "Rename", renamed)
+
+    def move_to(self, src, folder, name=None):
+        dst = zk_join(folder, name or zk_base(src))
+        if dst == src:
+            return
+        if self.taken(dst):
+            self.win.toast(f"There's already something called {zk_base(dst)} there")
+            return
+        if dst.startswith(src + "/"):
+            self.win.toast("A folder can't go into itself")
+            return
+
+        def local(es):
+            for e in es:
+                if e["name"] == src:
+                    e["name"] = dst
+                elif e["name"].startswith(src + "/"):
+                    e["name"] = dst + e["name"][len(src):]
+        where = folder or "Cloud"
+        self.change(local, lambda: agent_at(main_socket(), "POST", "/zk/move", {"from": src, "to": dst}),
+                    None if name else f"Moved to {where}")
+
+    def move(self, src):
+        folders = [""] + sorted(e["name"] for e in self.entries if e.get("dir")
+                                and e["name"] != src and not e["name"].startswith(src + "/") and e["name"] != zk_parent(src))
+        if zk_parent(src) == "":
+            folders.remove("")
+        if not folders:
+            self.win.toast("Make another folder first")
+            return
+        dlg = Adw.AlertDialog(heading=f"Move {zk_base(src)}", body="Into which folder?")
+        dd = Gtk.DropDown(model=Gtk.StringList.new(["Cloud (the top)" if f == "" else "/" + f for f in folders]))
+        dlg.set_extra_child(dd)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("move", "Move")
+        dlg.set_response_appearance("move", Adw.ResponseAppearance.SUGGESTED)
+        dlg.connect("response", lambda _d, r: r == "move" and self.move_to(src, folders[dd.get_selected()]))
+        dlg.present(self.win)
+
+    def delete(self, e):
+        name = e["name"]
+
+        def gone():
+            self.change(lambda es: es.__setitem__(slice(None), [x for x in es if x["name"] != name and not x["name"].startswith(name + "/")]),
+                        lambda: agent_at(main_socket(), "DELETE", "/zk/files/" + urllib.parse.quote(name, safe="")),
+                        f"Deleted {zk_base(name)}")
+        n = e.get("files") or 0
+        if e.get("dir") and n:
+            what = f"{zk_base(name)} and the {n} file{'s' if n != 1 else ''} in it"
+        else:
+            what = zk_base(name)
+        dlg = Adw.AlertDialog(heading=f"Delete {what}?", body="It's gone from all your devices; this can't be undone.")
+        dlg.add_response("keep", "Keep")
+        dlg.add_response("delete", "Delete")
+        dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, r: r == "delete" and gone())
+        dlg.present(self.win)
+
+    # ── up and down
+
+    def set_job(self, p, frac, text=None):
+        job = self.pending.get(p)
+        if not job:
+            return False
+        job["frac"] = frac
+        if job.get("bar"):
+            job["bar"].set_fraction(min(1.0, frac))
+            if text:
+                job["bar"].set_text(text)
+                job["bar"].set_show_text(True)
         return False
 
-    def pick_zk_upload(self):
+    def upload(self, items):
+        """items: (local file, cloud path). One at a time; each shows at
+        once in its folder with how far it got."""
+        if not items:
+            return
+        names = {e["name"] for e in self.entries or []}
+        for local, path in items:
+            self.pending[path] = {"frac": 0.0, "label": f"{size_text(os.path.getsize(local))} · waiting", "size": os.path.getsize(local)}
+            # The folders it goes into show at once.
+            d = zk_parent(path)
+            while d and d not in names and self.entries is not None:
+                self.entries.append({"name": d, "dir": True, "size": 0, "files": 0, "added": None})
+                names.add(d)
+                d = zk_parent(d)
+        self.draw()
+
+        def work():
+            done, failed = 0, []
+            for local, path in items:
+                job = self.pending.get(path)
+                if job:
+                    job["label"] = f"{size_text(job['size'])} · going up"
+                    GLib.idle_add(self.draw)
+                try:
+                    zk_upload(local, lambda f, p=path: GLib.idle_add(self.set_job, p, f), name=path)
+                    done += 1
+                    GLib.idle_add(self.landed, path, job)
+                except ApiError as e:
+                    failed.append(f"{zk_base(path)}: {e}")
+                    GLib.idle_add(lambda p=path: (self.pending.pop(p, None), self.draw(), False)[2])
+            return done, failed
+
+        def finished(r):
+            done, failed = r
+            self.pending = {k: v for k, v in self.pending.items() if v.get("down")}
+            if failed:
+                self.win.toast(failed[0] if len(failed) == 1 else f"{len(failed)} didn't go up: {failed[0]}")
+            elif done:
+                self.win.toast(f"Stored {done} file{'s' if done != 1 else ''}")
+            self.refresh()
+        run(work, finished, lambda m, _s: (self.pending.clear(), self.win.toast(m), self.refresh()))
+
+    def landed(self, path, job):
+        """One file is up: it's a file in its folder now."""
+        self.pending.pop(path, None)
+        if self.entries is not None and not self.taken(path):
+            self.entries.append({"name": path, "size": (job or {}).get("size", 0),
+                                 "added": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+            self.recount()
+        self.draw()
+        return False
+
+    def files_of(self, gfiles, into):
+        """(local file, cloud path) for what was picked or dropped: files,
+        and folders with everything in them."""
+        out = []
+        for gf in gfiles:
+            path = gf.get_path()
+            if not path:
+                continue
+            if os.path.isdir(path):
+                top = os.path.basename(path.rstrip("/"))
+                for root, dirs, names in os.walk(path):
+                    rel = os.path.relpath(root, path)
+                    for n in names:
+                        full = os.path.join(root, n)
+                        if os.path.isfile(full) and not os.path.islink(full):
+                            out.append((full, zk_join(into, "/".join(p for p in (top, "" if rel == "." else rel, n) if p))))
+            elif os.path.isfile(path):
+                out.append((path, zk_join(into, os.path.basename(path))))
+        return out
+
+    def start_upload(self, gfiles):
+        if self.entries is None:
+            self.win.toast("Your cloud isn't open: nobody offers you storage yet")
+            return
+        items = self.files_of(gfiles, self.cwd)
+        clash = [p for _l, p in items if any(e["name"] == p and e.get("dir") for e in self.entries)]
+        if clash:
+            self.win.toast(f"There's a folder called {zk_base(clash[0])} already")
+            return
+        # Empty folders picked come along too.
+        for gf in gfiles:
+            p = gf.get_path()
+            if p and os.path.isdir(p):
+                top = zk_join(self.cwd, os.path.basename(p.rstrip("/")))
+                if not self.taken(top):
+                    run(lambda top=top: agent_at(main_socket(), "POST", "/zk/dirs?name=" + urllib.parse.quote(top, safe="")))
+        self.upload(items)
+
+    def pick_upload(self):
         dlg = Gtk.FileDialog(title="Store in your private cloud")
 
         def picked(d, res):
             try:
-                path = d.open_finish(res).get_path()
+                files = d.open_multiple_finish(res)
             except GLib.Error:
                 return
-            self.busy = True
-            name = os.path.basename(path)
-            up = self.up
-            up.set_progress(0.01)
+            self.start_upload([files.get_item(i) for i in range(files.get_n_items())])
+        dlg.open_multiple(self.win, None, picked)
 
-            def prog(p):
-                GLib.idle_add(up.set_progress, p, "Finishing…" if p >= 1 else None)
-            run(lambda: zk_upload(path, prog),
-                lambda _r: (up.done(), self.done(f"Stored {name}")), lambda m, _s: (up.done(), self.done(m)))
+    def pick_upload_folder(self):
+        dlg = Gtk.FileDialog(title="Store a folder in your private cloud")
 
-        dlg.open(self.win, None, picked)
+        def picked(d, res):
+            try:
+                folder = d.select_folder_finish(res)
+            except GLib.Error:
+                return
+            self.start_upload([folder])
+        dlg.select_folder(self.win, None, picked)
 
-    def pick_zk_download(self, f):
-        dlg = Gtk.FileDialog(title="Save", initial_name=f["name"])
+    def dropped(self, _t, value, _x, _y):
+        self.body.remove_css_class("drop-here")
+        self.start_upload(list(value.get_files()))
+        return True
+
+    def pick_download(self, e):
+        dlg = Gtk.FileDialog(title="Save", initial_name=zk_base(e["name"]))
 
         def picked(d, res):
             try:
                 dest = d.save_finish(res).get_path()
             except GLib.Error:
                 return
-            self.busy = True
-            run(lambda: zk_download(f["name"], f["size"], dest, lambda p: GLib.idle_add(self.zk_set, p, f"Fetching {f['name']}")),
-                lambda _r: self.done(f"Saved {os.path.basename(dest)}"), lambda m, _s: self.done(m))
-
+            self.download([(e, dest)], f"Saved {os.path.basename(dest)}")
         dlg.save(self.win, None, picked)
 
-    def done(self, msg):
-        self.busy = False
-        self.win.toast(msg)
-        self.refresh()
+    def pick_download_folder(self, folder):
+        dlg = Gtk.FileDialog(title=f"Where to put {zk_base(folder)}")
+
+        def picked(d, res):
+            try:
+                dest = d.select_folder_finish(res).get_path()
+            except GLib.Error:
+                return
+            top = os.path.join(dest, zk_base(folder))
+            items = [(f, os.path.join(top, f["name"][len(folder) + 1:])) for f in self.entries
+                     if not f.get("dir") and f["name"].startswith(folder + "/")]
+            for d_ in (e for e in self.entries if e.get("dir") and e["name"].startswith(folder + "/")):
+                os.makedirs(os.path.join(top, d_["name"][len(folder) + 1:]), exist_ok=True)
+            os.makedirs(top, exist_ok=True)
+            self.download(items, f"Saved {zk_base(folder)} in {os.path.basename(dest) or dest}")
+        dlg.select_folder(self.win, None, picked)
+
+    def download(self, items, ok):
+        for e, _dest in items:
+            self.pending.setdefault(e["name"] + "\0down", {"frac": 0.0, "label": "", "size": e["size"], "down": True})
+        self.win.toast("Fetching…" if len(items) != 1 else f"Fetching {zk_base(items[0][0]['name'])}…")
+
+        def work():
+            for e, dest in items:
+                os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+                zk_download(e["name"], e["size"], dest, lambda f: None)
+                self.pending.pop(e["name"] + "\0down", None)
+        run(work, lambda _r: self.win.toast(ok),
+            lambda m, _s: ([self.pending.pop(e["name"] + "\0down", None) for e, _d in items], self.win.toast(m)))
 
 
 def slider_row(title, lo, hi, step, value, describe):
@@ -1182,9 +1685,51 @@ class OfferPanel:
                 lst.append(row)
             self.body.append(lst)
 
-    def act(self, method, path, body=None, ok=None):
-        run(lambda: self.call(method, path, body), lambda _r: (self.win.toast(ok) if ok else None, self.refresh()),
-            lambda m, _s: self.win.toast(m))
+    def open(self, kind):
+        """A page of its own for one kind of offer (gaming, storage, …)."""
+        self.kind = kind
+        self.load(self.draw)
+        return self
+
+    def draw(self, v):
+        self.v = v
+        clear(self.body)
+        if self.kind == "gaming":
+            self.show_gaming(v, v.get("names") or {})
+        else:
+            getattr(self, "show_" + self.kind)(v)
+
+    def act(self, method, path, body=None, ok=None, local=None):
+        """Asks the agent. On a page of its own, the page shows the result
+        at once: local(v) changes a copy of what it shows the way the
+        agent will; back as it was if the agent says no. Then it's asked
+        anew, quietly (the page doesn't go blank)."""
+        if getattr(self, "kind", None) is None or getattr(self, "v", None) is None:
+            run(lambda: self.call(method, path, body), lambda _r: (self.win.toast(ok) if ok else None, self.refresh()),
+                lambda m, _s: self.win.toast(m))
+            return
+        old = self.v
+        if local:
+            new = copy.deepcopy(old)
+            local(new)
+            self.draw(new)
+            if ok:
+                self.win.toast(ok)
+        else:
+            self.body.set_sensitive(False)
+
+        def done(_r):
+            self.body.set_sensitive(True)
+            if ok and not local:
+                self.win.toast(ok)
+            self.load(self.draw)
+
+        def failed(m, _s):
+            self.body.set_sensitive(True)
+            if local:
+                self.draw(old)
+            self.win.toast(m)
+        run(lambda: self.call(method, path, body), done, failed)
 
     @staticmethod
     def offers_anything(v):
@@ -1206,7 +1751,7 @@ class OfferPanel:
                 row.add_suffix(label("quota used up", ("chip", "chip-red")))
             rv = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="End this grant")
             rv.add_css_class("flat")
-            rv.connect("clicked", lambda _b, gid=g["id"]: self.act("DELETE", f"/grants/{gid}", ok="Grant ended"))
+            rv.connect("clicked", lambda _b, gid=g["id"], row=row: vanish(self.win, row, lambda: self.call("DELETE", f"/grants/{gid}"), "Grant ended"))
             row.add_suffix(rv)
             out.append(row)
         return out
@@ -1235,7 +1780,9 @@ class OfferPanel:
                                 subtitle=GLib.markup_escape_text(f"{sh['kind']} · {what}".strip(" ·")))
             rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Stop offering it")
             rm.add_css_class("flat")
-            rm.connect("clicked", lambda _b, n=sh["name"]: self.act("DELETE", f"/offers/{n}", ok="No longer offered"))
+            rm.connect("clicked", lambda _b, n=sh["name"]: self.act("DELETE", f"/offers/{n}", ok="No longer offered", local=lambda v: (
+                v.update(netshares=[x for x in v.get("netshares") or [] if x["name"] != n]),
+                v.update(grants=[g for g in v.get("grants") or [] if g["share"] != n]))))
             row.add_suffix(rm)
             lst.append(row)
             for r in self.grant_rows(v, sh["name"]):
@@ -1281,7 +1828,7 @@ class OfferPanel:
         row.append(save)
         if c:
             off = pill_button("Stop offering", danger=True)
-            off.connect("clicked", lambda _b: self.act("PUT", "/offers/compute", None, ok="Compute withdrawn"))
+            off.connect("clicked", lambda _b: self.act("PUT", "/offers/compute", None, ok="Compute withdrawn", local=lambda v: v.update({"compute": None})))
             row.append(off)
         self.body.append(row)
         if c:
@@ -1372,7 +1919,7 @@ class OfferPanel:
         row.append(b)
         if st:
             off = pill_button("Stop offering", danger=True)
-            off.connect("clicked", lambda _b: self.act("PUT", "/offers/storage", None, ok="Storage withdrawn"))
+            off.connect("clicked", lambda _b: self.act("PUT", "/offers/storage", None, ok="Storage withdrawn", local=lambda v: v.update({"storage": None})))
             row.append(off)
         self.body.append(row)
 
@@ -1432,7 +1979,7 @@ class OfferPanel:
         row.append(b)
         if co:
             off = pill_button("Stop offering", danger=True)
-            off.connect("clicked", lambda _b: self.act("PUT", "/offers/containers", None, ok="No longer offered"))
+            off.connect("clicked", lambda _b: self.act("PUT", "/offers/containers", None, ok="No longer offered", local=lambda v: v.update({"containers": None})))
             row.append(off)
         self.body.append(row)
 
@@ -1610,7 +2157,7 @@ class OfferPanel:
         row.append(b)
         if play:
             stop = pill_button("Stop sharing", danger=True)
-            stop.connect("clicked", lambda *_: self.act("PUT", "/offers/play", None, ok="No longer shared"))
+            stop.connect("clicked", lambda *_: self.act("PUT", "/offers/play", None, ok="No longer shared", local=lambda v: v.update({"play": None})))
             row.append(stop)
         self.body.append(row)
         self.show_play_setup(update=True)
@@ -1884,7 +2431,25 @@ class ContainersPanel:
         run(lambda: agent(method, path, body), lambda _r: (self.win.toast(ok) if ok else None, self.refresh()),
             lambda m, _s: self.win.toast(m))
 
+    def predict(self, local, call, ok=None):
+        """Shows the result at once, asks, then shows what's true."""
+        old = getattr(self, "v", None) or {}
+        new = copy.deepcopy(old)
+        local(new)
+        self.show(new)
+        run(call, lambda _r: (self.win.toast(ok) if ok else None, self.load()),
+            lambda m, _s: (self.show(old), self.win.toast(m)))
+
+    def flip(self, c):
+        act = "stop" if c.get("running") else "start"
+        def local(v):
+            for x in v.get("containers") or []:
+                if x["id"] == c["id"]:
+                    x["running"] = act == "start"
+        self.predict(local, lambda: agent("POST", f"/containers/{self.host}/{c['id']}/{act}"))
+
     def show(self, v):
+        self.v = v
         clear(self.body)
         mine = [c for c in v.get("containers") or [] if c["host"] == self.host]
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
@@ -1902,7 +2467,7 @@ class ContainersPanel:
             onoff = Gtk.Button(icon_name="media-playback-stop-symbolic" if c.get("running") else "media-playback-start-symbolic",
                                valign=Gtk.Align.CENTER, tooltip_text="Stop" if c.get("running") else "Start")
             onoff.add_css_class("flat")
-            onoff.connect("clicked", lambda _b, c=c: self.act("POST", f"/containers/{self.host}/{c['id']}/{'stop' if c.get('running') else 'start'}"))
+            onoff.connect("clicked", lambda _b, c=c: self.flip(c))
             row.add_suffix(onoff)
             rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Remove it, with what's in it")
             rm.add_css_class("flat")
@@ -1935,7 +2500,9 @@ class ContainersPanel:
         dlg.add_response("keep", "Keep it")
         dlg.add_response("rm", "Remove")
         dlg.set_response_appearance("rm", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.connect("response", lambda _d, r: r == "rm" and self.act("DELETE", f"/containers/{self.host}/{c['id']}", ok="Removed"))
+        dlg.connect("response", lambda _d, r: r == "rm" and self.predict(
+            lambda v: v.update(containers=[x for x in v.get("containers") or [] if x["id"] != c["id"]]),
+            lambda: agent("DELETE", f"/containers/{self.host}/{c['id']}"), "Removed"))
         dlg.present(self.win)
 
 
@@ -2214,7 +2781,19 @@ class JobsPanel:
         run(lambda: agent(method, path, body), lambda _r: (self.win.toast(ok) if ok else None, self.refresh()),
             lambda m, _s: self.win.toast(m))
 
+    def stop(self, j):
+        old = getattr(self, "jobs", None) or []
+        new = copy.deepcopy(old)
+        for x in new:
+            if x["id"] == j["id"]:
+                x["running"] = False
+        self.show(new)
+        run(lambda: agent("DELETE", f"/jobs/{j['host']}/{j['id']}"), lambda _r: (self.win.toast("Stopped"), self.load()),
+            lambda m, _s: (self.show(old), self.win.toast(m)))
+
     def show(self, jobs):
+        self.jobs = jobs
+        clear(self.body)
         self.body.append(label("Run a container here, in a sandbox. With internet on, its traffic leaves through "
                                "your own line, never the host's.", ("dim",), wrap=True))
         form = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
@@ -2247,7 +2826,7 @@ class JobsPanel:
             if j.get("running"):
                 st = Gtk.Button(icon_name="media-playback-stop-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Stop")
                 st.add_css_class("flat")
-                st.connect("clicked", lambda _b, j=j: self.act("DELETE", f"/jobs/{j['host']}/{j['id']}", ok="Stopped"))
+                st.connect("clicked", lambda _b, j=j: self.stop(j))
                 row.add_suffix(st)
             lst.append(row)
         if not jobs:
@@ -2595,26 +3174,21 @@ class MachinesPage(Page):
                 play_sub = "Not set up yet: one button"
             rows = [
                 ("input-gaming-symbolic", "Lend it for gaming", play_sub,
-                 lambda: self.push_sub(d["name"], "Gaming", lambda b, r: OfferPanel(self.win, b, r, prefix).load(
-                     lambda v2: (clear(b), OfferPanel(self.win, b, r, prefix).show_gaming(v2, v2.get("names") or {}))))),
+                 lambda: self.push_sub(d["name"], "Gaming", lambda b, r: OfferPanel(self.win, b, r, prefix).open("gaming"))),
                 ("drive-harddisk-symbolic", "Offer cloud storage",
                  (f"{st['gb']} GB · " + ("everyone" if "*" in (st.get("for") or []) else
                                          f"{len(st.get('for') or [])} picked" if st.get("for") else "only you")) if st else "Not offered",
-                 lambda: self.push_sub(d["name"], "Cloud storage", lambda b, r: OfferPanel(self.win, b, r, prefix).load(
-                     lambda v2: (clear(b), OfferPanel(self.win, b, r, prefix).show_storage(v2))))),
+                 lambda: self.push_sub(d["name"], "Cloud storage", lambda b, r: OfferPanel(self.win, b, r, prefix).open("storage"))),
                 ("system-run-symbolic", "Offer compute",
                  f"{c['cpus']:g} CPUs, {c['memory_mb'] // 1024} GB a job · {who('@compute')}" if c else "Not offered",
-                 lambda: self.push_sub(d["name"], "Compute", lambda b, r: OfferPanel(self.win, b, r, prefix).load(
-                     lambda v2: (clear(b), OfferPanel(self.win, b, r, prefix).show_compute(v2))))),
+                 lambda: self.push_sub(d["name"], "Compute", lambda b, r: OfferPanel(self.win, b, r, prefix).open("compute"))),
                 ("utilities-terminal-symbolic", "Offer containers",
                  (f"{v['containers'].get('per_person') or 1} each · " + ("everyone" if "*" in (v["containers"].get("for") or [])
                   else f"{len(v['containers'].get('for') or [])} picked" if v["containers"].get("for") else "only you"))
                  if v.get("containers") else "Not offered",
-                 lambda: self.push_sub(d["name"], "Containers", lambda b, r: OfferPanel(self.win, b, r, prefix).load(
-                     lambda v2: (clear(b), OfferPanel(self.win, b, r, prefix).show_containers(v2))))),
+                 lambda: self.push_sub(d["name"], "Containers", lambda b, r: OfferPanel(self.win, b, r, prefix).open("containers"))),
                 ("network-server-symbolic", "Share services on its network",
-                 f"{n_share} offered" if n_share else "None", lambda: self.push_sub(d["name"], "Services", lambda b, r: OfferPanel(self.win, b, r, prefix).load(
-                     lambda v2: (clear(b), OfferPanel(self.win, b, r, prefix).show_shares(v2))))),
+                 f"{n_share} offered" if n_share else "None", lambda: self.push_sub(d["name"], "Services", lambda b, r: OfferPanel(self.win, b, r, prefix).open("shares"))),
             ]
             body.append(label("What it offers", ("section",)))
             body.append(self.action_list(rows))
@@ -2635,7 +3209,7 @@ class MachinesPage(Page):
 
     AUTOPANIC_CHOICES = [
         ("From its roles", None),
-        ("Server: wipe after 2 min unseen", {"preset": "server"}),
+        ("Server: wipe if carried off from home (30 min)", {"preset": "server"}),
         ("Desktop: quarantine after 3 days unseen", {"preset": "desktop"}),
         ("Laptop: quarantine after 2 days unseen", {"preset": "laptop"}),
         ("Phone", {"preset": "phone"}),
@@ -3857,7 +4431,7 @@ class IdentityPage(Page):
                 if not inv.get("used"):
                     x = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Take it back")
                     x.add_css_class("flat")
-                    x.connect("clicked", lambda _b, i=inv: self.act("DELETE", "/invites/" + i["id"], ok="Invite taken back"))
+                    x.connect("clicked", lambda _b, i=inv, row=row: vanish(self.win, row, lambda: agent("DELETE", "/invites/" + i["id"]), "Invite taken back"))
                     row.add_suffix(x)
                 il.append(row)
             self.body.insert_child_after(il, c)
@@ -4995,6 +5569,14 @@ headerbar { box-shadow: none; }
 .use-list > row { min-height: 68px; }
 scale highlight { background: var(--bf-coral); }
 switch:checked { background: var(--bf-green); }
+.crumbs > button { padding: 4px 8px; font-weight: 600; color: var(--bf-muted); }
+.crumbs > button.crumb-here { color: var(--window-fg-color); }
+.files-list > row { min-height: 54px; }
+.files-list progressbar > trough > progress { background: var(--bf-coral); }
+.file-tile { min-width: 40px; min-height: 40px; border-radius: 12px; background: var(--bf-well); color: var(--bf-body); margin-right: 4px; }
+.folder-tile { background: color-mix(in srgb, var(--bf-coral) 18%, transparent); color: var(--bf-coral); }
+.drop-zone { padding: 28px 48px; border: 2px dashed var(--border-color); border-radius: 24px; }
+.drop-here { outline: 2px dashed var(--bf-coral); outline-offset: 6px; border-radius: 18px; }
 """
 
 

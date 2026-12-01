@@ -579,7 +579,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     fun loadFiles() = act(busy = false) {
         val (code, body) = runCatching { io { Core.api("GET", "/zk/files") } }.getOrElse { 0 to it.message }
         if (code == 200) {
-            _files.value = (body as? JSONArray).objects(); _filesNote.value = null
+            _files.value = (body as? JSONArray).objects().filter { !it.optBoolean("dir") }; _filesNote.value = null
         } else {
             _files.value = null; _filesNote.value = body?.toString()
         }
