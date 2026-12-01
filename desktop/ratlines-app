@@ -2988,7 +2988,22 @@ class MachinesPage(Page):
         """The list again, drawn anew only when something changed (who's
         online, machines, bookings, offers), and only while it's shown:
         a machine's own page keeps what's being typed in it."""
-        if self.nav.get_visible_page().get_tag() != "root":
+        tag = self.nav.get_visible_page().get_tag()
+        if tag == "machine" and getattr(self, "open", None):
+            # A machine's own page: drawn anew only when its gaming changed
+            # (a booking, a session starting or ending), so what's being
+            # typed elsewhere on it stays.
+            name, refresh = self.open
+
+            def changed(res):
+                if self.nav.get_visible_page().get_tag() != "machine" or self.open[0] != name:
+                    return
+                self.resources = res
+                if self.gaming_key(name) != getattr(self, "open_key", None):
+                    refresh()
+            run(lambda: agent("GET", "/resources") or [], changed, lambda *_: None)
+            return
+        if tag != "root":
             return
 
         def load():
@@ -3146,11 +3161,29 @@ class MachinesPage(Page):
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         box.append(body)
 
-        def refresh():
+        def draw():
             fresh = next((x for x in self.devices if x["name"] == d["name"]), d)
+            self.open_key = self.gaming_key(d["name"])
             keep_scroll(outer)
             clear(body)
             self.fill_machine(fresh, body, refresh)
+
+        def refresh():
+            # Drawn from what the machines say now (bookings, who plays),
+            # not from what the list fetched earlier; what's shown stays
+            # until then.
+            def load():
+                devs = agent("GET", "/devices") or []
+                try:
+                    res = agent("GET", "/resources") or []
+                except ApiError:
+                    res = self.resources
+                return devs, res
+
+            def got(r):
+                self.devices, self.resources = r
+                draw()
+            run(load, got, lambda *_: draw())
         self.open = (d["name"], refresh)
         if (self.win.status or {}).get("has_admin") and not d.get("self"):
             row = Gtk.Box(spacing=8)
@@ -3205,7 +3238,17 @@ class MachinesPage(Page):
         self.nav.push(Adw.NavigationPage(title=title, child=outer, tag="sub"))
 
     def refresh_list_only(self):
-        run(lambda: (agent("GET", "/devices") or [], self.resources, self.offers_or_none()), self.show, lambda *_: None)
+        def load():
+            try:
+                res = agent("GET", "/resources") or []
+            except ApiError:
+                res = self.resources
+            return agent("GET", "/devices") or [], res, self.offers_or_none()
+        run(load, self.show, lambda *_: None)
+
+    def gaming_key(self, name):
+        """What a machine's Gaming section shows, to tell when it changed."""
+        return json.dumps([r for r in self.resources if r.get("host") == name], sort_keys=True, default=str)
 
     def offers_or_none(self):
         try:
