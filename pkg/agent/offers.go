@@ -88,6 +88,18 @@ func OpenOffers(n *node.Node, stateDir string) *Offers {
 	if o.state.Usage == nil {
 		o.state.Usage = map[string]map[string]int64{}
 	}
+	// A play session's way out lives as long as this process remembers it
+	// (JobClient.playExits); one from before a restart is nobody's.
+	keep := o.state.JobExits[:0]
+	for _, h := range o.state.JobExits {
+		if !strings.HasPrefix(h.Name, "play-") {
+			keep = append(keep, h)
+		}
+	}
+	if len(keep) != len(o.state.JobExits) {
+		o.state.JobExits = keep
+		o.save()
+	}
 	return o
 }
 

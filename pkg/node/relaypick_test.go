@@ -85,3 +85,19 @@ func TestRelayPlan(t *testing.T) {
 		t.Error("state kept a peer that is no longer configured")
 	}
 }
+
+// A handed-out config only dials in: never relayed, however long it's
+// silent.
+func TestRelayLeavesDialInAlone(t *testing.T) {
+	k, _ := wgtypes.GeneratePrivateKey()
+	r := &fakeRelay{}
+	st := newRelayState()
+	now := time.Now()
+	for i := 0; i < 5; i++ {
+		peers := st.plan([]mesh.Peer{{PublicKey: k.PublicKey(), DialIn: true}}, nil, now, r)
+		if peers[0].Endpoint != nil || st.count() != 0 {
+			t.Fatalf("a dial-in peer got relayed: %+v", peers[0])
+		}
+		now = now.Add(RelayAfter)
+	}
+}

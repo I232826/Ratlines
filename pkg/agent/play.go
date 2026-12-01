@@ -329,6 +329,13 @@ func (c *JobClient) Play(ctx context.Context, host, resource string, codecs []st
 	}
 	req := PlayRequest{Codecs: codecs}
 	key := host + "/play/" + resource
+	// On one's own machine the session uses its own line (ensureSession):
+	// no way out needed.
+	if d, ok := c.N.Network().Device(host); ok && c.Src != nil {
+		if me := c.Src.DeviceCert(); me != nil && me.Owner != "" && d.Owner == me.Owner {
+			egress = false
+		}
+	}
 	if egress {
 		// The session may have been (re)started without a way out, so the
 		// exit always goes along; it is made once per held resource.

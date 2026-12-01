@@ -21,6 +21,9 @@ type Peer struct {
 	PublicKey  wgtypes.Key
 	Endpoint   *net.UDPAddr
 	AllowedIPs []net.IPNet
+	// DialIn: a handed-out config that only ever dials in (no device to
+	// reach, so nothing to relay to).
+	DialIn bool
 }
 
 // DeviceConfig is the desired state of this device's local WireGuard

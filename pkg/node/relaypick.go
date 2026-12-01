@@ -46,6 +46,9 @@ func (st *relayState) plan(peers []mesh.Peer, cur []wgtypes.Peer, now time.Time,
 
 	for i, p := range peers {
 		k := p.PublicKey
+		if p.DialIn {
+			continue // it dials in; there's no one to relay to
+		}
 		want[k] = true
 		c, exists := byKey[k]
 		live := exists && !c.LastHandshakeTime.IsZero() && now.Sub(c.LastHandshakeTime) < mesh.LiveSessionWindow

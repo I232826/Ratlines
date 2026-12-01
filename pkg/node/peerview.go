@@ -110,7 +110,7 @@ func BuildPeers(n coord.Network, self string, opts PeerOptions) ([]mesh.Peer, er
 		if err != nil {
 			continue
 		}
-		peers = append(peers, mesh.Peer{PublicKey: key, AllowedIPs: []net.IPNet{{IP: a.AsSlice(), Mask: net.CIDRMask(32, 32)}}})
+		peers = append(peers, mesh.Peer{PublicKey: key, AllowedIPs: []net.IPNet{{IP: a.AsSlice(), Mask: net.CIDRMask(32, 32)}}, DialIn: true})
 	}
 	return peers, nil
 }
