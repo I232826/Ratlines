@@ -21,24 +21,63 @@ func actions(f []Fire) map[string]string {
 	return out
 }
 
-func TestServerWipesWhenUnseen(t *testing.T) {
+// A server alone at home (its owner's devices all off for the night, the
+// router restarting) stays as it is; carried off (away from home's router,
+// nobody reaching it) it wipes itself.
+func TestServerWipesOnlyWhenMoved(t *testing.T) {
 	c := &clock{time.Unix(1e9, 0)}
-	e := New(roles.AutopanicPresets["server"], c.now)
-	c.add(90 * time.Second)
+	e := New(roles.Autopanic{Preset: "server"}.Effective(), c.now)
+	// The night: no peer at all for 10 hours, home's router in sight
+	// (but for a 20-minute router restart).
+	for i := 0; i < 600; i++ {
+		c.add(time.Minute)
+		if i < 300 || i > 320 {
+			e.Note(HomeSeen)
+		}
+		if f := e.Check(); len(f) != 0 {
+			t.Fatalf("a quiet night at home fired %v after %d min", f, i+1)
+		}
+	}
+	// Somewhere else: no home router, nobody reaching it.
+	c.add(29 * time.Minute)
 	if f := e.Check(); len(f) != 0 {
 		t.Fatalf("fired early: %v", f)
 	}
-	e.Note(Seen) // a peer answered: the clock starts over
-	c.add(110 * time.Second)
-	if f := e.Check(); len(f) != 0 {
-		t.Fatalf("fired despite being seen: %v", f)
-	}
-	c.add(15 * time.Second)
-	if f := actions(e.Check()); f["unseen"] != "wipe" {
-		t.Fatalf("no wipe after 2 min unseen: %v", f)
+	c.add(2 * time.Minute)
+	if f := actions(e.Check()); f["moved"] != "wipe" {
+		t.Fatalf("no wipe away from home: %v", f)
 	}
 	if f := e.Check(); len(f) != 0 {
 		t.Fatalf("fired twice: %v", f)
+	}
+}
+
+// Away from home but its own devices reach it (a new router): it's where
+// its network expects it.
+func TestServerReachedAwayFromHomeStays(t *testing.T) {
+	c := &clock{time.Unix(1e9, 0)}
+	e := New(roles.Autopanic{Preset: "server"}.Effective(), c.now)
+	for i := 0; i < 120; i++ {
+		c.add(time.Minute)
+		if i%20 == 0 {
+			e.Note(Seen)
+		}
+		if f := e.Check(); len(f) != 0 {
+			t.Fatalf("fired while reached: %v", f)
+		}
+	}
+	// A week with nobody reaching it, at home: quarantine, no wipe.
+	for i := 0; i < 7*24; i++ {
+		c.add(time.Hour)
+		e.Note(HomeSeen)
+		for _, f := range e.Check() {
+			if f.Action == roles.ActionWipe {
+				t.Fatalf("wiped at home: %v", f)
+			}
+			if f.Trigger == "unseen" && f.Action == roles.ActionSelfQuarantine && i < 7*24-2 {
+				t.Fatalf("quarantined after %d h", i+1)
+			}
+		}
 	}
 }
 

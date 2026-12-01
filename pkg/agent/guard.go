@@ -34,6 +34,11 @@ type Guard struct {
 	Notify func(title, text string)
 	// SSID, if set, returns the Wi-Fi network currently joined.
 	SSID func() string
+	// Router, if set, returns the hardware address of the router this
+	// machine is behind now ("" if none); Home keeps the ones it's been
+	// reached behind. Both are needed for the "moved" trigger.
+	Router func() string
+	Home   *HomeBook
 
 	// Contact, if set, is when this device last heard from the network
 	// by other means (decentralized mode: gossip received).
@@ -48,7 +53,7 @@ type Guard struct {
 }
 
 // LinuxTriggers are what a Linux device can observe.
-var LinuxTriggers = []string{"unseen", "untrusted"}
+var LinuxTriggers = []string{"unseen", "untrusted", "moved"}
 
 // AllTriggers are what the Android app observes.
 var AllTriggers = []string{"unseen", "untrusted", "no_unlock", "sim_change", "failed_unlocks"}
@@ -158,6 +163,9 @@ func (g *Guard) step(ctx context.Context) {
 	if !g.supports["untrusted"] {
 		cfg.Untrusted = nil
 	}
+	if !g.supports["moved"] || g.Router == nil || g.Home == nil {
+		cfg.Moved = nil
+	}
 	g.eng.SetConfig(cfg)
 
 	// Seen means fresh evidence of contact, not just a recent handshake
@@ -195,6 +203,18 @@ func (g *Guard) step(ctx context.Context) {
 	}
 	if seen {
 		g.eng.Note(autopanic.Seen)
+	}
+	// Home: the routers it's been reached behind (its first one too,
+	// before anyone reached it).
+	if g.Router != nil && g.Home != nil {
+		if mac := g.Router(); mac != "" {
+			if seen || !g.Home.Known() {
+				g.Home.Learn(mac)
+			}
+			if g.Home.Has(mac) {
+				g.eng.Note(autopanic.HomeSeen)
+			}
+		}
 	}
 	if trusted {
 		g.eng.Note(autopanic.TrustedSeen)

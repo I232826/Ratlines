@@ -908,6 +908,7 @@ func main() {
 	}
 	guard := agent.NewGuard(n, api, agent.LinuxTriggers, logger)
 	guard.SSID = currentSSID
+	guard.Router, guard.Home = agent.RouterMAC, agent.NewHomeBook(dir)
 	guard.Dir, machine.Guard = dir, guard
 	if rt != nil {
 		guard.Contact = rt.Gossip().LastHeard

@@ -18,6 +18,11 @@ type Autopanic struct {
 
 	// Unseen: no contact with any peer or the coordinator for After.
 	Unseen *Trigger `json:"unseen,omitempty"`
+	// Moved: away from home for After: neither the router of a network
+	// it's known in (its home) nor any peer in sight. A machine that
+	// stays put (a server) is only ever away when it's been taken: its
+	// own devices being switched off (every night) doesn't count.
+	Moved *Trigger `json:"moved,omitempty"`
 	// NoUnlock: the device hasn't been unlocked for After (phones).
 	NoUnlock *Trigger `json:"no_unlock,omitempty"`
 	// SimChange: the SIM card was removed or swapped (phones).
@@ -101,11 +106,13 @@ var AutopanicPresets = map[string]Autopanic{
 	"desktop": {
 		Unseen: &Trigger{After: dur(72 * time.Hour), Action: ActionSelfQuarantine},
 	},
-	// A server never leaves its network: losing it for a couple of
-	// minutes (unplugged, carried off) wipes it. Two minutes, not zero,
-	// so a router reboot doesn't.
+	// A server never leaves home: away from it (unplugged, carried off,
+	// started elsewhere) for half an hour, it wipes itself. Its own
+	// devices being off doesn't count, nor a router restarting. A week
+	// with nobody reaching it quarantines it (an owner lifts that).
 	"server": {
-		Unseen: &Trigger{After: dur(2 * time.Minute), Action: ActionWipe},
+		Moved:  &Trigger{After: dur(30 * time.Minute), Action: ActionWipe},
+		Unseen: &Trigger{After: dur(7 * 24 * time.Hour), Action: ActionSelfQuarantine},
 	},
 }
 
@@ -123,6 +130,7 @@ func (a Autopanic) Effective() Autopanic {
 	}
 	out := a
 	out.Unseen = pick(a.Unseen, p.Unseen)
+	out.Moved = pick(a.Moved, p.Moved)
 	out.NoUnlock = pick(a.NoUnlock, p.NoUnlock)
 	out.SimChange = pick(a.SimChange, p.SimChange)
 	out.FailedUnlocks = pick(a.FailedUnlocks, p.FailedUnlocks)
@@ -133,7 +141,7 @@ func (a Autopanic) Effective() Autopanic {
 // Triggers lists a's triggers by name (nil entries skipped, off included).
 func (a Autopanic) Triggers() map[string]*Trigger {
 	out := map[string]*Trigger{}
-	for name, t := range map[string]*Trigger{"unseen": a.Unseen, "no_unlock": a.NoUnlock, "sim_change": a.SimChange, "failed_unlocks": a.FailedUnlocks, "untrusted": a.Untrusted} {
+	for name, t := range map[string]*Trigger{"unseen": a.Unseen, "moved": a.Moved, "no_unlock": a.NoUnlock, "sim_change": a.SimChange, "failed_unlocks": a.FailedUnlocks, "untrusted": a.Untrusted} {
 		if t != nil {
 			out[name] = t
 		}
@@ -177,6 +185,7 @@ func (p Policy) AutopanicFor(roleNames []string) Autopanic {
 		}
 		a := r.Autopanic.Effective()
 		out.Unseen = merge(out.Unseen, a.Unseen)
+		out.Moved = merge(out.Moved, a.Moved)
 		out.NoUnlock = merge(out.NoUnlock, a.NoUnlock)
 		out.SimChange = merge(out.SimChange, a.SimChange)
 		out.FailedUnlocks = merge(out.FailedUnlocks, a.FailedUnlocks)
@@ -204,6 +213,7 @@ func (a Autopanic) Over(own Autopanic) Autopanic {
 		return &c
 	}
 	out.Unseen = pick(a.Unseen, o.Unseen)
+	out.Moved = pick(a.Moved, o.Moved)
 	out.NoUnlock = pick(a.NoUnlock, o.NoUnlock)
 	out.SimChange = pick(a.SimChange, o.SimChange)
 	out.FailedUnlocks = pick(a.FailedUnlocks, o.FailedUnlocks)

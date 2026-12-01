@@ -113,6 +113,7 @@ itself. That still works when it's cut off and can't be told anything.
 | Trigger | Fires when | Platforms |
 |---|---|---|
 | `unseen` | no fresh contact with the network for `after`: no peer has sent anything (keepalives every 25 s), and no coordinator sync or gossip has worked | all |
+| `moved` | away from home for `after`: the router it's behind isn't one of home's (the routers it's been reached behind, kept in `home.json`), and no peer has reached it either | Linux |
 | `untrusted` | none of `trusted_devices` seen directly (not relayed), and not on one of `trusted_wifi`, for `after` | all (Wi-Fi via NetworkManager on Linux) |
 | `no_unlock` | the phone hasn't been unlocked for `after` | Android |
 | `sim_change` | the SIM was removed, or one from another carrier inserted | Android |
@@ -135,7 +136,7 @@ whatever a role leaves unset:
 | `phone` | unseen 10 h → quarantine, wipe after 24 h; not unlocked 72 h → quarantine (15 min countdown), wipe after 24 h; SIM swap → panic (10 min countdown); 10 failed unlocks → panic |
 | `laptop` | unseen 48 h → quarantine, wipe after 72 h |
 | `desktop` | unseen 72 h → quarantine |
-| `server` | unseen 2 min → wipe (a server never leaves its network; 2 min, not 0, so a router reboot doesn't wipe it) |
+| `server` | moved 30 min → wipe; unseen 7 days → quarantine. A server only leaves home when it's carried off, so it wipes itself only then: its home router out of sight and no peer reaching it, both for 30 min. Being alone at home (its owner's devices off for the night, a router restarting) is not a reason. |
 
 A device holding several roles gets the strictest setting per trigger.
 A trigger fires once, and re-arms when its condition clears. A restore by

@@ -30,8 +30,12 @@ func TestAutopanicPresetsAndOverrides(t *testing.T) {
 		t.Fatalf("preset not filled in: %+v %+v", m.FailedUnlocks, m.NoUnlock)
 	}
 	s := p.AutopanicFor([]string{"server"})
-	if s.Unseen.Action != ActionWipe || s.Unseen.After != Duration(2*time.Minute) {
-		t.Fatalf("server preset: %+v", s.Unseen)
+	// A server wipes only when carried off, never for being alone.
+	if s.Moved == nil || s.Moved.Action != ActionWipe || s.Moved.After != Duration(30*time.Minute) {
+		t.Fatalf("server preset moved: %+v", s.Moved)
+	}
+	if s.Unseen == nil || s.Unseen.Action == ActionWipe || s.Unseen.Action == ActionPanic {
+		t.Fatalf("server preset unseen wipes: %+v", s.Unseen)
 	}
 	// Two roles: the strictest per trigger.
 	both := p.AutopanicFor([]string{"mobile", "careful"})
@@ -91,7 +95,7 @@ func TestAutopanicOver(t *testing.T) {
 		t.Fatal("the machine's own trigger wasn't added")
 	}
 	// A preset on the machine counts as its own rules.
-	if p := (Autopanic{}).Over(Autopanic{Preset: "server"}); p.Unseen == nil || p.Unseen.Action != ActionWipe {
+	if p := (Autopanic{}).Over(Autopanic{Preset: "server"}); p.Moved == nil || p.Moved.Action != ActionWipe || p.Unseen == nil {
 		t.Fatal("preset not applied")
 	}
 	bad := Autopanic{Unseen: &Trigger{Action: "explode", After: 1}}

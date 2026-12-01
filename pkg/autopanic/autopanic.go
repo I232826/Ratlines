@@ -20,6 +20,8 @@ const (
 	Seen Event = "seen"
 	// TrustedSeen: a trusted device seen directly, or a trusted Wi-Fi joined.
 	TrustedSeen Event = "trusted_seen"
+	// HomeSeen: on a network it's known in (its router is one of home's).
+	HomeSeen Event = "home_seen"
 	// Unlocked: the user unlocked the device — also proves they're there.
 	Unlocked Event = "unlocked"
 	// FailedUnlock: a wrong PIN/password.
@@ -57,9 +59,9 @@ type Engine struct {
 	cfg roles.Autopanic
 	now func() time.Time
 
-	lastSeen, lastUnlock, lastTrusted time.Time
-	failed                            int
-	simChanged                        bool
+	lastSeen, lastUnlock, lastTrusted, lastHome time.Time
+	failed                                      int
+	simChanged                                  bool
 
 	pending map[string]Pending
 	fired   map[string]bool
@@ -76,7 +78,7 @@ func New(cfg roles.Autopanic, now func() time.Time) *Engine {
 		now = time.Now
 	}
 	t := now()
-	return &Engine{cfg: cfg, now: now, lastSeen: t, lastUnlock: t, lastTrusted: t, pending: map[string]Pending{}, fired: map[string]bool{}}
+	return &Engine{cfg: cfg, now: now, lastSeen: t, lastUnlock: t, lastTrusted: t, lastHome: t, pending: map[string]Pending{}, fired: map[string]bool{}}
 }
 
 // SetConfig replaces the settings (the policy can change at any time).
@@ -103,6 +105,8 @@ func (e *Engine) Note(ev Event) {
 		e.lastSeen = t
 	case TrustedSeen:
 		e.lastTrusted = t
+	case HomeSeen:
+		e.lastHome = t
 	case Unlocked:
 		// The owner is here: cancel every countdown.
 		e.lastUnlock, e.failed = t, 0
@@ -128,7 +132,7 @@ func (e *Engine) Cancel() {
 	defer e.mu.Unlock()
 	t := e.now()
 	e.pending = map[string]Pending{}
-	e.lastSeen, e.lastUnlock, e.lastTrusted = t, t, t
+	e.lastSeen, e.lastUnlock, e.lastTrusted, e.lastHome = t, t, t, t
 	e.failed, e.simChanged = 0, false
 }
 
@@ -144,6 +148,11 @@ func (e *Engine) Check() []Fire {
 		switch name {
 		case "unseen":
 			return t.Sub(e.lastSeen) >= time.Duration(tr.After)
+		case "moved":
+			// Home's router out of sight, and no peer either: a peer
+			// reaching it means it's where its network expects it.
+			after := time.Duration(tr.After)
+			return t.Sub(e.lastHome) >= after && t.Sub(e.lastSeen) >= after
 		case "no_unlock":
 			return t.Sub(e.lastUnlock) >= time.Duration(tr.After)
 		case "untrusted":
