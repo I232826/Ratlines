@@ -3,6 +3,8 @@ package zk
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -88,5 +90,54 @@ func TestFolders(t *testing.T) {
 	}
 	if e := m["pictures"]; e.Files != 1 {
 		t.Fatalf("pictures after: %+v", e)
+	}
+}
+
+type breaks struct{ n int }
+
+func (b *breaks) Read(p []byte) (int, error) {
+	if b.n <= 0 {
+		return 0, context.Canceled
+	}
+	if len(p) > b.n {
+		p = p[:b.n]
+	}
+	for i := range p {
+		p[i] = 7
+	}
+	b.n -= len(p)
+	return len(p), nil
+}
+
+// An upload stopped midway (cancelled) leaves no file, and its pieces come
+// off the nodes again.
+func TestStoppedUploadLeavesNothing(t *testing.T) {
+	ctx := context.Background()
+	urls, dirs, _ := nodes(t, 3)
+	s := &Store{Nodes: urls, Token: "tok", K: 2, M: 1, Dir: t.TempDir()}
+	if err := s.Put(ctx, "keep.txt", strings.NewReader("kept")); err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		n := 0
+		for _, d := range dirs {
+			filepath.Walk(d, func(_ string, fi os.FileInfo, _ error) error {
+				if fi != nil && !fi.IsDir() {
+					n++
+				}
+				return nil
+			})
+		}
+		return n
+	}
+	before := count()
+	if err := s.Put(ctx, "big.bin", &breaks{n: 2*SegmentSize + 100}); err == nil {
+		t.Fatal("a stopped upload counted as done")
+	}
+	if l, _ := s.List(); len(l) != 1 {
+		t.Fatalf("the stopped upload is listed: %v", l)
+	}
+	if after := count(); after != before {
+		t.Fatalf("pieces left behind: %d files before, %d after", before, after)
 	}
 }

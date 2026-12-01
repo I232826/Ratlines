@@ -415,22 +415,28 @@ func (s *Store) Put(ctx context.Context, name string, r io.Reader) error {
 	}
 	f := &File{Key: make([]byte, 32), Added: time.Now().UTC()}
 	rand.Read(f.Key)
+	// Stopped midway (cancelled, the connection gone): what went up of it
+	// comes off the nodes again.
+	stopped := func(err error) error {
+		s.deletePieces(context.WithoutCancel(ctx), f)
+		return err
+	}
 	buf := make([]byte, SegmentSize)
 	for seg := 0; ; seg++ {
 		n, err := io.ReadFull(r, buf)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return stopped(err)
+		}
 		if n > 0 {
 			sg, perr := s.putSegment(ctx, f.Key, seg, buf[:n])
 			if perr != nil {
-				return perr
+				return stopped(perr)
 			}
 			f.Segments = append(f.Segments, sg)
 			f.Size += int64(n)
 		}
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			break
-		}
 		if err != nil {
-			return err
+			break
 		}
 	}
 	old := s.man.Files[name]
@@ -441,7 +447,7 @@ func (s *Store) Put(ctx context.Context, name string, r io.Reader) error {
 		} else {
 			delete(s.man.Files, name)
 		}
-		return err
+		return stopped(err)
 	}
 	if old != nil {
 		s.deletePieces(ctx, old)

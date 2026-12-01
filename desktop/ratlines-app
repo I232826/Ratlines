@@ -176,9 +176,15 @@ def agent_at(sock, method, path, body=None, timeout=30):
 
 
 
-def zk_upload(path, progress, name=None):
+class Cancelled(Exception):
+    """An upload or download stopped by the user."""
+
+
+def zk_upload(path, progress, name=None, cancelled=None):
     """Streams a file into the zero-knowledge cloud through the agent, as
-    name (a path in it; its own name at the top if not given)."""
+    name (a path in it; its own name at the top if not given). cancelled()
+    true stops it: the connection closes before the end, and the agent
+    keeps nothing of it."""
     name = name or os.path.basename(path)
     size = os.path.getsize(path)
     conn = UnixHTTPConnection(main_socket(), timeout=1800)
@@ -189,6 +195,8 @@ def zk_upload(path, progress, name=None):
         sent = 0
         with open(path, "rb") as f:
             while chunk := f.read(1 << 20):
+                if cancelled and cancelled():
+                    raise Cancelled()
                 conn.send(chunk)
                 sent += len(chunk)
                 progress(sent / max(size, 1))
@@ -1219,15 +1227,21 @@ class FilesPage(Page):
         name = e["name"]
         sub = (f"{e.get('files', 0)} file{'s' if e.get('files', 0) != 1 else ''} · {size_text(e['size'])}"
                if e.get("files") else "Empty") + self.subtitle_where(e)
-        going = sum(1 for p, j in self.pending.items() if not j.get("down") and p.startswith(name + "/"))
+        going = [p for p, j in self.pending.items() if not j.get("down") and not j.get("cancel") and p.startswith(name + "/")]
         if going:
-            sub = f"{going} file{'s' if going != 1 else ''} going up" + ("" if sub.startswith("Empty") else " · " + sub)
+            n = len(going)
+            sub = f"{n} file{'s' if n != 1 else ''} going up" + ("" if sub.startswith("Empty") else " · " + sub)
         row = Adw.ActionRow(title=GLib.markup_escape_text(zk_base(name)), subtitle=GLib.markup_escape_text(sub), activatable=True)
         row.add_prefix(file_tile("folder-symbolic", True))
         row.add_suffix(row_menu([("Download", lambda: self.pick_download_folder(name), False),
                                  ("Rename", lambda: self.rename(name), False),
                                  ("Move to…", lambda: self.move(name), False),
                                  ("Delete", lambda: self.delete(e), True)]))
+        if going:
+            x = Gtk.Button(icon_name="window-close-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Cancel the upload")
+            x.add_css_class("flat")
+            x.connect("clicked", lambda *_: self.cancel_upload(going))
+            row.add_suffix(x)
         row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
         row.connect("activated", lambda *_: self.go(name))
         self.drop_into(row, name)
@@ -1257,7 +1271,25 @@ class FilesPage(Page):
         bar = Gtk.ProgressBar(valign=Gtk.Align.CENTER, width_request=140, fraction=job["frac"])
         job["bar"] = bar
         row.add_suffix(bar)
+        x = Gtk.Button(icon_name="window-close-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Cancel")
+        x.add_css_class("flat")
+        x.connect("clicked", lambda *_: self.cancel_upload([p]))
+        row.add_suffix(x)
         return row
+
+    def cancel_upload(self, paths):
+        """Stops these uploads: one waiting just goes; the one going up
+        stops where it is (nothing of it stays in the cloud)."""
+        for p in paths:
+            job = self.pending.get(p)
+            if not job or job.get("down"):
+                continue
+            if job.get("started"):
+                job["cancel"] = True
+                job["label"] = "cancelling…"
+            else:
+                self.pending.pop(p, None)
+        self.draw()
 
     # ── moving things by dragging: a row onto a folder, or onto a crumb
 
@@ -1400,14 +1432,18 @@ class FilesPage(Page):
                 job["bar"].set_show_text(True)
         return False
 
-    def upload(self, items):
+    def upload(self, items, made=()):
         """items: (local file, cloud path). One at a time; each shows at
-        once in its folder with how far it got."""
+        once in its folder with how far it got, and can be cancelled.
+        made: folders made for it, taken away again if nothing got into
+        them (all cancelled)."""
         if not items:
             return
         names = {e["name"] for e in self.entries or []}
+        mine = {}
         for local, path in items:
-            self.pending[path] = {"frac": 0.0, "label": f"{size_text(os.path.getsize(local))} · waiting", "size": os.path.getsize(local)}
+            mine[path] = self.pending[path] = {"frac": 0.0, "label": f"{size_text(os.path.getsize(local))} · waiting",
+                                               "size": os.path.getsize(local)}
             # The folders it goes into show at once.
             d = zk_parent(path)
             while d and d not in names and self.entries is not None:
@@ -1417,30 +1453,61 @@ class FilesPage(Page):
         self.draw()
 
         def work():
-            done, failed = 0, []
-            for local, path in items:
-                job = self.pending.get(path)
-                if job:
-                    job["label"] = f"{size_text(job['size'])} · going up"
-                    GLib.idle_add(self.draw)
+            done, failed, stopped, landed = 0, [], 0, []
+            for d in made:  # the folders picked, also when empty
                 try:
-                    zk_upload(local, lambda f, p=path: GLib.idle_add(self.set_job, p, f), name=path)
+                    agent_at(main_socket(), "POST", "/zk/dirs?name=" + urllib.parse.quote(d, safe=""))
+                except ApiError:
+                    pass
+            for local, path in items:
+                job = mine[path]
+                if self.pending.get(path) is not job or job.get("cancel"):
+                    stopped += 1  # cancelled while waiting
+                    continue
+                job["started"] = True
+                job["label"] = f"{size_text(job['size'])} · going up"
+                GLib.idle_add(self.draw)
+                try:
+                    zk_upload(local, lambda f, p=path: GLib.idle_add(self.set_job, p, f), name=path,
+                              cancelled=lambda j=job: j.get("cancel"))
                     done += 1
+                    landed.append(path)
                     GLib.idle_add(self.landed, path, job)
+                except Cancelled:
+                    stopped += 1
+                    GLib.idle_add(lambda p=path: (self.pending.pop(p, None), self.draw(), False)[2])
                 except ApiError as e:
                     failed.append(f"{zk_base(path)}: {e}")
                     GLib.idle_add(lambda p=path: (self.pending.pop(p, None), self.draw(), False)[2])
-            return done, failed
+            # Folders made for this that nothing got into go again.
+            for d in made:
+                if not any(p.startswith(d + "/") for p in landed):
+                    try:
+                        agent_at(main_socket(), "DELETE", "/zk/files/" + urllib.parse.quote(d, safe=""))
+                    except ApiError:
+                        pass
+            return done, failed, stopped
 
         def finished(r):
-            done, failed = r
-            self.pending = {k: v for k, v in self.pending.items() if v.get("down")}
+            done, failed, stopped = r
+            for p, job in mine.items():
+                if self.pending.get(p) is job:
+                    self.pending.pop(p)
             if failed:
                 self.win.toast(failed[0] if len(failed) == 1 else f"{len(failed)} didn't go up: {failed[0]}")
             elif done:
-                self.win.toast(f"Stored {done} file{'s' if done != 1 else ''}")
+                self.win.toast(f"Stored {done} file{'s' if done != 1 else ''}" + (f", {stopped} cancelled" if stopped else ""))
+            elif stopped:
+                self.win.toast("Upload cancelled")
             self.refresh()
-        run(work, finished, lambda m, _s: (self.pending.clear(), self.win.toast(m), self.refresh()))
+
+        def broke(m, _s):
+            for p, job in mine.items():
+                if self.pending.get(p) is job:
+                    self.pending.pop(p)
+            self.win.toast(m)
+            self.refresh()
+        run(work, finished, broke)
 
     def landed(self, path, job):
         """One file is up: it's a file in its folder now."""
@@ -1482,13 +1549,18 @@ class FilesPage(Page):
             self.win.toast(f"There's a folder called {zk_base(clash[0])} already")
             return
         # Empty folders picked come along too.
+        made = []
         for gf in gfiles:
             p = gf.get_path()
             if p and os.path.isdir(p):
                 top = zk_join(self.cwd, os.path.basename(p.rstrip("/")))
                 if not self.taken(top):
-                    run(lambda top=top: agent_at(main_socket(), "POST", "/zk/dirs?name=" + urllib.parse.quote(top, safe="")))
-        self.upload(items)
+                    made.append(top)
+        if items:
+            self.upload(items, made)
+        elif made:  # only empty folders
+            run(lambda: [agent_at(main_socket(), "POST", "/zk/dirs?name=" + urllib.parse.quote(d, safe="")) for d in made],
+                lambda _r: self.refresh(), lambda m, _s: self.win.toast(m))
 
     def pick_upload(self):
         dlg = Gtk.FileDialog(title="Store in your private cloud")

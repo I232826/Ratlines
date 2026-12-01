@@ -879,7 +879,11 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "bad name", http.StatusBadRequest)
 			return
 		}
-		reply(w, nil, s.ZK.Put(r.Context(), name, r.Body))
+		body := io.Reader(r.Body)
+		if r.ContentLength >= 0 {
+			body = &exactly{r: r.Body, left: r.ContentLength}
+		}
+		reply(w, nil, s.ZK.Put(r.Context(), name, body))
 	})
 	mux.HandleFunc("GET /zk/files/{name...}", func(w http.ResponseWriter, r *http.Request) {
 		if zkOr(w) {
@@ -1792,4 +1796,33 @@ func (s *Server) ownerOf(device string) string {
 	}
 	d, _ := s.Node.Network().Device(device)
 	return d.Owner
+}
+
+// exactly reads a body that must be left bytes long: one that ends sooner
+// (the upload cancelled, the connection gone) is an error, not a shorter
+// file.
+type exactly struct {
+	r    io.Reader
+	left int64
+}
+
+// ErrCutOff: the body ended before its length.
+var ErrCutOff = errors.New("the upload stopped before its end")
+
+func (e *exactly) Read(p []byte) (int, error) {
+	if e.left <= 0 {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > e.left {
+		p = p[:e.left]
+	}
+	n, err := e.r.Read(p)
+	e.left -= int64(n)
+	if err != nil && e.left > 0 {
+		return n, ErrCutOff
+	}
+	if e.left == 0 {
+		return n, io.EOF
+	}
+	return n, nil
 }
