@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -108,7 +110,41 @@ func (b *SeenBook) Run(ctx context.Context) {
 	}
 }
 
-// NewSeenBook keeps the book in stateDir.
+// NewSeenBook keeps the book in stateDir (and makes it the one
+// unreachable() asks).
 func NewSeenBook(n *node.Node, stateDir string) *SeenBook {
-	return &SeenBook{N: n, Path: filepath.Join(stateDir, "seen.json")}
+	b := &SeenBook{N: n, Path: filepath.Join(stateDir, "seen.json")}
+	seenBook = b
+	return b
+}
+
+// seenBook is this agent's book (one per agent process).
+var seenBook *SeenBook
+
+// notThere says why name isn't in the network's view right now: offline
+// (when it was last seen), or unknown. owner, if set, must be its owner
+// for "offline" (else it isn't theirs to ask about).
+func notThere(name, owner, unknown string) error {
+	if b := seenBook; b != nil {
+		if s, ok := b.All()[name]; ok && (owner == "" || s.Owner == owner) {
+			if s.LastSeen.IsZero() {
+				return fmt.Errorf("%s is offline", name)
+			}
+			return fmt.Errorf("%s is offline (last seen %s)", name, agoText(time.Since(s.LastSeen)))
+		}
+	}
+	return errors.New(unknown)
+}
+
+// agoText is a duration as people say it ("3 min ago").
+func agoText(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%d h ago", int(d.Hours()))
+	}
+	return fmt.Sprintf("%d days ago", int(d.Hours()/24))
 }

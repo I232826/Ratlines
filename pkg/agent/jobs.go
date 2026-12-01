@@ -378,7 +378,7 @@ type JobClient struct {
 func (c *JobClient) hostURL(host string) (string, error) {
 	d, ok := c.N.Network().Device(host)
 	if !ok {
-		return "", fmt.Errorf("no device %q in your view of the network", host)
+		return "", notThere(host, "", fmt.Sprintf("no device %q in your view of the network", host))
 	}
 	return "http://" + net.JoinHostPort(d.MeshIP, fmt.Sprint(JobPort)), nil
 }

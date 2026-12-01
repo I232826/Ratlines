@@ -233,7 +233,9 @@ func (m *Machine) UpdateFrom(ctx context.Context, from string, force bool) (any,
 	switch {
 	case me == nil || m.Siblings == nil || m.Siblings.Peer == nil:
 		return nil, errors.New("this machine can't ask its siblings")
-	case !ok || d.Owner != me.Owner:
+	case !ok:
+		return nil, notThere(from, me.Owner, from+" isn't one of your machines")
+	case d.Owner != me.Owner:
 		return nil, fmt.Errorf("%s isn't one of your machines", from)
 	case d.Mobile:
 		return nil, errors.New("updates come from your stationary machines")

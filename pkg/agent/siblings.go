@@ -244,7 +244,9 @@ func (s *Siblings) ManageRemote(ctx context.Context, device, method, path string
 	switch {
 	case me == "" || s.Peer == nil:
 		return nil, errors.New("this device has no identity to ask with")
-	case !ok || d.Owner != me:
+	case !ok:
+		return nil, notThere(device, me, device+" isn't one of your machines")
+	case d.Owner != me:
 		return nil, fmt.Errorf("%s isn't one of your machines", device)
 	case d.MeshIP == "" || nw.IsCutOff(d.PublicKey):
 		return nil, fmt.Errorf("%s can't be reached", device)

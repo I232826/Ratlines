@@ -97,7 +97,7 @@ func (c *Calendars) machine(name string) calendar {
 	return calendar{Host: name, do: func(ctx context.Context, method, path string, in, out any) error {
 		d, ok := c.N.Network().Device(name)
 		if !ok || d.MeshIP == "" {
-			return fmt.Errorf("%s isn't in your view of the network", name)
+			return notThere(name, "", name+" isn't in your view of the network")
 		}
 		var body []byte
 		if in != nil {

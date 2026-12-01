@@ -4226,6 +4226,8 @@ class SpacePanel:
             except ApiError:
                 v["launcher"] = "steam"
             return v
+        if self.body.get_first_child() is None:  # nothing shown yet: say so
+            self.body.append(label(f"Asking {self.host}…", ("dim",)))
         run(get, self.show, lambda m, _s: (clear(self.body), self.body.append(notice(m, "warn"))))
 
     def show(self, v):
