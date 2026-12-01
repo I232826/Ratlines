@@ -9,7 +9,8 @@ RUN dnf install -y \
       https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-44.noarch.rpm \
  && dnf swap -y mesa-va-drivers mesa-va-drivers-freeworld \
  && dnf install -y --setopt=install_weak_deps=False \
-      gamescope mesa-vulkan-drivers mesa-dri-drivers vulkan-tools libva-utils \
+      gamescope mesa-vulkan-drivers.x86_64 mesa-dri-drivers.x86_64 vulkan-loader.x86_64 mesa-libGL.x86_64 \
+      vulkan-tools libva-utils \
       pipewire wireplumber pipewire-gstreamer pipewire-pulseaudio pulseaudio-utils dbus-daemon \
       gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free \
       xdotool procps-ng util-linux glibc-langpack-en steam lutris \
@@ -17,7 +18,12 @@ RUN dnf install -y \
       xrandr pciutils \
       libFAudio libFAudio.i686 libXScrnSaver.i686 mesa-dri-drivers.i686 mesa-vulkan-drivers.i686 \
       mesa-libGL.i686 vulkan-loader.i686 pipewire-libs.i686 \
- && dnf clean all
+ && dnf clean all \
+ && ls /usr/share/vulkan/icd.d/radeon_icd.x86_64.json /usr/share/vulkan/icd.d/intel_icd.x86_64.json >/dev/null
+# The 64-bit graphics packages are named with their arch: next to their
+# .i686 twins (below), dnf took the plain names as already there and left
+# the 64-bit Vulkan drivers out, so gamescope found none. The ls above
+# fails the build if that ever happens again.
 # GTK loads images through glycin, which sandboxes each with bwrap. Inside
 # the session's own sandbox (rootless Podman), bwrap can't mount a fresh
 # /dev (devpts): this bwrap, first on the path, binds the session's /dev
