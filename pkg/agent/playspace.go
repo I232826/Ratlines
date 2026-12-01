@@ -180,7 +180,7 @@ func (p *PlaySpaces) resize(img string, size int64) error {
 	if err != nil || fi.Size() == size {
 		return err
 	}
-	if err := run("e2fsck", "-f", "-p", img); err != nil {
+	if err := fsck(img); err != nil {
 		return err
 	}
 	if size > fi.Size() {
@@ -233,6 +233,21 @@ func unescapeMount(s string) string {
 func emptyDir(dir string) bool {
 	ents, err := os.ReadDir(dir)
 	return err == nil && len(ents) == 0
+}
+
+// fsck checks (and repairs) a space's file system before it's resized.
+// e2fsck's 1 and 2 mean "found something and fixed it" (a journal replayed
+// after the machine went down with the space mounted, say): that's fine.
+func fsck(img string) error {
+	out, err := exec.Command("e2fsck", "-f", "-p", img).CombinedOutput()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() <= 2 {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("checking the space: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 func run(name string, args ...string) error {
