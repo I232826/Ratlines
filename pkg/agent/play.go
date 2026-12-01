@@ -215,6 +215,13 @@ func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, 
 	spec.User = "1000:1000"
 	spec.ShmMB = 2048 // Steam's UI is Chromium
 	var release func()
+	// The machine's owner plays on their own line; anyone else's internet
+	// leaves through their own device, never this machine's.
+	me, _ := h.N.Network().Device(h.N.Status().Name)
+	ownLine := me.Owner != "" && owner == me.Owner
+	if ownLine {
+		spec.HostLine, exit = true, nil
+	}
 	if exit != nil {
 		jn, err := JobNetFrom(*exit)
 		if err != nil {
@@ -249,12 +256,12 @@ func (h *JobHost) ensureSession(ctx context.Context, res roles.Resource, owner, 
 		}
 		return nil, fmt.Errorf("the session didn't start: %w", err)
 	}
-	s := &playSession{owner: owner, launcher: launcher, id: id, dir: sdir, release: release, network: exit != nil, pad: pad}
+	s := &playSession{owner: owner, launcher: launcher, id: id, dir: sdir, release: release, network: exit != nil || ownLine, pad: pad}
 	if p.Performance {
 		gpuPerformance(true)
 	}
 	h.plays.m[res.Name] = s
-	h.Logger.Info("play session started", "resource", res.Name, "for", dev, "network", exit != nil)
+	h.Logger.Info("play session started", "resource", res.Name, "for", dev, "network", exit != nil || ownLine, "own_line", ownLine)
 	return s, nil
 }
 

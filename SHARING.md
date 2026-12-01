@@ -105,6 +105,10 @@ isn't a setting a guest can change; it's how guest workloads are wired:
 The price: a download crosses the guest's own line twice (in, then up
 to the host). That's deliberate; it's the guest's traffic.
 
+The machine's owner is no guest: their sessions on it use its own line
+directly (it's theirs anyway), with no detour through another of their
+devices.
+
 Exit nodes still exist, but only as a choice a device's *owner* makes
 for their own devices or for people they explicitly allow. Guest
 workloads never inherit it: a host can offer compute without ever being

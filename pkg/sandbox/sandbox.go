@@ -41,8 +41,12 @@ type Spec struct {
 	// Labels end up on the container (for finding it again).
 	Labels map[string]string
 	// NetNS is the network namespace to join (Runner.NetNS), already given
-	// its way out; empty: no network at all.
+	// its way out; empty: no network at all (unless HostLine).
 	NetNS string
+	// HostLine: the machine's own internet (Podman's user-mode network),
+	// for its owner playing on it: their line anyway. Never for anyone
+	// else, whose traffic leaves through their own line (NetNS).
+	HostLine bool
 	// DNS is the sandbox's only nameserver (the guest's own; never the
 	// host's).
 	DNS string
@@ -113,11 +117,15 @@ func (s Spec) Validate() error {
 	return nil
 }
 
-func network(ns string) string {
-	if ns == "" {
-		return "--network=none"
+func (s Spec) network() string {
+	switch {
+	case s.NetNS != "":
+		return "--network=ns:" + s.NetNS
+	case s.HostLine:
+		// Not the host itself (its own address stays out of reach).
+		return "--network=pasta:--no-map-gw"
 	}
-	return "--network=ns:" + ns
+	return "--network=none"
 }
 
 // Name is the container's name.
@@ -156,7 +164,7 @@ func RunArgs(s Spec, gpu []string) []string {
 	}
 	a := []string{"run", "--detach", "--name", s.Name(),
 		"--userns=auto",  // its own ID range: root inside is nobody outside
-		network(s.NetNS), // none, or the namespace holding the job's only way out
+		s.network(),      // none, the namespace holding the job's only way out, or the owner's own line
 		"--cap-drop=all", // no capabilities, even as root inside
 		"--security-opt=no-new-privileges",
 		"--cpus=" + strconv.FormatFloat(cpus, 'f', -1, 64),
