@@ -5620,10 +5620,16 @@ class Window(Adw.ApplicationWindow):
             self.pill_dot.add_css_class("off")
             self.pill_text.set_label(f"{st['name']} · {st['cut_off']}")
         else:
-            peers = st.get("peers") or []
-            up = sum(1 for p in peers if p.get("online"))
+            # Machines, not tunnels: the others online, of all the others
+            # (switched-off ones too, as the machine list knows them).
+            peers = [p for p in st.get("peers") or [] if p.get("name")]
+            up = {p["name"] for p in peers if p.get("online")}
+            others = {p["name"] for p in peers}
+            mp = next((p for p in getattr(self, "pages", []) if isinstance(p, MachinesPage)), None)
+            if mp is not None:
+                others |= {d["name"] for d in mp.devices if d.get("name") and d["name"] != st["name"]}
             self.pill_dot.add_css_class("on" if not st.get("last_error") else "idle")
-            self.pill_text.set_label(f"{st['name']} · {up}/{len(peers)} peers")
+            self.pill_text.set_label(f"{st['name']} · {len(up)} of {len(others)} online" if others else st["name"])
         return False
 
     def confirm(self, heading, body, verb, fn):
