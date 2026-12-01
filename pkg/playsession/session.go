@@ -58,6 +58,13 @@ var (
 // Main runs a session (the play image's entrypoint: the agent binary,
 // started as ratlines-play).
 func Main(args []string) {
+	if len(args) > 0 && args[0] == "--keep" {
+		rest := args[1:]
+		if len(rest) > 0 && rest[0] == "--" {
+			rest = rest[1:]
+		}
+		os.Exit(Keep(rest))
+	}
 	fs.Parse(args)
 	// What happens also goes to the session's folder on the host, which
 	// outlives the container: a session that ends at once says why.
@@ -167,8 +174,13 @@ func startGamescope(ctx context.Context, app []string) (int, error) {
 	// The game's X display and its cookie file, as gamescope hands them to
 	// it, for input (xEnv); none from an earlier session.
 	os.Remove(xEnvFile)
-	app = append([]string{"/bin/sh", "-c", `printf '%s\n%s\n' "$DISPLAY" "$XAUTHORITY" > ` + xEnvFile + `.new && mv ` +
-		xEnvFile + `.new ` + xEnvFile + `; exec "$@"`, "sh"}, app...)
+	// Through Keep: the session lasts while anything the launcher started
+	// does, not just its first process.
+	self, err := os.Executable()
+	if err != nil {
+		self = "/usr/local/bin/ratlines-play"
+	}
+	app = append([]string{self, "--keep", "--"}, app...)
 	args := []string{"--backend", "headless", "-W", w, "-H", h, "-w", w, "-h", h, "-r", strconv.Itoa(*fps),
 		"--force-windows-fullscreen", "--"}
 	cmd := exec.CommandContext(ctx, "gamescope", append(args, app...)...)
