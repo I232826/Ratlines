@@ -160,7 +160,17 @@ var nodeRE = regexp.MustCompile(`stream available on node ID: (\d+)`)
 // startGamescope runs the game in headless gamescope and returns the
 // PipeWire node of its picture.
 func startGamescope(ctx context.Context, app []string) (int, error) {
-	args := []string{"--backend", "headless", "-W", strconv.Itoa(*width), "-H", strconv.Itoa(*height), "-r", strconv.Itoa(*fps), "--"}
+	// The game draws at the stream's size, and every window (a launcher
+	// like Lutris opens a normal one) fills it: nothing small in a black
+	// frame.
+	w, h := strconv.Itoa(*width), strconv.Itoa(*height)
+	// The game's X display and its cookie file, as gamescope hands them to
+	// it, for input (xEnv); none from an earlier session.
+	os.Remove(xEnvFile)
+	app = append([]string{"/bin/sh", "-c", `printf '%s\n%s\n' "$DISPLAY" "$XAUTHORITY" > ` + xEnvFile + `.new && mv ` +
+		xEnvFile + `.new ` + xEnvFile + `; exec "$@"`, "sh"}, app...)
+	args := []string{"--backend", "headless", "-W", w, "-H", h, "-w", w, "-h", h, "-r", strconv.Itoa(*fps),
+		"--force-windows-fullscreen", "--"}
 	cmd := exec.CommandContext(ctx, "gamescope", append(args, app...)...)
 	out, err := cmd.StderrPipe()
 	if err != nil {
@@ -352,6 +362,31 @@ func readGDP(r *bufio.Reader, emit func([]byte, bool) error) error {
 
 // --- input: into gamescope's X server, nowhere else
 
+// xEnvFile holds the game's DISPLAY and XAUTHORITY (startGamescope).
+const xEnvFile = "/tmp/ratlines-x"
+
+// xEnv is the game's X display and cookie file: as the game got them
+// (waiting a little for it to start), else the first X socket and none.
+func xEnv(ctx context.Context) (display, xauth string) {
+	for i := 0; i < 60; i++ {
+		if b, err := os.ReadFile(xEnvFile); err == nil {
+			lines := strings.SplitN(strings.TrimRight(string(b), "\n"), "\n", 2)
+			if lines[0] != "" {
+				if len(lines) > 1 {
+					xauth = lines[1]
+				}
+				return lines[0], xauth
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return xDisplay(), ""
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return xDisplay(), os.Getenv("XAUTHORITY")
+}
+
 func xDisplay() string {
 	ms, _ := filepath.Glob("/tmp/.X11-unix/X*")
 	if len(ms) == 0 {
@@ -374,11 +409,14 @@ func input(ctx context.Context, r *bufio.Reader, pad *padDev, send func(byte, []
 		K    string  `json:"k"`
 		S    string  `json:"s"`
 	}
-	display := xDisplay()
+	display, xauth := xEnv(ctx)
+	log.Printf("input goes to X display %s (cookie: %v)", display, xauth != "")
 	run := func(args ...string) {
 		cmd := exec.CommandContext(ctx, "xdotool", args...)
-		cmd.Env = append(os.Environ(), "DISPLAY="+display)
-		cmd.Run()
+		cmd.Env = append(os.Environ(), "DISPLAY="+display, "XAUTHORITY="+xauth)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			log.Printf("xdotool %s: %v %s", args[0], err, strings.TrimSpace(string(out)))
+		}
 	}
 	// Pointer motion is coalesced (the latest position, at most every 8 ms),
 	// but always applied before a click or key, so those land where the
@@ -388,7 +426,7 @@ func input(ctx context.Context, r *bufio.Reader, pad *padDev, send func(byte, []
 	var rel [2]float64
 	// Pointer input goes over one XTEST connection; xdotool (a process per
 	// event, too slow under load) only for keys, text, or as a fallback.
-	xt, err := dialXTest(display)
+	xt, err := dialXTest(display, xauth)
 	if err != nil {
 		log.Printf("XTEST: %v; falling back to xdotool for the pointer", err)
 	}

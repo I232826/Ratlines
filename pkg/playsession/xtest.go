@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"strings"
 	"sync"
 )
 
@@ -28,15 +30,74 @@ const (
 
 func pad4(n int) int { return (4 - n%4) % 4 }
 
+// xSocketDir is where X servers' sockets are.
+var xSocketDir = "/tmp/.X11-unix"
+
+// xCookie reads the MIT-MAGIC-COOKIE-1 for display number num from an
+// Xauthority file (the one for that display, else the first such cookie).
+func xCookie(path, num string) (name string, data []byte) {
+	b, err := os.ReadFile(path)
+	if path == "" || err != nil {
+		return "", nil
+	}
+	field := func() ([]byte, bool) {
+		if len(b) < 2 {
+			return nil, false
+		}
+		n := int(binary.BigEndian.Uint16(b))
+		if len(b) < 2+n {
+			return nil, false
+		}
+		f := b[2 : 2+n]
+		b = b[2+n:]
+		return f, true
+	}
+	var first []byte
+	for len(b) >= 2 {
+		b = b[2:]         // family
+		_, ok1 := field() // address
+		number, ok2 := field()
+		n, ok3 := field()
+		d, ok4 := field()
+		if !(ok1 && ok2 && ok3 && ok4) {
+			break
+		}
+		if string(n) != "MIT-MAGIC-COOKIE-1" {
+			continue
+		}
+		if string(number) == num {
+			return string(n), d
+		}
+		if first == nil {
+			first = d
+		}
+	}
+	if first != nil {
+		return "MIT-MAGIC-COOKIE-1", first
+	}
+	return "", nil
+}
+
 // dialXTest connects to display ":N" (its Unix socket) and finds XTEST.
-func dialXTest(display string) (*xtest, error) {
-	c, err := net.Dial("unix", "/tmp/.X11-unix/X"+display[1:])
+// xauth is the X server's cookie file ("" if it takes none).
+func dialXTest(display, xauth string) (*xtest, error) {
+	num := strings.TrimPrefix(strings.SplitN(display, ".", 2)[0], ":")
+	c, err := net.Dial("unix", xSocketDir+"/X"+num)
 	if err != nil {
 		return nil, err
 	}
 	fail := func(err error) (*xtest, error) { c.Close(); return nil, err }
-	// Connection setup, little-endian, no authorization.
-	if _, err := c.Write([]byte{'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0}); err != nil {
+	// Connection setup, little-endian, with the cookie if there is one.
+	authName, authData := xCookie(xauth, num)
+	setup := make([]byte, 12, 12+len(authName)+pad4(len(authName))+len(authData)+pad4(len(authData)))
+	setup[0], setup[2] = 'l', 11
+	binary.LittleEndian.PutUint16(setup[6:], uint16(len(authName)))
+	binary.LittleEndian.PutUint16(setup[8:], uint16(len(authData)))
+	setup = append(setup, authName...)
+	setup = append(setup, make([]byte, pad4(len(authName)))...)
+	setup = append(setup, authData...)
+	setup = append(setup, make([]byte, pad4(len(authData)))...)
+	if _, err := c.Write(setup); err != nil {
 		return fail(err)
 	}
 	r := bufio.NewReader(c)
