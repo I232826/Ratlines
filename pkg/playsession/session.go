@@ -304,6 +304,13 @@ func serve(ctx context.Context, c net.Conn, node int) {
 		go sound(sctx, send)
 	}
 	log.Printf("player connected (%s)", codec)
+	// A player that can show it ("status" among its codecs): what the
+	// launcher does while there's nothing to see yet.
+	for _, c := range hello.Codecs {
+		if c == "status" {
+			go watchSetup(sctx, send)
+		}
+	}
 	go input(sctx, r, pad, send)
 	err = readGDP(bufio.NewReaderSize(out, 1<<20), func(frame []byte, key bool) error {
 		var flag byte

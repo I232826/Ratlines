@@ -3629,6 +3629,17 @@ class PlayerWindow(Adw.Window):
         box.append(Adw.HeaderBar())
         overlay = Gtk.Overlay(child=self.picture)
         overlay.add_overlay(self.status)
+        # What the launcher is doing while there's nothing to see yet
+        # (Steam downloading its update behind a black screen).
+        self.setup = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, halign=Gtk.Align.CENTER,
+                             valign=Gtk.Align.CENTER, width_request=380, visible=False)
+        self.setup.add_css_class("bf-card")
+        self.setup_text = label("", ("card-title",), xalign=0.5, wrap=True)
+        self.setup_bar = Gtk.ProgressBar(show_text=False)
+        self.setup.append(self.setup_text)
+        self.setup.append(self.setup_bar)
+        overlay.add_overlay(self.setup)
+        self.setup_pulse = None
         box.append(overlay)
         self.set_content(box)
         self.input_controllers()
@@ -3655,11 +3666,14 @@ class PlayerWindow(Adw.Window):
         try:
             av1, h264 = self.decoders()
             codecs = (["av1"] if av1 else []) + (["h264"] if h264 else [])
+            # Not a codec: this window can show what the launcher is doing
+            # (sessions that don't know it ignore it).
+            codecs_and_status = codecs + ["status"]
             if not codecs:
                 raise ApiError("No AV1 or H.264 decoder here (install gstreamer1.0-plugins-bad or -libav).")
             s = socket.socket(socket.AF_UNIX)
             s.connect(SETTINGS.socket_path())
-            body = json.dumps({"host": self.host, "resource": self.resource, "codecs": codecs, "egress": True}).encode()
+            body = json.dumps({"host": self.host, "resource": self.resource, "codecs": codecs_and_status, "egress": True}).encode()
             s.sendall(b"POST /play HTTP/1.1\r\nHost: agent\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
             self.sock = s
             f = s.makefile("rb")
@@ -3709,6 +3723,12 @@ class PlayerWindow(Adw.Window):
                 data = f.read(n)
                 if len(data) < n:
                     break
+                if flags & 8:  # what the launcher is doing
+                    try:
+                        GLib.idle_add(self.show_setup, json.loads(data))
+                    except ValueError:
+                        pass
+                    continue
                 if flags & 4:  # a ping's answer
                     try:
                         rtt = (time.monotonic() - float(data.decode())) * 1000
@@ -3749,6 +3769,27 @@ class PlayerWindow(Adw.Window):
             return False
         self.send({"t": "ping", "s": repr(time.monotonic())})
         return True
+
+    def show_setup(self, st):
+        what = st.get("what") or ""
+        self.setup.set_visible(bool(what))
+        self.setup_text.set_label(what)
+        (self.setup_text.add_css_class if st.get("error") else self.setup_text.remove_css_class)("error-text")
+        frac = st.get("frac", -1)
+        self.setup_bar.set_visible(not st.get("error"))
+        if frac is not None and frac >= 0:
+            if self.setup_pulse:
+                GLib.source_remove(self.setup_pulse)
+                self.setup_pulse = None
+            self.setup_bar.set_fraction(min(1.0, frac))
+            self.setup_text.set_label(f"{what} · {frac * 100:.0f} %")
+        elif what and not self.setup_pulse:
+            self.setup_pulse = GLib.timeout_add(120, lambda: (self.setup_bar.pulse(), True)[1] if self.setup.get_visible() else self.stop_pulse())
+        return False
+
+    def stop_pulse(self):
+        self.setup_pulse = None
+        return False
 
     def show_rtt(self, ms):
         self.rtt = ms
@@ -5692,7 +5733,7 @@ switch:checked { background: var(--bf-green); }
 .crumbs > button { padding: 4px 8px; font-weight: 600; color: var(--bf-muted); }
 .crumbs > button.crumb-here { color: var(--window-fg-color); }
 .files-list > row { min-height: 54px; }
-.files-list progressbar > trough > progress { background: var(--bf-coral); }
+.files-list progressbar > trough > progress, .bf-card progressbar > trough > progress { background: var(--bf-coral); }
 .file-tile { min-width: 40px; min-height: 40px; border-radius: 12px; background: var(--bf-well); color: var(--bf-body); margin-right: 4px; }
 .folder-tile { background: color-mix(in srgb, var(--bf-coral) 18%, transparent); color: var(--bf-coral); }
 .drop-zone { padding: 28px 48px; border: 2px dashed var(--border-color); border-radius: 24px; }
