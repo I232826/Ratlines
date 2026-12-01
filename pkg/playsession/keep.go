@@ -7,7 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -29,12 +31,25 @@ func Keep(app []string) int {
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 		log.Printf("keep: %v (the session ends with the launcher's first process)", err)
 	}
+	// A session's container is new each time: no launcher runs yet. Steam
+	// finds its process number from last time (likely some other process
+	// now) and would quit to hand over to "itself".
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, f := range []string{".steam/steam.pid", ".steam/steam.pipe", ".steampid"} {
+			os.Remove(filepath.Join(home, f))
+		}
+	}
+	say := func(format string, a ...any) {
+		fmt.Fprintf(os.Stderr, time.Now().Format("2006/01/02 15:04:05 ")+"keep: "+format+"\n", a...)
+	}
 	cmd := exec.Command(app[0], app[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
-		fmt.Fprintln(os.Stderr, "ratlines-play --keep:", err)
+		say("%v", err)
 		return 127
 	}
+	start := time.Now()
+	say("started %v (pid %d)", app, cmd.Process.Pid)
 	// The session ending (gamescope stopping us): go; the session's
 	// container ends what's left.
 	sig := make(chan os.Signal, 1)
@@ -51,10 +66,17 @@ func Keep(app []string) int {
 			continue
 		}
 		if err != nil { // ECHILD: nobody left
+			say("everything the launcher started has ended (after %v)", time.Since(start).Round(time.Second))
 			return code
 		}
 		if pid == cmd.Process.Pid {
 			code = ws.ExitStatus()
+			sig := ""
+			if ws.Signaled() {
+				sig = ", by " + ws.Signal().String()
+			}
+			say("the launcher exited (status %d%s) after %v; staying while what it started runs",
+				code, sig, time.Since(start).Round(time.Second))
 		}
 	}
 }
