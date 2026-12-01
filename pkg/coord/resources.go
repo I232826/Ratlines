@@ -146,7 +146,13 @@ func (s *Server) refreshHolds(now time.Time) bool {
 					best = i
 				}
 			}
-			if best < 0 || s.present(r, now) {
+			if best < 0 {
+				break
+			}
+			// Someone at the machine keeps it from others; the machine's
+			// own owner comes first all the same (it's theirs, and most
+			// likely it's them at it).
+			if s.present(r, now) && s.net.Bookings[best].Owner != s.hostOwnerOf(r) {
 				break
 			}
 			b := s.net.Bookings[best]

@@ -206,3 +206,38 @@ func TestOffersAndGrants(t *testing.T) {
 		t.Fatal("withdrawn offer still there")
 	}
 }
+
+// Someone at the machine keeps it from everyone but its owner: the
+// owner's own booking starts all the same; a co-owner's or a member's
+// waits.
+func TestPresenceDoesntBlockTheOwner(t *testing.T) {
+	n := gamingNet()
+	s := NewServer(n, "", "")
+	now := time.Date(2026, 11, 18, 18, 0, 0, 0, time.UTC)
+	s.presence["rig"] = Presence{Offer: true, LastInput: now}
+	s.activity["10.44.0.2"], s.activity["10.44.0.3"] = now, now
+	s.mu.Lock()
+	_, st, msg := s.book(&principal{device: "ben-pc"}, "rig", now, 60, now)
+	s.refreshHolds(now)
+	s.mu.Unlock()
+	if st != http.StatusOK {
+		t.Fatalf("ben: %d %s", st, msg)
+	}
+	if _, held := s.net.Policy.HoldOf("rig"); held {
+		t.Fatal("a co-owner took the machine from whoever is at it")
+	}
+	// Anna (the rig's owner) books later, after Ben's ends.
+	s.mu.Lock()
+	for i := range s.net.Bookings {
+		s.endBooking(i, now, "test")
+	}
+	_, st, msg = s.book(&principal{device: "anna-laptop"}, "rig", now, 60, now)
+	s.refreshHolds(now)
+	s.mu.Unlock()
+	if st != http.StatusOK {
+		t.Fatalf("anna: %d %s", st, msg)
+	}
+	if h, held := s.net.Policy.HoldOf("rig"); !held || h.Owner != "user:anna" {
+		t.Fatalf("the owner's booking didn't start while someone is at it: %+v %v", h, held)
+	}
+}

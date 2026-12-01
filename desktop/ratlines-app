@@ -2599,7 +2599,12 @@ class PlayPanel:
     def status_card(self, r):
         c = card()
         hold = r.get("hold")
-        if r.get("present"):
+        mine_first = r.get("my_class") == "owner"
+        if hold and hold.get("mine"):
+            state = "It's yours until " + hhmm(hold["until"]) + "."
+        elif r.get("present") and mine_first:
+            state = "Someone is at it right now. It's yours: book it and it's yours at once."
+        elif r.get("present"):
             state = "Someone is at it right now."
         elif hold and hold.get("mine"):
             state = "It's yours until " + hhmm(hold["until"]) + "."
@@ -3075,7 +3080,7 @@ class MachinesPage(Page):
                 hold = r.get("hold")
                 if hold and hold.get("mine"):
                     return "Yours now", "on"
-                if hold or r.get("present"):
+                if hold or (r.get("present") and r.get("my_class") != "owner"):
                     return "In use", "busy"
                 if not r.get("offered") and r.get("volunteer"):
                     return "Not lent now", "idle"
