@@ -87,13 +87,15 @@ func runAlsoJoin(code, name, base, owner string) error {
 Description=Ratlines agent (network %s)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=%s %s
 RuntimeDirectory=ratlines
 RuntimeDirectoryPreserve=yes
-Restart=on-failure
+Restart=always
 RestartSec=5
+RestartPreventExitStatus=78
 
 [Install]
 WantedBy=multi-user.target

@@ -2,6 +2,7 @@
 Description=Ratlines agent
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 # Set up from the app (or ratlines-agent -setup) first.
 ConditionPathExists=/var/lib/ratlines/service.json
 
@@ -9,8 +10,10 @@ ConditionPathExists=/var/lib/ratlines/service.json
 ExecStart=/usr/bin/ratlines-agent -service
 RuntimeDirectory=ratlines
 RuntimeDirectoryPreserve=yes
-Restart=on-failure
+Restart=always
 RestartSec=5
+# A wiped agent (exit 78) has nothing to run until it's added again.
+RestartPreventExitStatus=78
 
 [Install]
 WantedBy=multi-user.target

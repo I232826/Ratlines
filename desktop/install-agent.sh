@@ -88,13 +88,16 @@ cat > /etc/systemd/system/ratlines-agent.service <<UNIT
 Description=Ratlines agent
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/local/bin/ratlines-agent -name $DEVICE -state-dir $STATE $ARGS -control-socket /run/ratlines/agent.sock -control-owner $USER_NAME
 RuntimeDirectory=ratlines
 RuntimeDirectoryPreserve=yes
-Restart=on-failure
+Restart=always
 RestartSec=5
+# A wiped agent (exit 78) has nothing to run until it's added again.
+RestartPreventExitStatus=78
 
 [Install]
 WantedBy=multi-user.target

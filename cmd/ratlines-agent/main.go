@@ -470,6 +470,12 @@ func main() {
 		runRenewCert(logger, dir, *renewCert, *certExpiry)
 		return
 	}
+	// Wiped (panic, autopanic) and not added again: nothing to run.
+	if w, ok := agent.WipedState(dir); ok {
+		logger.Error("this machine wiped its keys: add it again from one of your devices", "at", w.At, "reason", w.Reason)
+		os.Exit(agent.ExitWiped)
+	}
+	agent.EnsureKeepRunning(logger)
 	// The certificate names the machine (it may have been renamed from
 	// another of the owner's machines since the service was set up).
 	if cp := *certFile; true {
@@ -652,10 +658,11 @@ func main() {
 		}
 		logger.Warn("PANIC: revoked; wiping keys and shutting down")
 		agent.Wipe(dir, logger)
+		agent.MarkWiped(dir, "panic")
 		if err := link.Delete(); err != nil {
 			logger.Warn("could not remove the WireGuard interface", "err", err)
 		}
-		os.Exit(0)
+		os.Exit(agent.ExitWiped)
 	}
 	api.Netshares = func() any { return agent.Netshares(n, *useExit) }
 	// Storage nodes may be hidden services ("http://<address>.onion").
@@ -919,10 +926,11 @@ func main() {
 		}
 		logger.Warn("AUTOPANIC: wiping keys and shutting down")
 		agent.Wipe(dir, logger)
+		agent.MarkWiped(dir, "autopanic")
 		if err := link.Delete(); err != nil {
 			logger.Warn("could not remove the WireGuard interface", "err", err)
 		}
-		os.Exit(0)
+		os.Exit(agent.ExitWiped)
 	}
 	go guard.Run(ctx)
 
@@ -934,6 +942,8 @@ func main() {
 
 	logger.Info("starting", "device", *name, "pubkey", id.PublicKey.String(), "iface", *iface)
 
+	// A sync loop that stops coming round: start afresh.
+	go agent.WatchStall(ctx, n.Alive, 5*time.Minute, logger, func() { os.Exit(1) })
 	if err := n.Run(ctx); err != nil && ctx.Err() == nil {
 		fatal(logger, err)
 	}

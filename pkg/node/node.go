@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -124,13 +125,15 @@ type Announcer interface {
 
 // Node is the running agent.
 type Node struct {
-	cfg    Config
-	id     *identity.Identity
-	src    coord.Source
-	link   *mesh.Link
-	filter PacketFilter
-	wg     mesh.Configurator
-	logger *slog.Logger
+	beat    atomic.Int64 // unix nanos: the sync loop last came round
+	started time.Time
+	cfg     Config
+	id      *identity.Identity
+	src     coord.Source
+	link    *mesh.Link
+	filter  PacketFilter
+	wg      mesh.Configurator
+	logger  *slog.Logger
 
 	resolver *endpointResolver
 
@@ -180,7 +183,7 @@ func New(cfg Config, id *identity.Identity, src coord.Source, link *mesh.Link, w
 	if filter == nil {
 		filter = mesh.NewFilter(cfg.InterfaceName)
 	}
-	return &Node{cfg: cfg, id: id, src: src, link: link, filter: filter, wg: wg, logger: logger, resolver: newEndpointResolver()}
+	return &Node{started: time.Now(), cfg: cfg, id: id, src: src, link: link, filter: filter, wg: wg, logger: logger, resolver: newEndpointResolver()}
 }
 
 // Run brings the interface up, performs an initial sync, then re-syncs
@@ -208,8 +211,18 @@ func (n *Node) Run(ctx context.Context) error {
 				n.logger.Warn("sync failed", "err", err)
 				n.setErr(err)
 			}
+			n.beat.Store(time.Now().UnixNano())
 		}
 	}
+}
+
+// Alive is when the sync loop last came round (whether the sync worked
+// or not): a loop that stops coming round is stuck.
+func (n *Node) Alive() time.Time {
+	if b := n.beat.Load(); b != 0 {
+		return time.Unix(0, b)
+	}
+	return n.started
 }
 
 // bringUp creates the interface and assigns this device's mesh address.
