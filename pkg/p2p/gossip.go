@@ -139,6 +139,9 @@ type Gossip struct {
 	certRoles map[string][]string
 	// certOwners are each device's owner, from its certificate.
 	certOwners map[string]cert.Owner
+	// certs are each device's whole certificate (the proof an owner's
+	// device attaches when it cuts off another of theirs).
+	certs map[string]cert.Certificate
 	// certMobile: devices whose certificate marks them mobile.
 	certMobile map[string]bool
 	// signerOwners: a device's signing key → its owner (owners revoke
@@ -219,6 +222,7 @@ func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, g
 		heard:          make(map[string]time.Time),
 		certRoles:      make(map[string][]string),
 		certOwners:     make(map[string]cert.Owner),
+		certs:          make(map[string]cert.Certificate),
 		certMobile:     make(map[string]bool),
 		signerOwners:   make(map[string]string),
 		pushNow:        make(chan struct{}, 1),
@@ -335,6 +339,7 @@ func (g *Gossip) ingest(data []byte, from string, relayed bool) bool {
 	g.certRoles[rec.Name] = sr.Cert.Roles
 	g.certOwners[rec.Name] = cert.Owner{ID: sr.Cert.Owner, Name: sr.Cert.OwnerName}
 	g.certMobile[rec.Name] = sr.Cert.Mobile
+	g.certs[rec.Name] = sr.Cert
 	if sr.Cert.Owner != "" {
 		g.signerOwners[sr.Cert.SigningKey] = sr.Cert.Owner
 	}
@@ -637,7 +642,37 @@ func (g *Gossip) RevokeChecked(publicKey, reason string) error {
 	if !mine && !g.canRevoke() {
 		return fmt.Errorf("p2p: this device's roles don't grant revoke or admin")
 	}
+	if !g.canRevoke() {
+		return g.cutOffOwn(revocation.KindRevoke, publicKey, reason)
+	}
 	return g.Revoke(publicKey, reason)
+}
+
+// cutOffOwn revokes or quarantines another of this owner's devices
+// without revoke rights: the tombstone carries both certificates, so
+// every node can check it's the owner's own (see revocation.SignOwn).
+func (g *Gossip) cutOffOwn(kind revocation.Kind, publicKey, reason string) error {
+	g.mu.RLock()
+	var target *cert.Certificate
+	for name, rec := range g.records {
+		if rec.PublicKey == publicKey {
+			if c, ok := g.certs[name]; ok {
+				target = &c
+			}
+		}
+	}
+	by := g.deviceCert
+	g.mu.RUnlock()
+	if target == nil {
+		return fmt.Errorf("p2p: that device's certificate isn't known here")
+	}
+	ts, err := revocation.SignOwn(kind, by, *target, reason, g.signer, g.revoked.NextStamp(publicKey))
+	if err != nil {
+		return err
+	}
+	g.revoked.Add(ts)
+	g.publishSoon()
+	return nil
 }
 
 // publishSoon wakes the announce loop to republish immediately.
@@ -690,6 +725,12 @@ func (g *Gossip) QuarantineSelf(reason string) error {
 
 func (g *Gossip) issue(kind revocation.Kind, publicKey, reason string) error {
 	if !g.canRevoke() {
+		g.mu.RLock()
+		mine := g.ownsKeyLocked(g.deviceCert.Owner, publicKey)
+		g.mu.RUnlock()
+		if mine && kind == revocation.KindQuarantine {
+			return g.cutOffOwn(kind, publicKey, reason)
+		}
 		return fmt.Errorf("p2p: this device's roles don't grant revoke or admin")
 	}
 	ts, err := revocation.SignAt(kind, publicKey, reason, g.signer, g.revoked.NextStamp(publicKey))

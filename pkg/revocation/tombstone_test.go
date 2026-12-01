@@ -195,3 +195,85 @@ func TestOldTombstonesStillVerify(t *testing.T) {
 		t.Errorf("round-tripped revocation failed to verify: %v", err)
 	}
 }
+
+// An owner's device cuts off another of the same owner's devices without
+// revoke rights: the tombstone carries both certificates, so any node
+// accepts it, even one that never saw the cut-off device. Someone else's
+// device, a borrowed certificate, a forged one, or a restore don't pass.
+func TestOwnDeviceCutOff(t *testing.T) {
+	anchor := ownerKey(t)
+	ta := anchors(t, anchor)
+	rafe := cert.Owner{ID: "login:rafe", Name: "rafe"}
+	mara := cert.Owner{ID: "login:mara", Name: "mara"}
+	dev := func(name, wg string, o cert.Owner) (cert.Certificate, *cert.SigningIdentity) {
+		t.Helper()
+		k := ownerKey(t)
+		c, err := cert.SignOwnedCertificate(name, wg, k.PublicKeyHex(), []string{"member"}, time.Time{}, o, anchor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, k
+	}
+	desk, deskKey := dev("desk", "wgDESK", rafe)
+	server, _ := dev("server", "wgSERVER", rafe)
+	other, otherKey := dev("other", "wgOTHER", mara)
+
+	ts, err := SignOwn(KindRevoke, desk, server, "wiped", deskKey, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Verify(ta, nil); err != nil {
+		t.Fatalf("the owner's own revocation was refused: %v", err)
+	}
+	// It survives the trip over the wire.
+	raw, _ := json.Marshal(ts)
+	var back Tombstone
+	json.Unmarshal(raw, &back)
+	if err := back.Verify(ta, nil); err != nil {
+		t.Fatalf("after the wire: %v", err)
+	}
+	q, _ := SignOwn(KindQuarantine, desk, server, "lost", deskKey, 2)
+	if err := q.Verify(ta, nil); err != nil {
+		t.Fatalf("the owner's own quarantine was refused: %v", err)
+	}
+
+	// Someone else's device.
+	if _, err := SignOwn(KindRevoke, other, server, "x", otherKey, 3); err == nil {
+		t.Fatal("signed a cut-off of someone else's device")
+	}
+	forged := ts
+	forged.By = &other
+	if forged.Verify(ta, nil) == nil {
+		t.Fatal("someone else's certificate passed as the issuer's")
+	}
+	// A certificate of rafe's, but the signature made with another key.
+	stolen, _ := SignAt(KindRevoke, "wgSERVER", "x", otherKey, 4)
+	stolen.By, stolen.Target = &desk, &server
+	if stolen.Verify(ta, nil) == nil {
+		t.Fatal("a borrowed certificate passed")
+	}
+	// A target certificate the anchors never signed.
+	fake := server
+	fake.Owner = "login:rafe"
+	fake.PublicKey = "wgVICTIM"
+	victim, _ := SignAt(KindRevoke, "wgVICTIM", "x", deskKey, 5)
+	victim.By, victim.Target = &desk, &fake
+	if victim.Verify(ta, nil) == nil {
+		t.Fatal("a forged target certificate passed")
+	}
+	// The target certificate must be the revoked key's.
+	wrong, _ := SignAt(KindRevoke, "wgOTHER", "x", deskKey, 6)
+	wrong.By, wrong.Target = &desk, &server
+	if wrong.Verify(ta, nil) == nil {
+		t.Fatal("revoked a key the target certificate isn't for")
+	}
+	// Restoring still takes revoke rights.
+	if _, err := SignOwn(KindRestore, desk, server, "x", deskKey, 7); err == nil {
+		t.Fatal("an owner restore was signed")
+	}
+	r, _ := SignAt(KindRestore, "wgSERVER", "x", deskKey, 8)
+	r.By, r.Target = &desk, &server
+	if r.Verify(ta, nil) == nil {
+		t.Fatal("an owner restore passed")
+	}
+}

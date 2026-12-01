@@ -39,6 +39,14 @@ type Tombstone struct {
 	// to the revoked WireGuard key. Not part of the signed payload — the
 	// cert is authenticated by the trust anchors on its own.
 	Cert *cert.Certificate `json:"cert,omitempty"`
+	// By and Target are set when an owner's device cuts off another of
+	// the same owner's devices without revoke rights: the issuing
+	// device's certificate and the cut-off device's. Both chain to the
+	// trust anchors on their own and name the same owner, so any node can
+	// check it, even one that never saw the cut-off device (or no longer
+	// does). Not part of the signed payload, like Cert.
+	By     *cert.Certificate `json:"by,omitempty"`
+	Target *cert.Certificate `json:"target,omitempty"`
 }
 
 // Kind distinguishes permanent revocation from (restorable) quarantine.
@@ -90,6 +98,23 @@ func SignSelf(kind Kind, deviceCert cert.Certificate, reason string, signer *cer
 		return t, err
 	}
 	t.Cert = &deviceCert
+	return t, nil
+}
+
+// SignOwn is an owner's device revoking or quarantining another device of
+// the same owner: it carries both certificates as the proof.
+func SignOwn(kind Kind, by, target cert.Certificate, reason string, signer *cert.SigningIdentity, at int64) (Tombstone, error) {
+	if kind == KindRestore {
+		return Tombstone{}, fmt.Errorf("revocation: restoring takes revoke rights")
+	}
+	if by.Owner == "" || by.Owner != target.Owner {
+		return Tombstone{}, fmt.Errorf("revocation: %s isn't the same owner's device", target.Name)
+	}
+	t, err := SignAt(kind, target.PublicKey, reason, signer, at)
+	if err != nil {
+		return t, err
+	}
+	t.By, t.Target = &by, &target
 	return t, nil
 }
 
@@ -154,6 +179,14 @@ func (t Tombstone) Verify(anchors cert.TrustAnchors, revokers []string) error {
 	// revoked WireGuard key. A device can't restore itself.
 	if !trusted && (t.Kind == KindRevoke || t.Kind == KindQuarantine) && t.Cert != nil &&
 		t.Cert.Verify(anchors) == nil && t.Cert.SigningKey == t.Issuer && t.Cert.PublicKey == t.RevokedKey {
+		trusted = true
+	}
+	// The owner, about their own device: the issuer's certificate and the
+	// cut-off device's, both valid, the same owner.
+	if !trusted && t.Kind != KindRestore && t.By != nil && t.Target != nil &&
+		t.By.Owner != "" && t.By.Owner == t.Target.Owner &&
+		t.By.SigningKey == t.Issuer && t.Target.PublicKey == t.RevokedKey &&
+		t.By.Verify(anchors) == nil && t.Target.Verify(anchors) == nil {
 		trusted = true
 	}
 	if !trusted {
