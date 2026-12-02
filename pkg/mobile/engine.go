@@ -615,7 +615,7 @@ func (e *Engine) joinOwnP2P(ctx context.Context, code pair.Code, name string, k 
 	cfg, _ := e.config()
 	cfg.Name, cfg.Coordinator = name, ""
 	cfg.P2P = &agent.P2PConfig{NetworkKey: code.P2P.NetworkKey, Bootstrap: code.P2P.Bootstrap,
-		MeshIP: meshIP, Roles: c.Roles, Policy: pol, TrustAnchors: code.P2P.Anchors}
+		MeshIP: meshIP, Roles: c.Roles, Policy: pol, TrustAnchors: code.P2P.Anchors, Private: code.P2P.Private}
 	return &c, e.saveConfig(cfg)
 }
 
@@ -825,7 +825,11 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 		api.Credits = credits.API()
 		go credits.Run(s.ctx)
 		// The owner's devices among themselves: their settings (ways out).
-		if anchors, err := cert.NewTrustAnchors([]string{peer.DeviceCert().Anchor()}); err == nil {
+		anchors, err := cert.NewTrustAnchors([]string{peer.DeviceCert().Anchor()})
+		if s.rt != nil {
+			anchors, err = s.rt.Anchors, nil
+		}
+		if err == nil {
 			sib := &agent.Siblings{N: s.node, Peer: peer, Anchors: anchors, Logger: e.logger}
 			settings := &agent.Settings{Dir: e.dir, Siblings: sib}
 			go settings.Run(s.ctx)
@@ -837,10 +841,13 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 			// autopanic rules, name and roles (siblings.go: manageable).
 			m := &agent.Machine{Dir: e.dir, CertPath: filepath.Join(e.dir, "device.cert"), N: s.node, Peer: peer,
 				Siblings: sib, Anchors: anchors, Logger: e.logger, OnPhone: true}
+			m.Networks = e.networkIDs
+			m.AddOffered = func(_ context.Context, dir string) error { return e.addPrepared(s, s.cfg.Name, dir) }
 			m.CertInstalled = func(c cert.Certificate) error { return e.takeCert(c) }
 			api.Machine, s.machine, s.sib = m, m, sib
 			sib.Manage = api.Handler()
 			go sib.Serve(s.ctx)
+			go e.keepPrivate(s, sib)
 			ways := &agent.Ways{N: s.node, Settings: settings, Peer: peer, Logger: e.logger}
 			api.ExitCandidates = ways.Candidates
 			// A phone can't be a way out (Android can't forward): jobs,
@@ -1205,7 +1212,7 @@ func (e *Engine) acceptInvite(code pair.Code, name string) (*cert.Certificate, e
 			meshIP = fmt.Sprintf("10.44.0.%d", 100+mrand.IntN(150))
 		}
 		cfg.Coordinator, cfg.P2P = "", &agent.P2PConfig{NetworkKey: code.P2P.NetworkKey, Bootstrap: code.P2P.Bootstrap,
-			MeshIP: meshIP, Roles: c.Roles, Policy: pol, TrustAnchors: code.P2P.Anchors}
+			MeshIP: meshIP, Roles: c.Roles, Policy: pol, TrustAnchors: code.P2P.Anchors, Private: code.P2P.Private}
 	} else {
 		src := coord.NewHTTPSource(code.Coordinator, name, "")
 		src.SetDeviceAuth(c, signer)

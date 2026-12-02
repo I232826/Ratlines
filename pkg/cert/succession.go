@@ -116,6 +116,13 @@ func Retired(key string) bool {
 	return ok
 }
 
+// successorOf is the key that replaced key ("": none).
+func successorOf(key string) string {
+	retired.RLock()
+	defer retired.RUnlock()
+	return retired.by[key].New.Key
+}
+
 // stillCounts: what key signed (entry) counts, unless key is retired and
 // entry isn't kept.
 func stillCounts(key, entry string) error {

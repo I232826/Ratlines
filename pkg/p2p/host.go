@@ -47,12 +47,13 @@ type Config struct {
 
 // Node is a running libp2p host plus its DHT.
 type Node struct {
-	host    host.Host
-	dht     *dht.IpfsDHT
-	logger  *slog.Logger
-	book    *peerBook
-	ann     *announced
-	meeting bool
+	bootstrap []peer.AddrInfo
+	host      host.Host
+	dht       *dht.IpfsDHT
+	logger    *slog.Logger
+	book      *peerBook
+	ann       *announced
+	meeting   bool
 
 	pubMu    sync.Mutex
 	public   netip.Addr
@@ -145,6 +146,7 @@ func NewNode(ctx context.Context, cfg Config, logger *slog.Logger) (*Node, error
 
 	n := &Node{host: h, dht: kad, logger: logger, book: loadPeerBook(cfg.StateDir), ann: ann, meeting: cfg.MeetingPoint}
 	h.SetStreamHandler(whoamiProtocol, n.answerWhoami)
+	n.bootstrap = bootstrap
 	n.connectBootstrap(ctx, bootstrap)
 	go n.reconnectLoop(ctx)
 	if cfg.MeetingPoint {

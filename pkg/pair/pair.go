@@ -43,6 +43,9 @@ type P2PNetwork struct {
 	Bootstrap  []string        `json:"b"` // libp2p addresses: the inviter's devices first
 	Anchors    []string        `json:"a"`
 	Policy     json.RawMessage `json:"p"`
+	// Private: it's this owner's private network (codes for adding a
+	// device of theirs).
+	Private string `json:"o,omitempty"`
 }
 
 // Code is what the QR code holds. An invite's code (a friend's first

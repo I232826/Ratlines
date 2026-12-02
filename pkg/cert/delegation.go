@@ -43,6 +43,10 @@ type OwnerCert struct {
 // maxInviteChain is how many invites deep an owner may be.
 const maxInviteChain = 8
 
+// maxSuccessions is how often a private network's owner key may be
+// replaced (each certificate carries those before it).
+const maxSuccessions = 32
+
 // InviteOwnerCert certifies a friend's owner key with the inviter's: the
 // friend made the key on their own device; only its public half comes
 // here. The friend's owner ID is derived from their key, so it is theirs
@@ -85,8 +89,13 @@ func InviteOwnerCert(name, friendKey string, roles []string, expiresAt time.Time
 
 // Root is the trust anchor the owner certificate leads back to.
 func (oc OwnerCert) Root() string {
-	for c := &oc; ; c = c.Via {
-		if c.Via == nil {
+	for c := &oc; ; {
+		switch {
+		case c.Via != nil:
+			c = c.Via
+		case c.Succeeds != nil && c.Issuer == c.Succeeds.Key:
+			c = c.Succeeds // a private network's: certified by the key before
+		default:
 			return c.Issuer
 		}
 	}
@@ -126,6 +135,9 @@ func (oc OwnerCert) Verify(ta TrustAnchors) error {
 }
 
 func (oc OwnerCert) verify(ta TrustAnchors, depth int) error {
+	if ta.only != "" {
+		return oc.verifyPrivate(ta, depth)
+	}
 	if oc.Succeeds != nil {
 		p := oc.Succeeds
 		if depth >= maxInviteChain || p.Owner != oc.Owner || p.Key == oc.Key {
@@ -162,7 +174,7 @@ func (oc OwnerCert) verify(ta TrustAnchors, depth int) error {
 		if err != nil || (oc.Owner != UserOwnerID(&SigningIdentity{Public: pub}) && (oc.Succeeds == nil || oc.Succeeds.Owner != oc.Owner)) {
 			return fmt.Errorf("cert: an invited owner's ID must come from their own key")
 		}
-		if err := stillCounts(oc.Via.Key, "owner:"+oc.Owner); err != nil {
+		if err := stillCounts(oc.Via.Key, "owner:"+oc.Owner); err != nil && !ta.ever {
 			return err
 		}
 		if oc.Via.ExpiresAt != 0 && (oc.ExpiresAt == 0 || oc.ExpiresAt > oc.Via.ExpiresAt) {
@@ -189,10 +201,70 @@ func (oc OwnerCert) verify(ta TrustAnchors, depth int) error {
 	if !ed25519.Verify(key, p, sig) {
 		return fmt.Errorf("cert: owner certificate signature invalid")
 	}
-	if oc.ExpiresAt != 0 && time.Unix(oc.ExpiresAt, 0).Before(time.Now()) {
+	if !ta.ever && oc.ExpiresAt != 0 && time.Unix(oc.ExpiresAt, 0).Before(time.Now()) {
 		return fmt.Errorf("cert: owner certificate expired")
 	}
 	return nil
+}
+
+// verifyPrivate checks an owner certificate in a private network: the
+// root key's, certified by itself, or its successor's, certified and
+// handed over to by the key before. Nobody is invited there.
+func (oc OwnerCert) verifyPrivate(ta TrustAnchors, depth int) error {
+	switch {
+	case oc.Owner != ta.only || oc.Via != nil:
+		return fmt.Errorf("cert: this is a private network: only its owner's devices count")
+	case depth > maxSuccessions:
+		return fmt.Errorf("cert: succeeded too many times over")
+	case !ta.ever && oc.ExpiresAt != 0 && depth == 0 && time.Unix(oc.ExpiresAt, 0).Before(time.Now()):
+		return fmt.Errorf("cert: owner certificate expired")
+	}
+	if p := oc.Succeeds; p != nil {
+		if p.Owner != oc.Owner || p.Key == oc.Key || oc.Issuer != p.Key {
+			return fmt.Errorf("cert: not a successor of that certificate")
+		}
+		if !handedOver(p.Key, oc.Owner, oc.Key, oc.Handover) {
+			return fmt.Errorf("cert: the previous key didn't hand over to this one")
+		}
+		// The first succession of a key wins: whoever holds the old key
+		// can't make another successor.
+		if next := successorOf(p.Key); next != "" && next != oc.Key && !ta.ever {
+			return fmt.Errorf("cert: that key was replaced by another one")
+		}
+		if err := p.verifyPrivate(ta, depth+1); err != nil {
+			return fmt.Errorf("cert: the previous certificate: %w", err)
+		}
+	} else if !ta.Contains(oc.Key) || oc.Issuer != oc.Key {
+		return fmt.Errorf("cert: not this private network's root")
+	}
+	key, err := ParsePublicKey(oc.Issuer)
+	if err != nil {
+		return err
+	}
+	sig, err := hex.DecodeString(oc.Signature)
+	if err != nil {
+		return fmt.Errorf("cert: owner certificate signature: %w", err)
+	}
+	p, err := oc.payload()
+	if err != nil {
+		return err
+	}
+	if !ed25519.Verify(key, p, sig) {
+		return fmt.Errorf("cert: owner certificate signature invalid")
+	}
+	return nil
+}
+
+// Chain is everyone c's right to be here comes from: its owner, who invited
+// them, and so on.
+func (c Certificate) Chain() []string {
+	out := []string{c.Owner}
+	for oc := c.Delegation; oc != nil; oc = oc.Via {
+		if oc.Owner != out[len(out)-1] {
+			out = append(out, oc.Owner)
+		}
+	}
+	return out
 }
 
 // SignDeviceCert certifies one of the owner's devices with the owner key.
@@ -262,6 +334,9 @@ func (c Certificate) verifyDelegated(ta TrustAnchors) error {
 	if !ed25519.Verify(key, payload, sig) {
 		return fmt.Errorf("cert: signature verification failed")
 	}
+	if ta.ever {
+		return nil
+	}
 	return stillCounts(d.Key, "device:"+c.PublicKey)
 }
 
@@ -319,7 +394,7 @@ func SucceedOwnerCert(prev OwnerCert, newKey, handover string, issuer *SigningId
 		}
 		via := *inviter
 		oc.Via = &via
-	} else if prev.Via != nil || prev.Issuer != issuer.PublicKeyHex() {
+	} else if prev.Via != nil || (prev.Issuer != issuer.PublicKeyHex() && (!prev.SelfRooted() || prev.Key != issuer.PublicKeyHex())) {
 		return OwnerCert{}, errors.New("cert: only the anchor that certified them certifies their new key")
 	}
 	pl, err := oc.payload()
@@ -328,6 +403,16 @@ func SucceedOwnerCert(prev OwnerCert, newKey, handover string, issuer *SigningId
 	}
 	oc.Signature = hex.EncodeToString(ed25519.Sign(issuer.Private, pl))
 	return oc, nil
+}
+
+// SelfRooted: a private network's owner certificate, which the owner's
+// own keys certify.
+func (oc OwnerCert) SelfRooted() bool {
+	c := &oc
+	for c.Via == nil && c.Succeeds != nil && c.Issuer == c.Succeeds.Key {
+		c = c.Succeeds
+	}
+	return c.Via == nil && c.Succeeds == nil && c.Issuer == c.Key
 }
 
 func handoverPayload(owner, newKey string) []byte {

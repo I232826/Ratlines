@@ -43,7 +43,11 @@ func (b *BookHost) Holds() []roles.Hold {
 
 func (b *BookHost) own() []roles.Resource {
 	if p := b.Offers.Play(); p != nil {
-		return []roles.Resource{p.Resource(b.N.Status().Name)}
+		r := p.Resource(b.N.Status().Name)
+		if b.Offers.CoOwners != nil {
+			r.Classes[0].For = append(r.Classes[0].For, b.Offers.CoOwners()...)
+		}
+		return []roles.Resource{r}
 	}
 	return nil
 }

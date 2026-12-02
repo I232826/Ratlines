@@ -10,6 +10,11 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+
+	"github.com/I232826/Ratlines/pkg/agent"
+	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/pair"
+	"github.com/I232826/Ratlines/pkg/vault"
 )
 
 // The packaged agent: one system service (/usr/lib/systemd/system/
@@ -79,14 +84,18 @@ func runSetup(how, arg, name, ownerName, public, forUser, meeting string) error 
 	}
 	s := serviceSettings{Name: name, ControlOwner: forUser, Public: public}
 	var err error
+	joined := "" // the network an invite is for, next to the private one
 	switch how {
 	case "start":
 		if ownerName == "" {
 			ownerName = forUser
 		}
-		err = runStartNetwork(name, ownerName, serviceDir)
+		err = runStartPrivate(name, ownerName, serviceDir)
 	case "invite":
-		err = runAcceptInvite(withMeetingPoint(arg, meeting), name, serviceDir, "")
+		joined, err = setupInvite(withMeetingPoint(arg, meeting), name)
+		if joined != "" {
+			defer os.RemoveAll(joined)
+		}
 	case "join":
 		err = runJoin(withMeetingPoint(arg, meeting), name, serviceDir, nil)
 	default:
@@ -111,8 +120,57 @@ func runSetup(how, arg, name, ownerName, public, forUser, meeting string) error 
 		fmt.Printf("Set up as %s, but the service didn't start (%s). Start it with: ratlines-agent -service\n", name, strings.TrimSpace(string(out)))
 		return nil
 	}
+	if joined != "" {
+		if err := runAddNetwork(joined, name, serviceDir, forUser); err != nil {
+			return fmt.Errorf("Ratlines runs as %s, but the network you were invited to didn't start: %w", name, err)
+		}
+	}
 	fmt.Printf("Ratlines runs as %s.\n", name)
 	return nil
+}
+
+// setupInvite is a person's first device coming in with an invite: their
+// identity with its private network, and the network of the invite,
+// prepared in the folder it returns ("": with a coordinator, where that
+// network is the first).
+func setupInvite(text, name string) (string, error) {
+	code, err := pair.Parse(text)
+	if err != nil {
+		return "", err
+	}
+	if code.P2P == nil {
+		return "", runAcceptInvite(text, name, serviceDir, "")
+	}
+	if _, err := cert.LoadOwnerKey(serviceDir); err == nil {
+		return "", errors.New("this device carries an identity already")
+	}
+	if _, err := cert.NewOwnerKey(serviceDir); err != nil {
+		return "", err
+	}
+	staged := filepath.Join(serviceDir, "networks", ".joining")
+	os.RemoveAll(staged)
+	fail := func(err error) (string, error) {
+		os.RemoveAll(staged)
+		cert.DropOwnerKey(serviceDir) // made here just now, for this
+		return "", err
+	}
+	if _, err := vault.CloudKey(serviceDir); err != nil {
+		return fail(err)
+	}
+	if err := os.MkdirAll(staged, 0o700); err != nil {
+		return fail(err)
+	}
+	if err := runAcceptInvite(text, name, staged, serviceDir); err != nil {
+		return fail(err)
+	}
+	oc, err := cert.LoadOwnerCert(staged)
+	if err != nil {
+		return fail(err)
+	}
+	if err := agent.NewPrivate(serviceDir, name, cert.Owner{ID: oc.Owner, Name: oc.OwnerName}, agent.MobileChassis(), defaultPolicy()); err != nil {
+		return fail(err)
+	}
+	return staged, nil
 }
 
 // makeMeetingPoint: others reach this machine at public (its router

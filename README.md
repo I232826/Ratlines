@@ -1068,6 +1068,44 @@ they're dealing with, without the whole network learning it.
 
 The desktop app does all of it on its Identity page.
 
+## Owning a machine together
+
+True co-ownership (without a coordinator; `pkg/coown` has the rules): the
+machine has an identity of its own whose key only it holds (set it up with
+an invite, allow it on the machine, one of you founds it, everyone signs;
+desktop: *Co-owned*). It keeps a signed list of the co-owners' steps and
+does nothing to itself they didn't decide.
+
+- **Votes count people**: a majority changes the machine, plans work,
+  removes a co-owner (they vote too) or lifts a cut-off; everyone adds
+  someone, changes shares or seals it; selling, wiping and ending it also
+  take whoever left and isn't paid out yet. Any one cuts it off.
+- **Cut off in the whole network**: every device drops the machine's
+  identity, whatever keys it's given, and everyone let in through it,
+  also devices that come later; whoever has the machine can't undo it. A
+  majority brings it back (and with it whoever was let in). What proves
+  who they are is signed by the machine while it was theirs; a later list
+  replaces it only with a majority of the earlier one's signatures.
+- **Shares count money**: what each paid in. Withdraw any time; who leaves
+  or is removed is paid by the others, at what the parts cost like this,
+  used (the median of what the co-owners found). A neutral person settles
+  disputes; payments happen outside Ratlines.
+- **The seal**: sealed by everyone, the machine watches what touches
+  Ratlines: what it booted (TPM PCRs 0, 2, 4, 7), its program and services,
+  its keys being opened, a debugger, being stopped by hand. Any of it
+  outside planned work blows a one-way counter in the TPM and the other
+  co-owners are told, not who caused it (accounts on the machine can be
+  named as someone's); nothing is locked. Their computers have the machine
+  prove its state, signed by its TPM, every five minutes, and tell them of
+  silence. Other use of the machine, root's too, isn't watched. Without a
+  TPM it's watched, not sealed. What it can't do: stop someone with root
+  on it, see what the boot chain doesn't measure (the initramfs), or know
+  that its TPM was a real one when it was sealed. A backup that reads the
+  key files breaks it.
+
+Steps are signed on stationary machines. `testnet/run-coown.sh`,
+`testnet/run-stolen.sh` and `testnet/run-seal.sh` (with swtpm) cover it.
+
 ## Keys sealed by the TPM
 
 On Linux machines with a TPM 2.0, the agent (as root) seals its key
@@ -1175,6 +1213,34 @@ phone carries no owner key, so it joins with an *Add a device* code from
 one of your stationary machines in that network (scan it: *Join this one
 too*); that machine certifies it. A new owner key reaches all
 of them. `testnet/run-networks.sh` covers it.
+
+### Your private network
+
+Every identity has a network with only its own devices. It's private:
+nobody is invited into it, and a certificate of anyone else's doesn't
+count there, whoever signed it. It's rooted in your own owner key, with no
+other key that could let a lost machine back in; a replaced owner key
+certifies the next one.
+
+- A new identity starts with it (`-setup start`, `-setup invite`);
+  networks to share come on top: *Start a network to share* on the
+  Networks page (`ratlines-agent -also-start`), or an invite.
+- Set up before that: one of your stationary machines makes it next to
+  your first network, the others and your mobile devices come in by
+  themselves.
+- A machine you revoke in your first network is revoked there too. The
+  network's shared key isn't replaced: a lost device can still listen to
+  what your devices announce there (names, addresses, offers), not act as
+  one of them.
+
+### Take devices with you
+
+Joining is each device's own. To bring others of yours along, *Take
+devices with you…* on a network's card (or `POST
+/machine/networks/{letter}/take`) hands them what they need from a
+stationary machine of yours that's in it: stationary ones certify
+themselves, mobile ones get a certificate. They must be in reach then.
+`testnet/run-private.sh` covers both.
 
 ## Setting up your machines from your computers
 

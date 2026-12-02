@@ -145,6 +145,9 @@ fun SettingsScreen(vm: RatVM) {
 }
 
 
+/** What a network is called: the private one, or its letter. */
+fun networkName(n: org.json.JSONObject) = if (n.optBoolean("private")) "Private network" else "Network ${n.optString("network")}"
+
 /** The networks this phone is in: the same person in each, kept apart. */
 @Composable
 private fun NetworksCard(vm: RatVM) {
@@ -158,8 +161,8 @@ private fun NetworksCard(vm: RatVM) {
         for (n in nets) {
             val where = n.optString("mesh_ip").ifEmpty { "not connected" }
             val range = n.optString("range").let { if (it.isEmpty()) "" else " · reached here at $it" }
-            Fact("Network ${n.optString("network")}", "$where · ${n.optInt("online")}/${n.optInt("peers")} online$range")
-            if (n.optString("id") != "a") Secondary("Leave network ${n.optString("network")}", { leaving = n })
+            Fact(networkName(n), "$where · ${n.optInt("online")}/${n.optInt("peers")} online$range")
+            if (n.optString("id") != "a" && !n.optBoolean("private")) Secondary("Leave network ${n.optString("network")}", { leaving = n })
         }
         leaving?.let { n ->
             androidx.compose.material3.AlertDialog(

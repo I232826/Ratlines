@@ -47,6 +47,12 @@ type Siblings struct {
 	// Manage is this machine's own agent API: the owner's other devices
 	// (not phones) configure what it offers through it (manageable).
 	Manage http.Handler
+	// CoOwns, if set: whether this device's owner co-owns the machine with
+	// that key.
+	CoOwns func(publicKey string) bool
+	// CoOwner, if set: whether someone co-owns this machine (coown.go).
+	// They see how it's set up and restart it; changes are decided.
+	CoOwner func(owner string) bool
 }
 
 // manageable is what the owner may set up on this machine from another
@@ -69,7 +75,7 @@ func manageable(method, path string) bool {
 		return true
 	case method == http.MethodPut && (path == "/machine/autopanic" || path == "/machine/cert"):
 		return true
-	case method == http.MethodPost && slices.Contains([]string{"/machine/restart", "/machine/update", "/update", "/machine/networks"}, path):
+	case method == http.MethodPost && slices.Contains([]string{"/machine/restart", "/machine/update", "/update", "/machine/networks", "/machine/networks/keys"}, path):
 		return true
 	case method == http.MethodDelete && strings.HasPrefix(path, "/machine/networks/") && strings.Count(path, "/") == 3:
 		return true
@@ -161,6 +167,13 @@ func (s *Siblings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mu.Unlock()
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/sibling/manage"); ok && c.Owner != me && s.CoOwner != nil && s.Manage != nil && !c.Mobile &&
+		path.Clean(rest) == rest && s.CoOwner(c.Owner) && (r.Method == http.MethodGet && manageable(r.Method, rest) || r.Method == http.MethodPost && rest == "/machine/restart") {
+		r2 := r.Clone(r.Context())
+		r2.URL.Path, r2.URL.RawPath, r2.RequestURI = rest, "", ""
+		s.Manage.ServeHTTP(w, Decided(r2))
+		return
+	}
 	if me == "" || c.Owner != me {
 		http.Error(w, "only your own devices", http.StatusForbidden)
 		return
@@ -246,7 +259,7 @@ func (s *Siblings) ManageRemote(ctx context.Context, device, method, path string
 		return nil, errors.New("this device has no identity to ask with")
 	case !ok:
 		return nil, notThere(device, me, device+" isn't one of your machines")
-	case d.Owner != me:
+	case d.Owner != me && (s.CoOwns == nil || !s.CoOwns(d.PublicKey)):
 		return nil, fmt.Errorf("%s isn't one of your machines", device)
 	case d.MeshIP == "" || nw.IsCutOff(d.PublicKey):
 		return nil, fmt.Errorf("%s can't be reached", device)
@@ -273,6 +286,12 @@ func (s *Siblings) EachStationary(ctx context.Context, path string, fn func(devi
 	}
 	c := s.Peer.DeviceCert()
 	s.each(ctx, path, c != nil && !c.Mobile, fn)
+}
+
+// EachStationaryAnswer asks the owner's stationary machines only, from
+// whatever device.
+func (s *Siblings) EachStationaryAnswer(ctx context.Context, path string, fn func(device string, raw json.RawMessage)) {
+	s.each(ctx, path, true, fn)
 }
 
 func (s *Siblings) each(ctx context.Context, path string, stationary bool, fn func(device string, raw json.RawMessage)) {

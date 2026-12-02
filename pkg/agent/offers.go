@@ -45,6 +45,10 @@ type Offers struct {
 	// CanPlay: this machine runs play sessions (the agent has a sandbox
 	// user), so its owner can share it for gaming.
 	CanPlay bool
+	// CoOwners are this machine's co-owners (nil: none), Suspended whether
+	// one of them cut it off (coown.go).
+	CoOwners  func() []string
+	Suspended func() bool
 	// StorageUsed reports what the storage offer keeps (nil: not serving),
 	// StorageUsedBy per person.
 	StorageUsed   func() int64
@@ -131,6 +135,13 @@ func (o *Offers) used(g roles.Grant, grantee string, now time.Time) int64 {
 // hold o.mu.
 func (o *Offers) current(now time.Time) *coord.Offers {
 	out := &coord.Offers{Netshares: []roles.Netshare{}, Grants: []roles.Grant{}}
+	if o.Suspended != nil && o.Suspended() {
+		return out // a co-owner cut this machine off
+	}
+	var coOwners []string
+	if o.CoOwners != nil {
+		coOwners = o.CoOwners()
+	}
 	self := o.n.Status().Name
 	for _, s := range o.state.Netshares {
 		s.Via, s.OfferedBy = self, self
@@ -141,6 +152,20 @@ func (o *Offers) current(now time.Time) *coord.Offers {
 		out.Handouts = append(out.Handouts, o.state.JobExits...)
 	}
 	grants := append(append(slices.Clone(o.state.Grants), o.storageGrants()...), o.containerGrants()...)
+	if len(coOwners) > 0 {
+		// Co-owners use what's here without being granted it.
+		share := func(id, name string, on bool) {
+			if on {
+				grants = append(grants, roles.Grant{ID: "coowners-" + id, Share: name, To: coOwners})
+			}
+		}
+		share("compute", roles.ComputeShare, o.state.Compute != nil)
+		share("containers", roles.ContainersShare, o.state.Containers != nil)
+		share("storage", roles.StorageShare, o.state.Storage != nil)
+		for _, s := range o.state.Netshares {
+			share("share-"+s.Name, s.Name, true)
+		}
+	}
 	for _, g := range grants {
 		if !g.Expires.IsZero() && now.After(g.Expires.Add(24*time.Hour)) {
 			continue // long expired: not worth announcing
@@ -171,7 +196,9 @@ func (o *Offers) current(now time.Time) *coord.Offers {
 		out.Grants = append(out.Grants, g)
 	}
 	if p := o.state.Play; p != nil {
-		out.Resources = append(out.Resources, p.Resource(self))
+		res := p.Resource(self)
+		res.Classes[0].For = append(res.Classes[0].For, coOwners...)
+		out.Resources = append(out.Resources, res)
 		if o.Holds != nil {
 			out.Holds = o.Holds()
 		}

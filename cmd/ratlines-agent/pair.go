@@ -186,6 +186,9 @@ func joinOwnP2P(ctx context.Context, code pair.Code, name, stateDir, wgKey, sign
 	}
 	cfg := map[string]any{"network_key": code.P2P.NetworkKey, "bootstrap": code.P2P.Bootstrap,
 		"mesh_ip": meshIP, "roles": c.Roles, "policy": code.P2P.Policy, "trust_anchors": code.P2P.Anchors}
+	if code.P2P.Private != "" {
+		cfg["private"] = code.P2P.Private
+	}
 	out, _ := json.MarshalIndent(cfg, "", "  ")
 	p := filepath.Join(stateDir, "p2p.json")
 	if err := os.WriteFile(p, out, 0o600); err != nil {

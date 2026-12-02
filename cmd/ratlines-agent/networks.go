@@ -14,7 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/I232826/Ratlines/pkg/cert"
 	"github.com/I232826/Ratlines/pkg/pair"
+	"github.com/I232826/Ratlines/pkg/secretfile"
+	"github.com/I232826/Ratlines/pkg/vault"
 )
 
 // Several networks on one machine: the first lives in the state dir as
@@ -38,6 +41,97 @@ func runAlsoJoin(code, name, base, owner string) error {
 		h, _ := os.Hostname()
 		name = strings.ToLower(strings.SplitN(h, ".", 2)[0])
 	}
+	staged := filepath.Join(base, "networks", ".joining")
+	os.RemoveAll(staged)
+	defer os.RemoveAll(staged)
+	if err := os.MkdirAll(staged, 0o700); err != nil {
+		return err
+	}
+	if err := runAcceptInvite(code, name, staged, base); err != nil {
+		return err
+	}
+	return runAddNetwork(staged, name, base, owner)
+}
+
+// runAlsoStart starts another network, to share with people, as the same
+// person (-also-start, root).
+func runAlsoStart(name, base, owner string) error {
+	if os.Geteuid() != 0 {
+		return errors.New("starting another network sets up a service: run it as root (the app asks for your password)")
+	}
+	if name == "" {
+		h, _ := os.Hostname()
+		name = strings.ToLower(strings.SplitN(h, ".", 2)[0])
+	}
+	staged := filepath.Join(base, "networks", ".starting")
+	os.RemoveAll(staged)
+	defer os.RemoveAll(staged)
+	if err := takeIdentity(base, staged); err != nil {
+		return err
+	}
+	oc, err := cert.LoadOwnerCert(base)
+	if err != nil {
+		return err
+	}
+	if err := startNetwork(name, cert.Owner{ID: oc.Owner, Name: oc.OwnerName}, staged); err != nil {
+		return err
+	}
+	return runAddNetwork(staged, name, base, owner)
+}
+
+// takeIdentity brings the identity of base (owner key and cloud key) into
+// a further network's dir.
+func takeIdentity(base, dir string) error {
+	k, err := cert.LoadOwnerKey(base)
+	if err != nil {
+		return errors.New("this machine doesn't carry your key: do it on one of your stationary machines")
+	}
+	if err := cert.SaveOwnerKey(dir, k); err != nil {
+		return err
+	}
+	ck, err := vault.CloudKey(base)
+	if err != nil {
+		return err
+	}
+	return vault.SetCloudKey(dir, ck, max(vault.CloudVersion(base), 1))
+}
+
+// unseal leaves dir's key files as they are without a seal: they were
+// sealed with the first network's key (its TPM), and the network's own
+// agent seals them with its own when it opens them.
+func unseal(dir string) error {
+	ds, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	open := map[string][]byte{}
+	for _, d := range ds {
+		p := filepath.Join(dir, d.Name())
+		if raw, err := os.ReadFile(p); err != nil || !secretfile.IsSealed(raw) {
+			continue
+		}
+		if open[p], err = secretfile.Read(p); err != nil {
+			return err
+		}
+	}
+	secretfile.SetKey(nil)
+	for p, plain := range open {
+		if err := secretfile.Write(p, plain, 0o600); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(filepath.Join(dir, "tpm.key"))
+}
+
+// runAddNetwork makes the network prepared in staged (in base/networks)
+// one of this machine's: its letter, its own service, started.
+func runAddNetwork(staged, name, base, owner string) error {
+	if os.Geteuid() != 0 {
+		return errors.New("another network is a service of its own: run it as root")
+	}
+	if filepath.Dir(staged) != filepath.Join(base, "networks") {
+		return errors.New("a network is prepared in " + filepath.Join(base, "networks"))
+	}
 	letter := ""
 	for _, l := range networkLetters {
 		if _, err := os.Stat(filepath.Join(base, "networks", string(l))); os.IsNotExist(err) {
@@ -50,11 +144,10 @@ func runAlsoJoin(code, name, base, owner string) error {
 	}
 	idx := strings.Index(networkLetters, letter) + 1 // b → 1
 	dir := filepath.Join(base, "networks", letter)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := unseal(staged); err != nil {
 		return err
 	}
-	if err := runAcceptInvite(code, name, dir, base); err != nil {
-		os.RemoveAll(dir)
+	if err := os.Rename(staged, dir); err != nil {
 		return err
 	}
 	// Its own libp2p port.

@@ -43,21 +43,24 @@ type OwnerKeys struct {
 	Anchors  cert.TrustAnchors
 	Logger   *slog.Logger
 	// OtherNetworks hands a new key to this device's other networks.
-	OtherNetworks func(ctx context.Context, nk *cert.SigningIdentity)
+	OtherNetworks func(ctx context.Context, gone string, nk *cert.SigningIdentity)
 }
 
 // TellOtherNetworks hands a new owner key to the agents of this device's
 // other networks (control sockets b.sock, … in runDir).
-func TellOtherNetworks(runDir string, logger *slog.Logger) func(context.Context, *cert.SigningIdentity) {
-	return func(ctx context.Context, nk *cert.SigningIdentity) {
+func TellOtherNetworks(runDir string, logger *slog.Logger) func(context.Context, string, *cert.SigningIdentity) {
+	return func(ctx context.Context, gone string, nk *cert.SigningIdentity) {
 		socks, _ := filepath.Glob(filepath.Join(runDir, "[b-p].sock"))
-		body, _ := json.Marshal(map[string]string{"key": hex.EncodeToString(nk.Private.Seed())})
+		body, _ := json.Marshal(map[string]string{"key": hex.EncodeToString(nk.Private.Seed()), "gone": gone})
 		for _, sock := range socks {
 			c := http.Client{Timeout: 2 * time.Minute, Transport: &http.Transport{
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 					return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 				}}}
-			resp, err := c.Post("http://agent/identity/new-owner-key", "application/json", bytes.NewReader(body))
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://agent/identity/new-owner-key", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(DecidedHeader, "1") // on a co-owned machine: its first network's agent was let do it
+			resp, err := c.Do(req)
 			if err != nil {
 				logger.Warn("new owner key in another network", "socket", sock, "err", err)
 				continue
@@ -374,7 +377,7 @@ func (k *OwnerKeys) Succeed(ctx context.Context, gone string) error {
 	}
 	// The same new key in this device's other networks (their agents).
 	if k.OtherNetworks != nil {
-		k.OtherNetworks(ctx, nk)
+		k.OtherNetworks(ctx, gone, nk)
 	}
 	return nil
 }
@@ -415,9 +418,31 @@ func (k *OwnerKeys) SucceedTo(ctx context.Context, gone string, nk *cert.Signing
 	return nil
 }
 
+// CutOff revokes, in a private network, the device gone that the owner
+// revoked in their first network (names are the same in both).
+func (k *OwnerKeys) CutOff(gone string) {
+	me := k.Peer.DeviceCert()
+	if gone == "" || me == nil || k.Gossip == nil || k.Anchors.Private() == "" {
+		return
+	}
+	if d, ok := k.N.Network().Device(gone); ok && d.Owner == me.Owner && d.PublicKey != me.PublicKey {
+		if err := k.Gossip.RevokeChecked(d.PublicKey, "revoked in its owner's first network"); err != nil {
+			k.Logger.Warn("private network", "device", gone, "err", err)
+		}
+	}
+}
+
 // certify has the new key certified: here, if this device holds the
 // anchor that certified the old one, or else by a device that does.
 func (k *OwnerKeys) certify(ctx context.Context, prev cert.OwnerCert, key, handover string) (cert.OwnerCert, error) {
+	if prev.SelfRooted() {
+		// A private network: the owner's key certifies the next one.
+		o, err := cert.LoadOwnerIdentity(k.Dir)
+		if err != nil || o.Cert.Key != prev.Key {
+			return cert.OwnerCert{}, errors.New("this device doesn't carry your identity")
+		}
+		return cert.SucceedOwnerCert(prev, key, handover, o.Key, nil)
+	}
 	if prev.Via == nil {
 		if a := k.anchor(); a != nil && a.PublicKeyHex() == prev.Issuer {
 			return cert.SucceedOwnerCert(prev, key, handover, a, nil)

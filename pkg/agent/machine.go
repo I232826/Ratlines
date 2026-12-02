@@ -35,12 +35,17 @@ type Machine struct {
 	P2PPath  string // p2p.json ("" with a coordinator)
 	Base     string // the first network's state dir (networks/<letter> live under it)
 	Owner    string // who uses the app here (-control-owner)
-	N        *node.Node
-	Peer     interface{ DeviceCert() *cert.Certificate }
-	Siblings *Siblings
-	Anchors  cert.TrustAnchors
-	Guard    *Guard
-	Logger   *slog.Logger
+	RunDir   string // the control sockets'
+	// Networks and AddOffered, if set, are the phone app's: the networks
+	// it's in (letter to ID), and adding one prepared in a folder.
+	Networks   func() map[string]string
+	AddOffered func(ctx context.Context, dir string) error
+	N          *node.Node
+	Peer       interface{ DeviceCert() *cert.Certificate }
+	Siblings   *Siblings
+	Anchors    cert.TrustAnchors
+	Guard      *Guard
+	Logger     *slog.Logger
 	// Exit ends the agent so its service starts it again.
 	Exit func()
 	// Updates is the updater (nil: none here).
@@ -90,6 +95,10 @@ type MachineView struct {
 	Autopanic *roles.Autopanic  `json:"autopanic"`         // this machine's own rules (nil: the roles')
 	Cert      *cert.Certificate `json:"cert,omitempty"`
 	Phone     bool              `json:"phone,omitempty"`
+	Private   string            `json:"private,omitempty"` // the private network's letter ("a": the first one)
+	// NetworkIDs are its networks' IDs by letter: which of its owner's
+	// networks it's in.
+	NetworkIDs map[string]string `json:"network_ids"`
 }
 
 // View is what the machine is.
@@ -109,6 +118,16 @@ func (m *Machine) View() any {
 			if d.IsDir() && len(d.Name()) == 1 && strings.Contains(networkLetters, d.Name()) {
 				v.Networks = append(v.Networks, d.Name())
 			}
+		}
+	}
+	v.NetworkIDs = m.networkIDs()
+	if m.Base != "" {
+		switch d, _ := PrivateHere(m.Base); d {
+		case "":
+		case m.Base:
+			v.Private = "a"
+		default:
+			v.Private = filepath.Base(d)
 		}
 	}
 	if m.Guard != nil {
@@ -377,6 +396,9 @@ func (m *Machine) LeaveNetwork(ctx context.Context, letter string) error {
 	}
 	if m.Base == "" || m.Dir != m.Base {
 		return errors.New("leave further networks through the machine's first network")
+	}
+	if d, _ := PrivateHere(m.Base); d != "" && filepath.Base(d) == letter {
+		return errors.New("that's your private network: all of your devices are in it")
 	}
 	exe, err := os.Executable()
 	if err != nil {

@@ -136,7 +136,37 @@ func SignOwnedCertificate(
 // to issue certificates. A cert is valid if its Issuer is in this set.
 type TrustAnchors struct {
 	keys map[string]ed25519.PublicKey // hex → key
+	// only, if set: a private network, where only this owner's devices
+	// count (PrivateAnchors).
+	only string
+	// ever: what counted once counts (Ever).
+	ever bool
 }
+
+// Ever is the trust set that takes what its anchors led to at any time: a
+// retired key's signatures and expired certificates too. Only for what
+// must not be undone by retiring a key (a stolen machine's owners).
+func (ta TrustAnchors) Ever() TrustAnchors {
+	ta.ever = true
+	return ta
+}
+
+// PrivateAnchors is the trust set of one owner's private network: rooted
+// in the owner key the network was made with, and nobody else's devices
+// count, whoever certified them. The root certifies itself only; its
+// successors come from the key before them (succession.go), so no
+// separate key has to be kept that could let a stolen device back in.
+func PrivateAnchors(rootKey, owner string) (TrustAnchors, error) {
+	if owner == "" {
+		return TrustAnchors{}, fmt.Errorf("cert: a private network needs its owner")
+	}
+	ta, err := NewTrustAnchors([]string{rootKey})
+	ta.only = owner
+	return ta, err
+}
+
+// Private is the owner whose private network this is ("": not private).
+func (ta TrustAnchors) Private() string { return ta.only }
 
 // NewTrustAnchors builds a trust set from hex-encoded public keys.
 func NewTrustAnchors(hexKeys []string) (TrustAnchors, error) {
@@ -169,11 +199,14 @@ func (c Certificate) Verify(ta TrustAnchors) error {
 		return fmt.Errorf("cert: no roles")
 	}
 
+	if ta.only != "" && (c.Owner != ta.only || c.Delegation == nil) {
+		return fmt.Errorf("cert: this is a private network: only its owner's devices count")
+	}
 	if c.Delegation != nil { // issued by an owner key, certified by an anchor
 		if err := c.verifyDelegated(ta); err != nil {
 			return err
 		}
-		if c.ExpiresAt != 0 && time.Unix(c.ExpiresAt, 0).Before(time.Now()) {
+		if !ta.ever && c.ExpiresAt != 0 && time.Unix(c.ExpiresAt, 0).Before(time.Now()) {
 			return fmt.Errorf("cert: expired at %s", time.Unix(c.ExpiresAt, 0).UTC())
 		}
 		return nil
@@ -196,7 +229,7 @@ func (c Certificate) Verify(ta TrustAnchors) error {
 		return fmt.Errorf("cert: signature verification failed")
 	}
 
-	if c.ExpiresAt != 0 && time.Unix(c.ExpiresAt, 0).Before(time.Now()) {
+	if !ta.ever && c.ExpiresAt != 0 && time.Unix(c.ExpiresAt, 0).Before(time.Now()) {
 		return fmt.Errorf("cert: expired at %s", time.Unix(c.ExpiresAt, 0).UTC())
 	}
 

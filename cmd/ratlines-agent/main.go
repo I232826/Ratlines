@@ -116,6 +116,8 @@ func main() {
 		jobAttach    = flag.String("attach-job", "", "(host, root) give the network namespace at this path the job exit in -job-config: its only way out")
 		jobConfig    = flag.String("job-config", "", "with -attach-job: the job exit config (JSON from -job-exit)")
 		alsoJoin     = flag.String("also-join", "", "join another network with this invite, as the same person, as its own service next to this one (root; -state-dir: the first network's, default /var/lib/ratlines)")
+		alsoStart    = flag.Bool("also-start", false, "start another network, to share with people, as the same person, as its own service next to this one (root)")
+		addNetwork   = flag.String("add-network", "", "(the agent's own) make the network prepared in this folder one of this machine's, as its own service")
 		serviceMode  = flag.Bool("service", false, "run as the packaged system service, with the settings -setup wrote (/var/lib/ratlines/service.json)")
 		setupHow     = flag.String("setup", "", "set this machine up as a system service (root): start (a new network), invite CODE, or join CODE (from another of your devices); with -name, -owner-name, -public ADDRESS, -for-user USER")
 		publicAddr   = flag.String("public", "", "with -setup: this machine is a meeting point, reachable at this address (its router forwards port 4001, TCP and UDP)")
@@ -264,6 +266,23 @@ func main() {
 			base = "/var/lib/ratlines"
 		}
 		if err := runAlsoJoin(withMeetingPoint(*alsoJoin, *meetingAt), *name, base, *ctlOwner); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *alsoStart || *addNetwork != "" {
+		base := *stateDir
+		if base == "" {
+			base = "/var/lib/ratlines"
+		}
+		err := error(nil)
+		if *alsoStart {
+			err = runAlsoStart(*name, base, *ctlOwner)
+		} else {
+			err = runAddNetwork(*addNetwork, *name, base, *ctlOwner)
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -640,7 +659,7 @@ func main() {
 	seen := agent.NewSeenBook(n, dir)
 	go seen.Run(ctx)
 	api.Seen = seen.All
-	machine := &agent.Machine{Dir: dir, CertPath: *certFile, P2PPath: *p2pConf, Owner: *ctlOwner, N: n, Logger: logger,
+	machine := &agent.Machine{Dir: dir, CertPath: *certFile, P2PPath: *p2pConf, Owner: *ctlOwner, RunDir: filepath.Dir(controlSocket(dir, *ctlSocket)), N: n, Logger: logger,
 		Exit: func() { logger.Info("restarting: the service starts the agent again"); os.Exit(75) }}
 	releaseKey, _ := update.ReleaseKey() // none: it says so when asked
 	machine.Updates = &agent.Updates{Source: update.Source{Key: releaseKey}, Release: Version}
@@ -663,6 +682,10 @@ func main() {
 			time.Sleep(agent.PanicSpreadTime) // let the self-revocation reach peers
 		}
 		logger.Warn("PANIC: revoked; wiping keys and shutting down")
+		if *localRange == "" {
+			// Out of this device's other networks too: the same person.
+			agent.PanicElsewhere(filepath.Dir(controlSocket(dir, *ctlSocket)), logger)
+		}
 		agent.Wipe(dir, logger)
 		agent.MarkWiped(dir, "panic")
 		if err := link.Delete(); err != nil {
@@ -769,15 +792,31 @@ func main() {
 	// The owner's devices among themselves, and invites (answered by any
 	// of them, with a coordinator or without).
 	var ways *agent.Ways
+	var coOwn *agent.CoOwn
 	if peer != nil {
-		roots := []string{peer.DeviceCert().Anchor()}
+		anchors, err := cert.NewTrustAnchors([]string{peer.DeviceCert().Anchor()})
 		if rt != nil {
-			roots = append(roots, rt.Anchors...)
+			anchors, err = rt.Anchors, nil
 		}
-		if anchors, err := cert.NewTrustAnchors(roots); err == nil {
+		if err == nil {
 			sib := &agent.Siblings{N: n, Peer: peer, Anchors: anchors, Logger: logger}
 			// The owner sets up this machine's offers from their other
 			// devices too (not phones), and theirs from here.
+			if rt != nil && !peer.DeviceCert().Mobile {
+				// Co-ownership: before the API is served, so that nothing on a
+				// co-owned machine runs without its guard.
+				co := &agent.CoOwn{Dir: dir, N: n, Peer: peer, Signer: rt.Peer.Signer, Anchors: anchors, Siblings: sib, Logger: logger,
+					Gossip: rt.Gossip(), Base: machine.Base, RunDir: filepath.Dir(controlSocket(dir, *ctlSocket))}
+				if err := co.Load(); err != nil {
+					fatal(logger, fmt.Errorf("co-ownership: %w", err))
+				}
+				api.CoOwn, api.Guard, coOwn = co, co.Guard, co
+				if offers != nil {
+					offers.CoOwners, offers.Suspended = co.Members, co.CutOff
+				}
+				co.API = api.Handler()
+				co.Start(ctx)
+			}
 			sib.Manage, api.Remote = api.Handler(), sib.ManageRemote
 			sib.ShareRaw("/v1/sibling/agent", agent.ServeAgent)
 			if peer.DeviceCert().Mobile {
@@ -804,7 +843,7 @@ func main() {
 			api.Invites = inv
 			if api.Pair == nil && rt != nil {
 				// Adding own devices without a coordinator: over libp2p.
-				pr := &agent.Pairing{StateDir: dir, Invites: inv, N: n}
+				pr := &agent.Pairing{StateDir: dir, Invites: inv, N: n, Elsewhere: *localRange != "" && rt.Config.Private != ""}
 				pr.Wire()
 				api.Pair = pr.API()
 			}
@@ -831,6 +870,19 @@ func main() {
 				ownerKeys.OtherNetworks = agent.TellOtherNetworks(filepath.Dir(controlSocket(dir, *ctlSocket)), logger)
 			}
 			ownerKeys.Start(ctx)
+			if *localRange == "" && rt != nil {
+				// The owner's private network, kept on this machine next to
+				// its first one.
+				pn := &agent.PrivateNet{Base: dir, RunDir: filepath.Dir(controlSocket(dir, *ctlSocket)), Owner: *ctlOwner,
+					N: n, Siblings: sib, Policy: defaultPolicy(), Logger: logger}
+				if agent.CanAddNetworks() {
+					pn.UseSystemd(*name)
+				}
+				pn.Start(ctx)
+			}
+			if rt != nil {
+				api.NetOffer = func() (any, error) { return agent.Offer(dir, rt, n) }
+			}
 			me := peer.DeviceCert().Owner
 			api.DeviceGone = func(device, owner string) {
 				if owner != "" && owner == me {
@@ -860,11 +912,7 @@ func main() {
 		api.Credits = credits.API()
 		go credits.Run(ctx)
 		if offers != nil {
-			anchors, err := cert.NewTrustAnchors(rt.Anchors)
-			if err != nil {
-				fatal(logger, err)
-			}
-			bh := &agent.BookHost{N: n, Offers: offers, Resources: resources, Dir: dir, Anchors: anchors, Logger: logger}
+			bh := &agent.BookHost{N: n, Offers: offers, Resources: resources, Dir: dir, Anchors: rt.Anchors, Logger: logger}
 			offers.Holds = bh.Holds
 			go bh.Run(ctx)
 		}
@@ -879,6 +927,9 @@ func main() {
 				fatal(logger, fmt.Errorf("-sandbox-user needs this device to forward (not -share=false)"))
 			}
 			anchors, err := cert.NewTrustAnchors([]string{peer.DeviceCert().Anchor()})
+			if rt != nil {
+				anchors, err = rt.Anchors, nil
+			}
 			if err != nil {
 				fatal(logger, err)
 			}
@@ -955,6 +1006,9 @@ func main() {
 		fatal(logger, err)
 	}
 	logger.Info("shutting down")
+	if coOwn != nil {
+		coOwn.Stopped()
+	}
 }
 
 // resolveStateDir returns the identity directory, creating it if needed.

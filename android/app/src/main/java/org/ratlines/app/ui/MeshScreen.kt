@@ -98,7 +98,7 @@ fun MeshScreen(vm: RatVM, onConnect: () -> Unit) {
                 val devs = n.optJSONArray("devices")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } }.orEmpty()
                 item(key = "net-" + n.optString("id")) {
                     Column(Modifier.padding(top = 10.dp)) {
-                        Text("Network ${n.optString("network")} · ${devs.count { it.optBoolean("online") }} of ${devs.size} connected",
+                        Text("${networkName(n)} · ${devs.count { it.optBoolean("online") }} of ${devs.size} connected",
                             style = MaterialTheme.typography.titleMedium)
                         Dim(n.optString("mesh_ip").ifEmpty { "not connected" }.let { "You: $it · its devices are at ${n.optString("range")} here" })
                     }

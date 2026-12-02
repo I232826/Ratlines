@@ -37,7 +37,7 @@ type identityAPI struct {
 	boot func(owner string) []string
 }
 
-func (a identityAPI) NewOwnerKeyTo(ctx context.Context, seed string) error {
+func (a identityAPI) NewOwnerKeyTo(ctx context.Context, seed, gone string) error {
 	if a.owner == nil || *a.owner == nil {
 		return errors.New("a new owner key needs your other devices in reach (and a network)")
 	}
@@ -45,7 +45,11 @@ func (a identityAPI) NewOwnerKeyTo(ctx context.Context, seed string) error {
 	if err != nil {
 		return err
 	}
-	return (*a.owner).SucceedTo(ctx, "", nk)
+	if (*a.owner).Anchors.Private() == "" {
+		gone = "" // another machine may have that name in this network
+	}
+	(*a.owner).CutOff(gone) // while its certificate still counts
+	return (*a.owner).SucceedTo(ctx, gone, nk)
 }
 
 func (a identityAPI) NewOwnerKey(ctx context.Context) error {

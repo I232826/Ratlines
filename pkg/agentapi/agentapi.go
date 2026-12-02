@@ -163,7 +163,12 @@ var (
 
 // Server holds the agent's pieces.
 type Server struct {
-	Mode       string // "coordinator", "p2p" or "static"
+	Mode    string // "coordinator", "p2p" or "static"
+	Private bool   // it's the owner's private network
+	// NetOffer is what another of the owner's devices needs to be in this
+	// network (this machine's root only: its first network's agent hands
+	// it on).
+	NetOffer   func() (any, error)
 	Node       *node.Node
 	Chat       Chat         // nil: no chat in this mode
 	Safety     Safety       // nil: not available
@@ -240,6 +245,10 @@ type Server struct {
 	// ExitCandidates the devices that could be one.
 	Settings       OwnerSettingsControl
 	ExitCandidates func() any
+	// CoOwn is co-ownership (nil: not here); Guard refuses changes on a
+	// co-owned machine that nobody decided.
+	CoOwn CoOwnControl
+	Guard func(r *http.Request) error
 	// Machine is this machine's housekeeping: autopanic rules, name and
 	// roles, restart, update, further networks (GET/PUT/POST /machine...).
 	Machine MachineControl
@@ -275,6 +284,22 @@ type MachineControl interface {
 	UpdateArchive(w http.ResponseWriter) error
 	JoinNetwork(ctx context.Context, invite, meeting string) (any, error)
 	LeaveNetwork(ctx context.Context, letter string) error
+	// Take with it (pkg/agent/take.go): the owner's other devices for a
+	// network of this machine's, taking some into it; and on those, making
+	// keys for it and joining it.
+	Companions(ctx context.Context, letter string) (any, error)
+	Take(ctx context.Context, letter string, devices []string) (any, error)
+	NetworkKeys() (any, error)
+	JoinOffered(ctx context.Context, offer json.RawMessage) (any, error)
+}
+
+// CoOwnControl is co-ownership (pkg/agent/coown.go): the machines the
+// device's owner co-owns, a step about one, and letting this machine be
+// founded as co-owned.
+type CoOwnControl interface {
+	View() any
+	Step(ctx context.Context, device, kind string, body json.RawMessage) (any, error)
+	Allow(on bool) error
 }
 
 // LostControl is lost mode, the owner's side: report a device lost,
@@ -388,7 +413,7 @@ type IdentityControl interface {
 	NewOwnerKey(ctx context.Context) error
 	// NewOwnerKeyTo replaces it with the key given (hex seed): another
 	// network of this device made it (only over the control socket).
-	NewOwnerKeyTo(ctx context.Context, seed string) error
+	NewOwnerKeyTo(ctx context.Context, seed, gone string) error
 }
 
 // JobsControl runs this owner's jobs on other hosts.
@@ -450,7 +475,20 @@ func (s *Server) Handler() http.Handler {
 			HasChat   bool       `json:"has_chat"`
 			HasAdmin  bool       `json:"has_admin"`
 			Bluetooth *Bluetooth `json:"bluetooth,omitempty"`
-		}{st, s.Mode, s.Chat != nil, s.Admin != nil, bt})
+			Private   bool       `json:"private,omitempty"`
+		}{st, s.Mode, s.Chat != nil, s.Admin != nil, bt, s.Private})
+	})
+	mux.HandleFunc("GET /network-offer", func(w http.ResponseWriter, r *http.Request) {
+		if s.NetOffer == nil || PeerUID(r.Context()) != 0 {
+			http.Error(w, "for this machine's own agent only", http.StatusForbidden)
+			return
+		}
+		v, err := s.NetOffer()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
 	})
 	mux.HandleFunc("GET /netshares", func(w http.ResponseWriter, r *http.Request) {
 		if s.Netshares == nil {
@@ -1367,7 +1405,8 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		var req struct {
-			Key string `json:"key"`
+			Key  string `json:"key"`
+			Gone string `json:"gone"` // the device it's because of
 		}
 		json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
 		do := s.Identity.NewOwnerKey
@@ -1377,7 +1416,7 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if req.Key != "" {
-			do = func(ctx context.Context) error { return s.Identity.NewOwnerKeyTo(ctx, req.Key) }
+			do = func(ctx context.Context) error { return s.Identity.NewOwnerKeyTo(ctx, req.Key, req.Gone) }
 		}
 		if err := do(r.Context()); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
@@ -1575,6 +1614,43 @@ func (s *Server) Handler() http.Handler {
 			fn(w, r)
 		}
 	}
+	mux.HandleFunc("GET /coown", func(w http.ResponseWriter, r *http.Request) {
+		if s.CoOwn == nil {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.CoOwn.View())
+	})
+	mux.HandleFunc("PUT /coown/open", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Open bool `json:"open"`
+		}
+		if s.CoOwn == nil || json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
+			http.Error(w, "not available here", http.StatusBadRequest)
+			return
+		}
+		if err := s.CoOwn.Allow(req.Open); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /coown/{device}", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Kind string          `json:"kind"`
+			Body json.RawMessage `json:"body"`
+		}
+		if s.CoOwn == nil || json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&req) != nil || req.Kind == "" {
+			http.Error(w, "which step?", http.StatusBadRequest)
+			return
+		}
+		v, err := s.CoOwn.Step(r.Context(), r.PathValue("device"), req.Kind, req.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
 	mux.HandleFunc("GET /machine", machine(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.Machine.View())
 	}))
@@ -1640,14 +1716,39 @@ func (s *Server) Handler() http.Handler {
 	}))
 	mux.HandleFunc("POST /machine/networks", machine(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Invite       string `json:"invite"`
-			MeetingPoint string `json:"meeting_point"`
+			Invite       string          `json:"invite"`
+			MeetingPoint string          `json:"meeting_point"`
+			Offer        json.RawMessage `json:"offer"` // from another of the owner's machines
 		}
-		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req) != nil || req.Invite == "" {
+		if json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&req) != nil || (req.Invite == "" && len(req.Offer) == 0) {
 			http.Error(w, "join with which invite?", http.StatusBadRequest)
 			return
 		}
+		if len(req.Offer) > 0 {
+			v, err := s.Machine.JoinOffered(r.Context(), req.Offer)
+			reply(w, v, badIf(err))
+			return
+		}
 		v, err := s.Machine.JoinNetwork(r.Context(), req.Invite, req.MeetingPoint)
+		reply(w, v, badIf(err))
+	}))
+	mux.HandleFunc("POST /machine/networks/keys", machine(func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Machine.NetworkKeys()
+		reply(w, v, badIf(err))
+	}))
+	mux.HandleFunc("GET /machine/networks/{letter}/companions", machine(func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Machine.Companions(r.Context(), r.PathValue("letter"))
+		reply(w, v, badIf(err))
+	}))
+	mux.HandleFunc("POST /machine/networks/{letter}/take", machine(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Devices []string `json:"devices"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req) != nil || len(req.Devices) == 0 {
+			http.Error(w, "take which devices?", http.StatusBadRequest)
+			return
+		}
+		v, err := s.Machine.Take(r.Context(), r.PathValue("letter"), req.Devices)
 		reply(w, v, badIf(err))
 	}))
 	mux.HandleFunc("DELETE /machine/networks/{letter}", machine(func(w http.ResponseWriter, r *http.Request) {
@@ -1691,7 +1792,16 @@ func (s *Server) Handler() http.Handler {
 		}
 		s.Admin.ServeHTTP(w, r)
 	})
-	return mux
+	if s.Guard == nil {
+		return mux
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Guard(r); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // ErrBadRequest marks what the caller asked wrong (400, not 502).

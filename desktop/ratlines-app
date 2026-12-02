@@ -114,6 +114,18 @@ def networks():
     return out
 
 
+def network_name(letter, private):
+    return "Private network" if private else f"Network {letter}"
+
+
+def is_private(sock):
+    """Whether the network at this socket is the owner's private one."""
+    try:
+        return bool((agent_at(sock, "GET", "/status", timeout=5) or {}).get("private"))
+    except Exception:
+        return False
+
+
 # ── talking to the agent and the cloud ───────────────────────────────────
 
 
@@ -731,7 +743,8 @@ class NetworksPage(Page):
         head = Gtk.Box(spacing=10)
         devs = [d for d in n.get("devices") or [] if not d.get("revoked")]
         people = sorted({owner_name(d["owner"]) for d in devs if d.get("owner")})
-        t = label(f"Network {n['letter']}", ("card-title",))
+        private = bool((n.get("status") or {}).get("private"))
+        t = label(network_name(n["letter"], private), ("card-title",))
         t.set_hexpand(True)
         head.append(t)
         if shown:
@@ -768,10 +781,13 @@ class NetworksPage(Page):
         go = pill_button("Its machines", primary=True)
         go.connect("clicked", lambda *_: self.open_machines(n["sock"]))
         row.append(go)
-        if n["letter"] != "A":
+        if n["letter"] != "A" and not private:
             lv = pill_button("Leave")
             lv.connect("clicked", lambda *_: self.leave_network(n["letter"], n["sock"]))
             row.append(lv)
+            tk = pill_button("Take devices with you…")
+            tk.connect("clicked", lambda *_: take_with_it(self.win, n["letter"]))
+            row.append(tk)
         c.append(row)
         return c
 
@@ -3660,7 +3676,10 @@ class MachinesPage(Page):
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
         for letter in m.get("networks") or []:
-            row = Adw.ActionRow(title=f"Network {letter.upper()}")
+            row = Adw.ActionRow(title=network_name(letter.upper(), m.get("private") == letter))
+            if m.get("private") == letter:
+                lst.append(row)
+                continue
             b = Gtk.Button(label="Leave", valign=Gtk.Align.CENTER, css_classes=["destructive-action"])
 
             def leave(_b, l=letter):
@@ -4758,6 +4777,11 @@ class IdentityPage(Page):
     def show_invites(self, ident):
         SETTINGS_ME.update(ident)
         self.body.append(label("Invite people", ("section",)))
+        if (self.win.status or {}).get("private"):
+            # Nobody comes into the private network: pick or start another.
+            self.body.append(label("This is your private network: only your own devices are in it.", ("dim",), wrap=True))
+            self.body.append(start_network_card(self.win))
+            return
         c = card()
         c.append(label("Make an installer for someone's Linux PC, or copy the link for their phone. They're in at once: "
                        "their own identity, made on their device, let in by any of yours. It works once, within the days you set.", ("dim",), wrap=True))
@@ -4904,13 +4928,16 @@ class IdentityPage(Page):
             lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
             lst.add_css_class("boxed-list")
             for letter, sock in others:
-                row = Adw.ActionRow(title=f"Network {letter}", subtitle="Its devices are at 10.%d.x.y here" % (100 + "BCDEFGHIJKLMNOP".index(letter) + 1))
-                b = Gtk.Button(label="Leave", valign=Gtk.Align.CENTER)
-                b.add_css_class("flat")
-                b.connect("clicked", lambda _b, l=letter, sk=sock: self.leave_network(l, sk))
-                row.add_suffix(b)
+                private = is_private(sock)
+                row = Adw.ActionRow(title=network_name(letter, private), subtitle="Its devices are at 10.%d.x.y here" % (100 + "BCDEFGHIJKLMNOP".index(letter) + 1))
+                if not private:
+                    b = Gtk.Button(label="Leave", valign=Gtk.Align.CENTER)
+                    b.add_css_class("flat")
+                    b.connect("clicked", lambda _b, l=letter, sk=sock: self.leave_network(l, sk))
+                    row.add_suffix(b)
                 lst.append(row)
             self.body.append(lst)
+        self.body.append(start_network_card(self.win))
         c = card()
         c.append(label("Join another network", ("card-title",)))
         c.append(label("With an invite someone there made: you're the same person in both, with the same cloud. "
@@ -5439,6 +5466,402 @@ class IdentityPage(Page):
             self.pair_tick = None
 
 
+class CoOwnedPage(Page):
+    """Machines owned together: who owns what share, what's being decided,
+    who is paid out."""
+    title, icon = "Co-owned", "system-users-symbolic"
+
+    WHAT = {"remove": "Remove {who}", "add": "Add {who}", "upgrade": "{who} pays for a part", "parts": "Change the parts list",
+            "neutral": "{who} settles disputes", "sell": "Sell it", "wipe": "Wipe it", "dissolve": "End the co-ownership", "uncut": "Connect it again",
+            "seal": "Seal it as it is now", "service": "Planned work"}
+    NEED = {"majority": "majority", "everyone": "everyone", "veto": "everyone, and whoever isn't paid out yet"}
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.widget, self.box = page_scaffold("Co-owned")
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.box.append(self.body)
+
+    def refresh(self):
+        def load():
+            names = {}
+            try:
+                names = (agent("GET", "/offers") or {}).get("names") or {}
+            except ApiError:
+                pass
+            return agent("GET", "/coown") or [], names, agent("GET", "/devices") or []
+        run(load, lambda r: self.show(*r), self.fail)
+
+    def fail(self, msg, _status):
+        clear(self.body)
+        self.body.append(notice(msg, "warn"))
+
+    def show(self, machines, names, devices):
+        clear(self.body)
+        self.names = names
+        self.notify(machines)
+        for m in machines:
+            self.machine(m)
+        if not machines:
+            self.body.append(label("You don't co-own a machine in this network.", ("dim",), wrap=True))
+        self.found_card(machines, devices)
+
+    def notify(self, machines):
+        """The co-owners are told, once for each alert."""
+        told = list(SETTINGS["seal_told"] or [])
+        for m in machines:
+            for a in m.get("alerts") or []:
+                if a["id"] in told:
+                    continue
+                told.append(a["id"])
+                SETTINGS["seal_told"] = told[-500:]
+                n = Gio.Notification.new(f"{m['device']}: the seal")
+                n.set_body(a["what"])
+                n.set_priority(Gio.NotificationPriority.URGENT)
+                self.win.get_application().send_notification("seal-" + a["id"], n)
+
+    # ── what's there
+
+    def who(self, st, owner):
+        for m in (st.get("members") or []) + (st.get("former") or []) + list((st.get("invited") or {}).values()):
+            if m["owner"] == owner:
+                return m["name"]
+        for f in (st.get("charter") or {}).get("founders") or []:
+            if f["owner"] == owner:
+                return f["name"]
+        return self.names.get(owner) or "someone"
+
+    def step(self, m, kind, body=None, ok="Done"):
+        def done(r):
+            self.win.toast(ok if (r or {}).get("delivered", True) else f"{m['device']} is off: it counts once it's back")
+            self.refresh()
+        run(lambda: agent("POST", "/coown/" + urllib.parse.quote(m["device"]), {"kind": kind, "body": body}), done, lambda msg, _s: self.win.toast(msg))
+
+    def ask(self, heading, body, rows, then, go="OK"):
+        """A dialog with entry rows; then(texts) on go."""
+        dlg = Adw.AlertDialog(heading=heading, body=body)
+        if rows:
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
+            for r in rows:
+                lst.append(r)
+            sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=440)
+            sw.set_child(lst)
+            dlg.set_extra_child(sw)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("go", go)
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.connect("response", lambda _d, r: then(rows) if r == "go" else None)
+        dlg.present(self.win)
+
+    @staticmethod
+    def cents(text):
+        try:
+            return max(0, round(float(text.strip().replace(" ", "").replace(",", ".")) * 100))
+        except ValueError:
+            return None
+
+    @staticmethod
+    def money(cents, cur):
+        return f"{cents / 100:.2f} {'€' if cur == 'EUR' else cur}"
+
+    def machine(self, m):
+        st = m.get("state")
+        c = card()
+        c.append(label(m["device"], ("card-title",)))
+        self.body.append(c)
+        if not st:
+            c.append(label("It may be founded as co-owned today: do that on a computer of one of you.", ("dim",), wrap=True))
+            return
+        ch, cur, me, active = st["charter"], st["charter"].get("currency") or "EUR", m.get("me"), st.get("active")
+        c.append(label(ch["title"], ("dim",), wrap=True))
+        if st.get("ended"):
+            c.append(notice({"sold": "Sold.", "dissolved": "Not co-owned anymore."}.get(st["ended"], st["ended"])))
+        elif m.get("cut"):
+            cut = m["cut"]
+            c.append(notice(f"Cut off in the whole network by {self.who(st, cut['by'])}. {cut['lifts']} of {cut['need']} say it may come back.", "warn"))
+            if any(p["owner"] == me for p in st.get("members") or []) and not cut.get("mine"):
+                b = pill_button("Bring it back")
+                b.set_halign(Gtk.Align.START)
+                b.connect("clicked", lambda *_: self.step(m, "lift", None, "Noted"))
+                c.append(b)
+        elif st.get("cut"):
+            c.append(notice(f"Cut off by {self.who(st, st['cut'])}: it shares nothing.", "warn"))
+        if st.get("seal"):
+            for a in m.get("alerts") or []:
+                when = time.strftime("%d.%m. %H:%M", time.localtime(a["at"] / 1000)) if a.get("at") else ""
+                c.append(notice("Seal broken or in doubt: " + a["what"] + (f" ({when})" if when else ""), "warn"))
+            n = len(st["seal"].get("broken") or [])
+            c.append(label(("Seal broken" if n else {"tpm": "Sealed", "watched": "Watched, not sealed: it has no TPM"}.get(m.get("sealed"), ""))
+                           + (" · proved its state " + ago(m["proved"]) if m.get("proved") and m.get("sealed") == "tpm" else "")
+                           + (f" · changed in planned work: {st['seal']['changed'][-1]['what']}" if st["seal"].get("changed") else ""), ("dim",), wrap=True))
+        if m.get("overdue"):
+            c.append(notice("A payout wasn't paid in time: the machine is to be sold and the money split by shares.", "warn"))
+        for r in m.get("refused") or []:
+            c.append(notice(r, "warn"))
+        if m.get("waiting"):
+            c.append(label(f"{m['waiting']} of your steps wait until it's back.", ("dim",)))
+        people = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        people.add_css_class("boxed-list")
+        if active:
+            total = m.get("total") or 1
+            for p in st.get("members") or []:
+                people.append(Adw.ActionRow(title=GLib.markup_escape_text(p["name"] + (" (you)" if p["owner"] == me else "")),
+                                            subtitle=f"{p['basis'] * 100 / total:.2f} %"))
+            for p in st.get("former") or []:
+                people.append(Adw.ActionRow(title=GLib.markup_escape_text(p["name"]), subtitle=f"left, {p['basis'] * 100 / total:.2f} % not paid out yet"))
+            for p in (st.get("invited") or {}).values():
+                row = Adw.ActionRow(title=GLib.markup_escape_text(p["name"]), subtitle="asked to join")
+                if p["owner"] == me:
+                    b = Gtk.Button(label="Join", valign=Gtk.Align.CENTER)
+                    b.connect("clicked", lambda *_: self.step(m, "sign", {}, "You co-own it"))
+                    row.add_suffix(b)
+                people.append(row)
+            people.append(Adw.ActionRow(title=GLib.markup_escape_text(self.who(st, st.get("neutral"))), subtitle="settles disputes"))
+        else:
+            for f in ch["founders"]:
+                people.append(Adw.ActionRow(title=GLib.markup_escape_text(f["name"]),
+                                            subtitle=self.money(f["paid"], cur) + (" · signed" if (st.get("signed") or {}).get(f["owner"]) else " · hasn't signed")))
+            people.append(Adw.ActionRow(title=GLib.markup_escape_text(self.who(st, ch["neutral"])), subtitle="settles disputes"))
+        c.append(people)
+        c.append(label(" · ".join(f"{p['kind']}: {p['spec']}" + (f" ({p['condition']})" if p.get("condition") else "") for p in st.get("parts") or ch["parts"]), ("dim",), wrap=True))
+        if not active:
+            if any(f["owner"] == me for f in ch["founders"]) and not (st.get("signed") or {}).get(me):
+                b = pill_button("Sign", primary=True)
+                b.set_halign(Gtk.Align.START)
+                b.connect("clicked", lambda *_: self.step(m, "sign", {"ID": st["id"]}, "Signed"))
+                c.append(b)
+            return
+        mine = any(p["owner"] == me for p in st.get("members") or []) and not st.get("ended")
+        for o in st.get("proposals") or []:
+            if o["state"] == "open":
+                self.proposal(c, m, st, o, me, cur)
+        for p in st.get("payouts") or []:
+            if not p.get("settled"):
+                self.payout(c, m, st, p, me, cur, mine)
+        if mine:
+            row = Gtk.Box(spacing=8)
+            b = pill_button("Propose…", primary=True)
+            b.connect("clicked", lambda *_: self.propose(m, st, cur))
+            row.append(b)
+            if not st.get("cut") and not m.get("cut"):
+                b = pill_button("Cut off")
+                b.connect("clicked", lambda *_: self.ask(f"Cut {m['device']} off?", "Everyone in the network drops it, with anything it let in, until a majority of you brings it back.", [],
+                                                         lambda _r: self.step(m, "cutoff", {}, "Cut off"), "Cut off"))
+                row.append(b)
+            b = pill_button("Withdraw")
+            b.connect("clicked", lambda *_: self.ask(f"Withdraw from {m['device']}?", "You lose its use and your votes now; your share is paid out. Until then you keep your veto on selling, wiping and ending it.",
+                                                     [], lambda _r: self.step(m, "withdraw", None, "Withdrawn"), "Withdraw"))
+            row.append(b)
+            c.append(row)
+
+    def proposal_title(self, st, p, cur):
+        if p["what"] == "do":
+            a = p["do"]
+            return p.get("note") or f"{a['method']} {a['path']}"
+        t = self.WHAT.get(p["what"], p["what"]).format(who=p.get("name") or self.who(st, p.get("owner")))
+        if p["what"] in ("add", "upgrade"):
+            t += f": {self.money(p.get('cents') or 0, cur)}, worth {self.money(p['value'], cur)} before"
+        if p["what"] == "seal":
+            t += f", alert after {p['hours']} h of silence"
+        if p["what"] == "service":
+            t += f" for {p['hours']} h" + (f": {p['note']}" if p.get("note") else "")
+        if p["what"] == "parts":
+            t += ": " + ", ".join(x["spec"] for x in p["parts"])
+        return t
+
+    def proposal(self, c, m, st, o, me, cur):
+        p = o["proposal"]
+        yes = [self.who(st, w) for w, v in o["votes"].items() if v]
+        no = [self.who(st, w) for w, v in o["votes"].items() if not v]
+        sub = f"{self.who(st, o['by'])} proposes · needs {self.NEED.get((m.get('need') or {}).get(o['id']), '')} · yes: {', '.join(yes) or '–'}" + (f" · no: {', '.join(no)}" if no else "")
+        row = Adw.ActionRow(title=GLib.markup_escape_text(self.proposal_title(st, p, cur)), subtitle=GLib.markup_escape_text(sub))
+        row.set_subtitle_lines(3)
+        voters = [x["owner"] for x in st.get("members") or []] + ([x["owner"] for x in st.get("former") or []] if p["what"] in ("sell", "wipe", "dissolve") else [])
+        if me in voters:
+            for text, v in (("Yes", True), ("No", False)):
+                b = Gtk.Button(label=text, valign=Gtk.Align.CENTER, sensitive=o["votes"].get(me) is not v)
+                b.connect("clicked", lambda _b, v=v: self.step(m, "vote", {"proposal": o["id"], "yes": v}, "Voted"))
+                row.add_suffix(b)
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        lst.append(row)
+        c.append(lst)
+
+    def payout(self, c, m, st, p, me, cur, mine):
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        share = p["basis"] * 100 / (p["total"] or 1)
+        lst.append(Adw.ActionRow(title=GLib.markup_escape_text(f"{p['name']} {p['why']}: {share:.2f} %"),
+                                 subtitle=f"{self.money(p.get('amount') or 0, cur)} of {self.money(p['value'], cur)}" if p.get("fixed") else "What it's worth isn't settled yet"))
+        neutral = me == st.get("neutral")
+        if not p.get("fixed"):
+            for i, part in enumerate(p["parts"]):
+                got = (p.get("prices") or {}).get(str(i)) or {}
+                row = Adw.ActionRow(title=GLib.markup_escape_text(f"{part['kind']}: {part['spec']}"),
+                                    subtitle=GLib.markup_escape_text("like this, used · " + (", ".join(f"{self.who(st, w)} {self.money(e['cents'], cur)}" for w, e in got.items()) or "no prices yet")))
+                row.set_subtitle_lines(3)
+                if mine or p["owner"] == me:
+                    for text, url in (("Geizhals", "https://geizhals.de/?fs="), ("Kleinanzeigen", "https://www.kleinanzeigen.de/s-suchanfrage.html?keywords=")):
+                        b = Gtk.Button(label=text, valign=Gtk.Align.CENTER)
+                        b.add_css_class("flat")
+                        b.connect("clicked", lambda _b, u=url, q=part["spec"]: Gio.AppInfo.launch_default_for_uri(u + urllib.parse.quote_plus(q), None))
+                        row.add_suffix(b)
+                    b = Gtk.Button(label="Price…", valign=Gtk.Align.CENTER)
+                    b.connect("clicked", lambda _b, i=i, part=part: self.enter_price(m, p, i, part))
+                    row.add_suffix(b)
+                lst.append(row)
+            if neutral:
+                row = Adw.ActionRow(title="Settle what it's worth")
+                b = Gtk.Button(label="Value…", valign=Gtk.Align.CENTER)
+                b.connect("clicked", lambda *_: self.ask("What is it worth?", "", [entry_row("Value")], lambda r: self.rule(m, {"payout": p["id"], "value": self.cents(r[0].get_text())}, "value")))
+                row.add_suffix(b)
+                lst.append(row)
+        for f in p.get("from") or []:
+            state = "came" if f.get("done") else "disputed" if f.get("objected") else "entered as paid" if f.get("paid") else "open"
+            row = Adw.ActionRow(title=GLib.markup_escape_text(f"{self.who(st, f['owner'])} pays {self.money(f['cents'], cur)}"), subtitle=state)
+
+            def add(text, kind, body, ok, row=row):
+                b = Gtk.Button(label=text, valign=Gtk.Align.CENTER)
+                b.connect("clicked", lambda *_: self.step(m, kind, body, ok))
+                row.add_suffix(b)
+            if not f.get("done"):
+                if f["owner"] == me and (not f.get("paid") or f.get("objected")):
+                    add("Paid", "pay", {"payout": p["id"]}, "Entered")
+                if p["owner"] == me:
+                    add("It came", "confirm", {"payout": p["id"], "from": f["owner"]}, "Confirmed")
+                    if f.get("paid") and not f.get("objected"):
+                        add("It didn't", "object", {"payout": p["id"], "from": f["owner"]}, "The neutral person settles it")
+                if neutral and f.get("objected"):
+                    add("It was paid", "rule", {"payout": p["id"], "from": f["owner"], "paid": True}, "Settled")
+                    add("It wasn't", "rule", {"payout": p["id"], "from": f["owner"]}, "Settled")
+            lst.append(row)
+        c.append(lst)
+
+    def rule(self, m, body, need):
+        if body.get(need) is None:
+            self.win.toast("That isn't an amount")
+            return
+        self.step(m, "rule", body, "Settled")
+
+    def enter_price(self, m, p, i, part):
+        def go(rows):
+            cents = self.cents(rows[0].get_text())
+            if cents is None:
+                self.win.toast("That isn't an amount")
+                return
+            self.step(m, "price", {"payout": p["id"], "part": i, "cents": cents, "link": rows[1].get_text().strip()}, "Entered")
+        self.ask(part["spec"], "What one like it costs, used, in the same condition.", [entry_row("Price"), entry_row("Link")], go, "Enter")
+
+    # ── proposing
+
+    def propose(self, m, st, cur):
+        people = [(p["owner"], p["name"]) for p in st["members"]]
+        others = [(o, n) for o, n in self.names.items() if o not in dict(people) and o != st.get("neutral") and o not in [f["owner"] for f in st.get("former") or []]]
+        kinds = [("Update Ratlines on it", None), ("Restart it", None), ("Offer cloud storage", None), ("Remove someone", people), ("Add someone", others),
+                 ("Someone pays for a part", people), ("Another person for disputes", others), ("Seal it as it is now", None), ("Planned work", None), ("Sell it", None), ("Wipe it", None), ("End the co-ownership", None)]
+        if st.get("cut"):
+            kinds.insert(0, ("Connect it again", None))
+        kind = Adw.ComboRow(title="What", model=Gtk.StringList.new([k for k, _ in kinds]))
+        who = Adw.ComboRow(title="Who")
+        gb = entry_row("GB", "100")
+        paid, worth = entry_row("They pay"), entry_row("It's worth before that")
+        hours = entry_row("Hours", "24")
+        why = entry_row("What's planned")
+        accounts = [(o, entry_row(f"{n}'s account on it (if any)")) for o, n in people]
+        rows = [kind, who, gb, paid, worth, hours, why] + [r for _, r in accounts]
+
+        def picked(*_):
+            name, l = kinds[kind.get_selected()]
+            who.set_visible(l is not None)
+            if l is not None:
+                who.set_model(Gtk.StringList.new([n for _, n in l] or ["(nobody)"]))
+            gb.set_visible(name == "Offer cloud storage")
+            hours.set_visible(name in ("Seal it as it is now", "Planned work"))
+            hours.set_title("Alert after this many hours of silence" if name.startswith("Seal") else "Hours")
+            why.set_visible(name == "Planned work")
+            for _, r in accounts:
+                r.set_visible(name.startswith("Seal"))
+            for r in (paid, worth):
+                r.set_visible(name in ("Add someone", "Someone pays for a part"))
+        kind.connect("notify::selected", picked)
+        picked()
+
+        def go(_rows):
+            name, l = kinds[kind.get_selected()]
+            owner, pname = (l[who.get_selected()] if l else (None, None)) if l is not None else (None, None)
+            if l is not None and not owner:
+                self.win.toast("Nobody to pick")
+                return
+            p = {"Connect it again": {"what": "uncut"}, "Sell it": {"what": "sell"}, "Wipe it": {"what": "wipe"}, "End the co-ownership": {"what": "dissolve"},
+                 "Update Ratlines on it": {"what": "do", "note": "Update Ratlines on it", "do": {"method": "POST", "path": "/update", "first": True}},
+                 "Restart it": {"what": "do", "note": "Restart it", "do": {"method": "POST", "path": "/machine/restart", "first": True}},
+                 "Remove someone": {"what": "remove", "owner": owner}, "Another person for disputes": {"what": "neutral", "owner": owner}}.get(name)
+            if name == "Offer cloud storage":
+                try:
+                    n = int(gb.get_text())
+                except ValueError:
+                    self.win.toast("How many GB?")
+                    return
+                p = {"what": "do", "note": f"Offer {n} GB of cloud storage", "do": {"method": "PUT", "path": "/offers/storage", "body": {"gb": n, "for": []}}}
+            elif name in ("Seal it as it is now", "Planned work"):
+                try:
+                    n = int(hours.get_text())
+                except ValueError:
+                    self.win.toast("How many hours?")
+                    return
+                p = ({"what": "seal", "hours": n, "accounts": {r.get_text().strip(): o for o, r in accounts if r.get_text().strip()}} if name.startswith("Seal")
+                     else {"what": "service", "hours": n, "note": why.get_text().strip()})
+            elif name in ("Add someone", "Someone pays for a part"):
+                a, b = self.cents(paid.get_text()), self.cents(worth.get_text())
+                if a is None or not b:
+                    self.win.toast("How much?")
+                    return
+                p = {"what": "add" if name == "Add someone" else "upgrade", "owner": owner, "name": pname, "cents": a, "value": b}
+            self.step(m, "propose", p, "Proposed")
+        self.ask(f"Propose for {m['device']}", "", rows, go, "Propose")
+
+    # ── founding
+
+    def found_card(self, machines, devices):
+        me = next((d for d in devices if d.get("self")), {})
+        c = card()
+        c.append(label("Own a machine together", ("card-title",)))
+        c.append(label("The machine gets an identity of its own (set up with an invite). On it: allow it here. Then one of you founds it, and everyone signs.", ("dim",), wrap=True))
+        row = Gtk.Box(spacing=8)
+        b = pill_button("Found…", primary=True)
+        b.connect("clicked", lambda *_: self.found([d for d in devices if not d.get("self") and not d.get("mine") and not d.get("mobile") and not d.get("revoked")]))
+        row.append(b)
+        if not any(m.get("here") for m in machines):
+            a = pill_button("Allow it for this machine")
+            a.connect("clicked", lambda *_: self.ask(f"Let {me.get('name') or 'this machine'} be co-owned?", "Once everyone signed, it changes only as they decide together.", [],
+                                                     lambda _r: run(lambda: agent("PUT", "/coown/open", {"open": True}), lambda _x: (self.win.toast("For a day"), self.refresh()), lambda x, _s: self.win.toast(x)), "Allow"))
+            row.append(a)
+        c.append(row)
+        self.body.append(c)
+
+    def found(self, devices):
+        if not devices or not self.names:
+            self.win.toast("No machine here to found")
+            return
+        dev = Adw.ComboRow(title="Machine", model=Gtk.StringList.new([d["name"] for d in devices]))
+        title = entry_row("What it's called")
+        people = sorted(self.names.items(), key=lambda kv: kv[1])
+        paid = [(o, n, entry_row(f"{n} paid (empty: not an owner)")) for o, n in people]
+        neutral = Adw.ComboRow(title="Settles disputes", model=Gtk.StringList.new([n for _, n in people]))
+        parts = [entry_row(t) for t in ("Graphics card (chip, memory)", "Processor (model)", "RAM (type, sticks, speed)", "Disks (kind, size)", "Mainboard (socket, chipset)", "Power supply (watts, class)", "Other")]
+
+        def go(_r):
+            founders = [{"owner": o, "name": n, "paid": self.cents(r.get_text())} for o, n, r in paid if r.get_text().strip()]
+            ps = [{"kind": r.get_title().split(" (")[0], "spec": r.get_text().strip()} for r in parts if r.get_text().strip()]
+            if any(f["paid"] is None for f in founders):
+                self.win.toast("That isn't an amount")
+                return
+            self.step({"device": devices[dev.get_selected()]["name"]}, "found",
+                      {"title": title.get_text().strip(), "currency": "EUR", "neutral": people[neutral.get_selected()][0], "founders": founders, "parts": ps}, "Founded: now everyone signs")
+        self.ask("Own a machine together", "Shares follow what each paid; votes count people.", [dev, title] + [r for _, _, r in paid] + [neutral] + parts, go, "Found")
+
+
 class AdminPage(Page):
     title, icon = "Admin", "emblem-system-symbolic"
 
@@ -5557,6 +5980,75 @@ class AdminPage(Page):
             self.body.append(lst)
 
 
+
+
+def take_with_it(win, letter):
+    """Others of your devices into a network this machine is in."""
+    sock, path = main_socket(), f"/machine/networks/{letter.lower()}"
+    dlg = Adw.AlertDialog(heading=f"Take devices into network {letter}", body="Asking your devices…")
+    dlg.add_response("cancel", "Cancel")
+    dlg.add_response("take", "Take")
+    dlg.set_response_appearance("take", Adw.ResponseAppearance.SUGGESTED)
+    dlg.set_response_enabled("take", False)
+    rows = []
+
+    def picked():
+        return [name for name, r in rows if r.get_sensitive() and r.get_active()]
+
+    def show(devs):
+        dlg.set_body("They join as yours, with keys of their own." if devs else "You have no other devices.")
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for d in sorted(devs, key=lambda d: d["device"]):
+            note = "in it already" if d.get("in") else d.get("error") or ("mobile" if d.get("mobile") else "")
+            r = Adw.SwitchRow(title=GLib.markup_escape_text(d["device"]), subtitle=GLib.markup_escape_text(note))
+            r.set_active(bool(d.get("in")))
+            r.set_sensitive(not d.get("in") and not d.get("error"))
+            r.connect("notify::active", lambda *_: dlg.set_response_enabled("take", bool(picked())))
+            rows.append((d["device"], r))
+            lst.append(r)
+        if devs:
+            dlg.set_extra_child(lst)
+
+    def took(res):
+        bad = [f"{r['device']}: {r['error']}" for r in res if r.get("error")]
+        good = [r["device"] for r in res if not r.get("error")]
+        win.toast("; ".join(([", ".join(good) + (" comes along" if len(good) == 1 else " come along")] if good else []) + bad))
+        win.refresh_all()
+
+    def go(_d, r):
+        if r == "take" and picked():
+            devices = picked()
+            run(lambda: agent_at(sock, "POST", path + "/take", {"devices": devices}, timeout=600), took, lambda m, _s: win.toast(m))
+    dlg.connect("response", go)
+    dlg.present(win)
+    run(lambda: agent_at(sock, "GET", path + "/companions", timeout=30) or [], show, lambda m, _s: dlg.set_body(m))
+
+
+def start_network_card(win):
+    """Another network, to share with people."""
+    c = card()
+    c.append(label("Start a network to share", ("card-title",)))
+    c.append(label("You're its first member and invite people. This machine joins it; your private network stays yours.", ("dim",), wrap=True))
+    b = pill_button("Start")
+    b.set_halign(Gtk.Align.START)
+    c.append(b)
+
+    def start(*_):
+        exe = shutil.which("ratlines-agent") or "/usr/local/bin/ratlines-agent"
+        b.set_sensitive(False)
+
+        def go():
+            r = subprocess.run(["pkexec", exe, "-also-start", "-control-owner", os.environ.get("USER", "")], capture_output=True, text=True, timeout=180)
+            if r.returncode != 0:
+                raise ApiError((r.stderr or r.stdout).strip() or "It didn't work")
+            return r.stdout.strip()
+        run(go, lambda out: (b.set_sensitive(True), win.toast(out or "Started"), win.scan_networks(), win.refresh_all()),
+            lambda m, _s: (b.set_sensitive(True), win.toast(m)))
+    b.connect("clicked", start)
+    return c
+
+
 class SettingsPage(Page):
     title, icon = "Settings", "preferences-system-symbolic"
 
@@ -5629,13 +6121,13 @@ class SetupView:
         scroll.set_child(box)
         self.widget = scroll
         box.append(label("Ratlines on this machine", ("title-1",)))
-        box.append(label("Start a network of your own, join one with an invite, or add this machine to your devices.",
+        box.append(label("Start with your own devices, join a network with an invite, or add this machine to your devices.",
                          ("dim",), wrap=True))
         self.info = label("", ("dim",), wrap=True)
 
         start = card()
-        start.append(label("Start a network", ("card-title",)))
-        start.append(label("This machine is its first device, and where others find it.", ("dim",), wrap=True))
+        start.append(label("Start with your own devices", ("card-title",)))
+        start.append(label("A private network: this machine is its first device. Networks to share come on top, any time.", ("dim",), wrap=True))
         you = Gtk.Entry(placeholder_text="Your name, as others see it")
         you.add_css_class("bf-entry")
         start.append(you)
@@ -5719,7 +6211,7 @@ class Window(Adw.ApplicationWindow):
         self.status = None
         self.toasts = Adw.ToastOverlay()
 
-        self.pages = [MachinesPage(self), NetworksPage(self), FilesPage(self), ChatPage(self), IdentityPage(self), AdminPage(self), SettingsPage(self)]
+        self.pages = [MachinesPage(self), NetworksPage(self), FilesPage(self), ChatPage(self), CoOwnedPage(self), IdentityPage(self), AdminPage(self), SettingsPage(self)]
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         # When someone last pressed, clicked or scrolled here.
         self.last_input = 0.0
@@ -5818,6 +6310,20 @@ class Window(Adw.ApplicationWindow):
         row.page.watch.reload()
 
     def poll(self):
+        # Broken seals are told whichever page is open, in every network.
+        if time.monotonic() - getattr(self, "seal_asked", -60) > 30:
+            self.seal_asked = time.monotonic()
+            page = next(p for p in self.pages if isinstance(p, CoOwnedPage))
+
+            def sealed():
+                out = []
+                for _l, sock in networks():
+                    try:
+                        out += agent_at(sock, "GET", "/coown", timeout=10) or []
+                    except Exception:
+                        pass
+                return out
+            run(sealed, page.notify, lambda *_: None)
         # The status feeds the sidebar pill and tells pages what's available.
         run(lambda: agent("GET", "/status"), self.set_status, lambda _m, _s: self.set_status(None))
         if self.is_suspended():  # nobody can see it
@@ -5868,6 +6374,9 @@ class Window(Adw.ApplicationWindow):
             names = []
             for l, sock in nets:
                 try:
+                    if is_private(sock):
+                        names.append(network_name(l, True))
+                        continue
                     devs = agent_at(sock, "GET", "/devices") or []
                     people = sorted({owner_name(d["owner"]) for d in devs if d.get("owner") and not d.get("mine")})
                     names.append(f"Network {l}" + (" · " + ", ".join(people[:2]) + ("…" if len(people) > 2 else "") if people else ""))

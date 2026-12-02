@@ -33,6 +33,9 @@ type Pairing struct {
 	// Invites, without a coordinator: the new device asks this one over
 	// libp2p (the invite protocol), and gets the identity once confirmed.
 	Invites *Invites
+	// Elsewhere: devices are added in the owner's first network, not here
+	// (a private network next to it: they come into it by themselves).
+	Elsewhere bool
 	// N, if set, is the network as this device sees it (names taken).
 	N *node.Node
 
@@ -133,6 +136,9 @@ func (p *Pairing) owner() (*cert.OwnerIdentity, error) {
 
 // Start opens a pairing (replacing one that's running).
 func (p *Pairing) Start(ctx context.Context) (any, error) {
+	if p.Elsewhere {
+		return nil, errors.New("add devices in your first network: they come into your private network by themselves")
+	}
 	o, err := p.owner()
 	if err != nil {
 		return nil, err

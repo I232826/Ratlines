@@ -177,6 +177,16 @@ func (n *Node) dialKnown(ctx context.Context) {
 	}
 }
 
+// reconnectAll drops every connection and dials the bootstrap peers and
+// the remembered members again.
+func (n *Node) reconnectAll(ctx context.Context) {
+	for _, id := range n.host.Network().Peers() {
+		_ = n.host.Network().ClosePeer(id)
+	}
+	n.connectBootstrap(ctx, n.bootstrap)
+	n.dialKnown(ctx)
+}
+
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {
 		return false

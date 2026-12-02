@@ -59,6 +59,20 @@ type P2PConfig struct {
 	// CertFile is the path to this device's certificate (JSON), signed
 	// by one of the trust anchors.
 	CertFile string `json:"cert_file,omitempty"`
+	// Private, if set: this is this owner's private network. Only their
+	// devices count here; nobody is invited.
+	Private string `json:"private,omitempty"`
+}
+
+// Anchors is the trust set the network's certificates are checked with.
+func (c P2PConfig) Anchors() (cert.TrustAnchors, error) {
+	if c.Private == "" {
+		return cert.NewTrustAnchors(c.TrustAnchors)
+	}
+	if len(c.TrustAnchors) != 1 {
+		return cert.TrustAnchors{}, fmt.Errorf("p2p config: a private network has one root")
+	}
+	return cert.PrivateAnchors(c.TrustAnchors[0], c.Private)
 }
 
 func LoadP2PConfig(path string) (P2PConfig, error) {
@@ -126,7 +140,7 @@ func StartP2P(
 	logger.Info("signing key", "pubkey", signer.PublicKeyHex())
 
 	// Build trust anchors from the locally-configured owner keys.
-	anchors, err := cert.NewTrustAnchors(cfg.TrustAnchors)
+	anchors, err := cfg.Anchors()
 	if err != nil {
 		_ = host.Close()
 		return nil, nil, nil, err
@@ -217,7 +231,7 @@ func StartP2P(
 	// The agent API (built once the node exists) serves these.
 	rt := &P2PRuntime{
 		Peer:    &coord.PeerSigner{Cert: deviceCert, Signer: signer},
-		Anchors: cfg.TrustAnchors,
+		Anchors: anchors,
 		Node:    host,
 		Config:  cfg,
 		gossip:  gossip,
@@ -239,8 +253,8 @@ func StartP2P(
 type P2PRuntime struct {
 	// Peer signs as this device for other devices' APIs.
 	Peer *coord.PeerSigner
-	// Anchors are the network's trust anchors (hex).
-	Anchors []string
+	// Anchors are the network's trust anchors.
+	Anchors cert.TrustAnchors
 	// Node is the libp2p host; Config what it was started with.
 	Node   *p2p.Node
 	Config P2PConfig

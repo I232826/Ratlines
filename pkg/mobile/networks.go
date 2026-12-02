@@ -187,13 +187,125 @@ func (e *Engine) joinAlso(codeText, name string) (any, error) {
 		return fail(errors.New("the network gave no address"))
 	}
 	cfg := Config{Name: name, P2P: &agent.P2PConfig{NetworkKey: code.P2P.NetworkKey, Bootstrap: code.P2P.Bootstrap,
-		MeshIP: meshIP, Roles: c.Roles, Policy: pol, TrustAnchors: code.P2P.Anchors}}
+		MeshIP: meshIP, Roles: c.Roles, Policy: pol, TrustAnchors: code.P2P.Anchors, Private: code.P2P.Private}}
 	b, _ := json.MarshalIndent(cfg, "", "  ")
 	if err := os.WriteFile(filepath.Join(dir, configFile), b, 0o600); err != nil {
 		return fail(err)
 	}
 	e.logger.Info("joined another network", "letter", letter, "as", oc.OwnerName)
 	return map[string]string{"network": string(rune('A' + len(e.extraDirs()))), "range": localRange(letter).String()}, nil
+}
+
+// keepPrivate brings this phone into its owner's private network, from
+// one of their stationary machines in the first network; the app then
+// reconnects (the VPN's routes).
+func (e *Engine) keepPrivate(s *session, sib *agent.Siblings) {
+	if s.cfg.P2P == nil || s.cfg.P2P.Private != "" {
+		return // the first network is it
+	}
+	checked := false
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(20 * time.Second):
+		}
+		old := ""
+		oldID := ""
+		for _, ld := range e.extraDirs() {
+			raw, err := os.ReadFile(filepath.Join(ld[1], configFile))
+			var c Config
+			if err == nil && json.Unmarshal(raw, &c) == nil && c.P2P != nil && c.P2P.Private != "" {
+				old, oldID = ld[0], agent.NetOffer{NetworkKey: c.P2P.NetworkKey}.ID()
+			}
+		}
+		if old != "" && checked {
+			return
+		}
+		ok, err := e.takePrivate(s, sib, old, oldID)
+		if err != nil {
+			e.logger.Warn("private network", "err", err)
+		}
+		checked = checked || ok
+	}
+}
+
+// takePrivate asks for the private network; old is the one this phone has
+// (its letter, "": none), left for another only if the owner's machines
+// settled on that one. ok: a machine answered.
+func (e *Engine) takePrivate(s *session, sib *agent.Siblings, old, oldID string) (ok bool, err error) {
+	if !joiningAlso.TryLock() {
+		return false, nil
+	}
+	defer joiningAlso.Unlock()
+	me := sib.Peer.DeviceCert()
+	dir := filepath.Join(e.dir, "networks", ".private")
+	os.RemoveAll(dir)
+	defer os.RemoveAll(dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, err
+	}
+	o, ok := agent.AskMobile(s.ctx, sib, dir, me.Owner)
+	if !ok || (old != "" && o.ID() >= oldID) {
+		return ok, nil
+	}
+	if ck, err := vault.CloudKey(e.dir); err == nil {
+		vault.SetCloudKey(dir, ck, max(vault.CloudVersion(e.dir), 1))
+	}
+	if err := agent.JoinOffered(dir, me.Name, true, o); err != nil {
+		return ok, err
+	}
+	if old != "" {
+		if err := e.leaveNetwork(old); err != nil {
+			return ok, err
+		}
+	}
+	return ok, e.addPrepared(s, me.Name, dir)
+}
+
+// addPrepared makes the network prepared in dir (agent.JoinOffered) one of
+// this phone's; the app reconnects for its routes.
+func (e *Engine) addPrepared(s *session, name, dir string) error {
+	p2pCfg, err := agent.LoadP2PConfig(filepath.Join(dir, "p2p.json"))
+	if err != nil {
+		return err
+	}
+	p2pCfg.Listen = nil // a free port here
+	b, _ := json.MarshalIndent(Config{Name: name, P2P: &p2pCfg}, "", "  ")
+	if err := os.WriteFile(filepath.Join(dir, configFile), b, 0o600); err != nil {
+		return err
+	}
+	os.Remove(filepath.Join(dir, "p2p.json"))
+	for _, l := range netLetters {
+		to := filepath.Join(e.dir, "networks", string(l))
+		if _, err := os.Stat(to); os.IsNotExist(err) {
+			if err := os.Rename(dir, to); err != nil {
+				return err
+			}
+			e.logger.Info("in another network of yours", "letter", string(l), "private", p2pCfg.Private != "")
+			e.mu.Lock()
+			s.reconnect = true
+			e.mu.Unlock()
+			return nil
+		}
+	}
+	return errors.New("this phone is in as many networks as it can be")
+}
+
+// networkIDs are the networks this phone is in, by letter.
+func (e *Engine) networkIDs() map[string]string {
+	out := map[string]string{}
+	if c, err := e.config(); err == nil && c.P2P != nil {
+		out["a"] = agent.NetworkID(c.P2P.NetworkKey)
+	}
+	for _, ld := range e.extraDirs() {
+		raw, err := os.ReadFile(filepath.Join(ld[1], configFile))
+		var c Config
+		if err == nil && json.Unmarshal(raw, &c) == nil && c.P2P != nil {
+			out[ld[0]] = agent.NetworkID(c.P2P.NetworkKey)
+		}
+	}
+	return out
 }
 
 // prepareExtras gets the other networks ready (their sources and this
@@ -321,6 +433,7 @@ type NetworkInfo struct {
 	Online  int           `json:"online"`
 	Devices []NetworkPeer `json:"devices,omitempty"`
 	Error   string        `json:"error,omitempty"`
+	Private bool          `json:"private,omitempty"`
 	Synced  time.Time     `json:"synced,omitempty"`
 }
 
@@ -338,6 +451,9 @@ func (e *Engine) networks() []NetworkInfo {
 	e.mu.Lock()
 	s, nets := e.sess, e.extras
 	e.mu.Unlock()
+	if cfg, err := e.config(); err == nil && cfg.P2P != nil {
+		out[0].Private = cfg.P2P.Private != ""
+	}
 	if s != nil && s.node != nil {
 		st := s.node.Status()
 		out[0].MeshIP, out[0].Peers = st.MeshIP, len(st.Peers)
@@ -355,6 +471,7 @@ func (e *Engine) networks() []NetworkInfo {
 		n := NetworkInfo{Network: string(rune('A' + len(out))), ID: ld[0], Range: localRange(ld[0]).String()}
 		if x := running[ld[0]]; x != nil && x.node != nil {
 			st := x.node.Status()
+			n.Private = x.cfg.P2P.Private != ""
 			n.MeshIP, n.Peers, n.Error, n.Synced = st.MeshIP, len(st.Peers), st.LastError, st.LastSync
 			for _, p := range st.Peers {
 				if p.Online {

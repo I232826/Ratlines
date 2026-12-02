@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -60,6 +61,10 @@ type Record struct {
 	// Successions: owner keys retired after a lost device (passed on).
 	Successions []cert.Succession `json:"successions,omitempty"`
 	AnnouncedAt time.Time         `json:"announced_at"`
+	// Rolls and OwnerCuts: who co-owns machines, and machines' identities
+	// their co-owners cut off (revocation/owners.go).
+	Rolls     []revocation.Roll     `json:"rolls,omitempty"`
+	OwnerCuts []revocation.OwnerCut `json:"owner_cuts,omitempty"`
 	// P2PAddrs are this device's libp2p addresses (with /p2p/ID). Other
 	// nodes remember them and dial them directly, so the network stays
 	// connected when the bootstrap node goes away.
@@ -161,6 +166,9 @@ type Gossip struct {
 	relayOnce sync.Once
 	wgRelay   *wgRelay
 	revoked   *revocation.Store
+	owners    *revocation.OwnerStore
+	ownersMu  sync.Mutex
+	keyCerts  sync.Map // WireGuard key → its certificate (cert.Certificate)
 	revokers  []string // signing keys of peers whose certs grant CapRevoke
 }
 
@@ -219,6 +227,7 @@ func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, g
 		records:        make(map[string]Record),
 		signed:         make(map[string][]byte),
 		revoked:        revocation.NewStore(),
+		owners:         &revocation.OwnerStore{Anchors: gc.Anchors},
 		heard:          make(map[string]time.Time),
 		certRoles:      make(map[string][]string),
 		certOwners:     make(map[string]cert.Owner),
@@ -235,16 +244,51 @@ func NewGossip(ctx context.Context, n *Node, self Record, policy roles.Policy, g
 		g.revokers = append(g.revokers, gc.Signer.PublicKeyHex())
 	}
 	g.records[self.Name] = self
+	g.keyCerts.Store(gc.DeviceCert.PublicKey, gc.DeviceCert)
 	if gc.StateFile != "" {
 		g.stateFile = gc.StateFile
+		g.loadOwners()
 		g.loadRecords()
 		go g.saveLoop(ctx)
 	}
 
 	go g.readLoop(ctx)
 	go g.announceLoop(ctx)
+	go g.healLoop(ctx)
 
 	return g, nil
+}
+
+// healLoop connects anew when nothing is heard over the connections there
+// are, or there are none. A connection can come up without gossip over it:
+// when this device was connected as the same peer a moment before (it just
+// joined, or restarted), the other side may still be closing that one.
+func (g *Gossip) healLoop(ctx context.Context) {
+	quiet := max(4*g.interval, 30*time.Second)
+	// The last try, and how long until the next: soon, while nobody was
+	// heard yet.
+	since, wait := time.Now(), 30*time.Second
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		heard := g.LastHeard()
+		if heard.After(since) {
+			wait = quiet
+		} else {
+			heard = since
+		}
+		if time.Since(heard) < wait || (len(g.node.host.Network().Peers()) == 0 && len(g.node.bootstrap) == 0) {
+			continue
+		}
+		g.logger.Info("nothing heard from the network: connecting anew", "connections", len(g.node.host.Network().Peers()))
+		g.node.reconnectAll(ctx)
+		since, wait = time.Now(), min(2*wait, 10*time.Minute) // longer each time
+	}
 }
 
 // readLoop consumes announcements until ctx is cancelled.
@@ -310,6 +354,26 @@ func (g *Gossip) ingest(data []byte, from string, relayed bool) bool {
 		}
 		return false
 	}
+
+	// What's said about co-owned machines proves itself, however old the
+	// record is.
+	if len(rec.Rolls) <= 64 && len(rec.OwnerCuts) <= 64 {
+		fresh := false
+		for _, r := range rec.Rolls {
+			fresh = g.owners.AddRoll(r) || fresh
+		}
+		for _, c := range rec.OwnerCuts {
+			if g.owners.AddCut(c) {
+				fresh = true
+				g.logger.Warn("a machine's co-owners cut it off or back in", "machine", c.Name, "reason", c.Reason)
+			}
+		}
+		if fresh {
+			g.saveOwners()
+			g.publishSoon()
+		}
+	}
+	g.keyCerts.Store(rec.PublicKey, sr.Cert)
 
 	now := time.Now()
 	g.mu.Lock()
@@ -549,6 +613,8 @@ func (g *Gossip) Publish(ctx context.Context) error {
 	g.self.AnnouncedAt = time.Now().UTC()
 	g.self.Tombstones = g.revoked.All()
 	g.self.Successions = cert.Successions()
+	me := g.deviceCert.Owner
+	g.self.Rolls, g.self.OwnerCuts = g.owners.All(func(r revocation.Roll) bool { return r.Owner == me || slices.Contains(r.Members, me) })
 	g.self.P2PAddrs = g.node.Addrs()
 	rec := g.self
 	g.records[rec.Name] = rec
@@ -777,13 +843,92 @@ func (g *Gossip) KeyFor(name string) (string, bool) {
 
 // IsQuarantined reports whether a WireGuard key is currently quarantined.
 func (g *Gossip) IsQuarantined(publicKey string) bool {
-	_, q := g.revoked.Quarantined(publicKey)
+	if _, q := g.revoked.Quarantined(publicKey); q {
+		return true
+	}
+	_, q := g.ownerCut(publicKey)
 	return q
 }
 
 // IsCutOff reports whether a key is revoked or quarantined.
 func (g *Gossip) IsCutOff(publicKey string) bool {
 	return g.revoked.IsRevoked(publicKey) || g.IsQuarantined(publicKey)
+}
+
+// ownerCut is the cut-off of the identity a key belongs to (or came in
+// through), by its co-owners.
+func (g *Gossip) ownerCut(publicKey string) (revocation.OwnerCut, bool) {
+	c, ok := g.keyCerts.Load(publicKey)
+	if !ok {
+		return revocation.OwnerCut{}, false
+	}
+	return g.owners.CutOff(c.(cert.Certificate))
+}
+
+// OwnerCut is the cut-off in force of a machine's identity, if any.
+func (g *Gossip) OwnerCut(owner string) (revocation.OwnerCut, bool) { return g.owners.Of(owner) }
+
+// Rolls are those known of a machine's identity.
+func (g *Gossip) Rolls(owner string) []revocation.Roll {
+	l, _ := g.owners.All(func(r revocation.Roll) bool { return r.Owner == owner })
+	return l
+}
+
+// AddRoll and AddOwnerCut take in what this device signed, and pass it on.
+func (g *Gossip) AddRoll(r revocation.Roll) bool {
+	if !g.owners.AddRoll(r) {
+		return false
+	}
+	g.saveOwners()
+	g.publishSoon()
+	return true
+}
+
+func (g *Gossip) AddOwnerCut(c revocation.OwnerCut) bool {
+	if !g.owners.AddCut(c) {
+		return false
+	}
+	g.saveOwners()
+	g.publishSoon()
+	return true
+}
+
+type savedOwners struct {
+	Rolls []revocation.Roll     `json:"rolls"`
+	Cuts  []revocation.OwnerCut `json:"cuts"`
+}
+
+func (g *Gossip) ownersFile() string {
+	return filepath.Join(filepath.Dir(g.stateFile), "owner-cuts.json")
+}
+
+func (g *Gossip) loadOwners() {
+	var s savedOwners
+	raw, err := os.ReadFile(g.ownersFile())
+	if err != nil || json.Unmarshal(raw, &s) != nil {
+		return
+	}
+	for _, r := range s.Rolls {
+		g.owners.AddRoll(r)
+	}
+	for _, c := range s.Cuts {
+		g.owners.AddCut(c)
+	}
+}
+
+func (g *Gossip) saveOwners() {
+	if g.stateFile == "" {
+		return
+	}
+	g.ownersMu.Lock()
+	defer g.ownersMu.Unlock()
+	var s savedOwners
+	s.Rolls, s.Cuts = g.owners.All(func(revocation.Roll) bool { return true })
+	b, _ := json.Marshal(s)
+	tmp := g.ownersFile() + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, g.ownersFile())
+	}
 }
 
 func kindName(k revocation.Kind) string {
@@ -808,6 +953,14 @@ func (g *Gossip) Fetch(_ context.Context) (coord.Network, error) {
 			}
 		}
 		n.Quarantined = append(n.Quarantined, q)
+	}
+	for _, rec := range g.records {
+		if c, ok := g.ownerCut(rec.PublicKey); ok {
+			if _, q := g.revoked.Quarantined(rec.PublicKey); !q {
+				n.Quarantined = append(n.Quarantined, coord.Quarantine{PublicKey: rec.PublicKey, Name: rec.Name, Since: time.UnixMilli(c.At).UTC(),
+					Reason: "cut off by a co-owner of " + c.Name})
+			}
+		}
 	}
 	cutoff := time.Now().Add(-g.ttl)
 	for _, rec := range g.records {

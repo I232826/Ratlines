@@ -30,6 +30,7 @@ func NewAPI(n *node.Node, src coord.Source, rt *P2PRuntime) *agentapi.Server {
 		if rt != nil {
 			api.Mode, api.Chat, api.Safety = "p2p", rt.chat, p2pSafety{rt.gossip}
 			g := rt.gossip
+			api.Private = rt.Config.Private != ""
 			// Leaving the network: this device revokes itself there (the rest
 			// is the caller's: stopping, deleting what it kept).
 			api.Leave = func() error {
@@ -86,6 +87,12 @@ const PanicSpreadTime = 4 * time.Second
 
 // Wipe destroys this device's secrets: overwritten, then removed.
 func Wipe(stateDir string, logger *slog.Logger) {
+	// The device's other networks carry the same identity.
+	if more, _ := filepath.Glob(filepath.Join(stateDir, "networks", "*")); len(more) > 0 {
+		for _, d := range more {
+			Wipe(d, logger)
+		}
+	}
 	for _, name := range SecretFiles {
 		path := filepath.Join(stateDir, name)
 		info, err := os.Stat(path)

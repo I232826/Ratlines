@@ -62,6 +62,9 @@ type InviteNet struct {
 	Config P2PConfig
 }
 
+// ErrPrivate: nobody is invited into a private network.
+var ErrPrivate = errors.New("this is your private network: only your own devices are in it. Start a network to share, and invite people there")
+
 // Invite is one, as kept and shown.
 type Invite struct {
 	ID      string    `json:"id"`
@@ -237,6 +240,9 @@ func (iv *Invites) Create(ctx context.Context, name string, roles []string, days
 }
 
 func (iv *Invites) create(ctx context.Context, name string, roles []string, days int) (Invite, error) {
+	if iv.P2P != nil && iv.P2P.Config.Private != "" {
+		return Invite{}, ErrPrivate
+	}
 	if days <= 0 || days > 7 {
 		days = 3
 	}
@@ -469,7 +475,7 @@ func (iv *Invites) P2PNetwork(owner string) *pair.P2PNetwork {
 		return strings.HasPrefix(a, "/ip4/127.") || strings.HasPrefix(a, "/ip6/::1/") // useless to anyone else
 	})
 	slices.Sort(boot)
-	return &pair.P2PNetwork{NetworkKey: iv.P2P.Config.NetworkKey, Bootstrap: slices.Compact(boot), Anchors: iv.P2P.Config.TrustAnchors, Policy: policy}
+	return &pair.P2PNetwork{NetworkKey: iv.P2P.Config.NetworkKey, Bootstrap: slices.Compact(boot), Anchors: iv.P2P.Config.TrustAnchors, Policy: policy, Private: iv.P2P.Config.Private}
 }
 
 // FreeIP is a free mesh address next to this device's.
