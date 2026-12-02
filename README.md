@@ -1,4 +1,4 @@
-# Ratlines
+# Ratlines !!!ALPHA!!!
 
 A WireGuard-based network platform connecting servers, phones, and PCs
 into one mesh — designed to keep working even if individual nodes die.
