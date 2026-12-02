@@ -41,6 +41,7 @@ import (
 	"github.com/I232826/Ratlines/pkg/sandbox"
 	"github.com/I232826/Ratlines/pkg/secretfile"
 	"github.com/I232826/Ratlines/pkg/tpmkey"
+	"github.com/I232826/Ratlines/pkg/update"
 )
 
 // Version is set at build time (-ldflags "-X main.Version=…").
@@ -476,6 +477,9 @@ func main() {
 		os.Exit(agent.ExitWiped)
 	}
 	agent.EnsureKeepRunning(logger)
+	if agent.TryUpdate(dir, logger) {
+		os.Exit(75)
+	}
 	// The certificate names the machine (it may have been renamed from
 	// another of the owner's machines since the service was set up).
 	if cp := *certFile; true {
@@ -638,6 +642,8 @@ func main() {
 	api.Seen = seen.All
 	machine := &agent.Machine{Dir: dir, CertPath: *certFile, P2PPath: *p2pConf, Owner: *ctlOwner, N: n, Logger: logger,
 		Exit: func() { logger.Info("restarting: the service starts the agent again"); os.Exit(75) }}
+	releaseKey, _ := update.ReleaseKey() // none: it says so when asked
+	machine.Updates = &agent.Updates{Source: update.Source{Key: releaseKey}, Release: Version}
 	if machine.CertPath == "" {
 		machine.CertPath = filepath.Join(dir, "device.cert")
 	}
@@ -943,6 +949,7 @@ func main() {
 	logger.Info("starting", "device", *name, "pubkey", id.PublicKey.String(), "iface", *iface)
 
 	// A sync loop that stops coming round: start afresh.
+	go agent.ProveUpdate(ctx, dir, n.Alive, logger)
 	go agent.WatchStall(ctx, n.Alive, 5*time.Minute, logger, func() { os.Exit(1) })
 	if err := n.Run(ctx); err != nil && ctx.Err() == nil {
 		fatal(logger, err)

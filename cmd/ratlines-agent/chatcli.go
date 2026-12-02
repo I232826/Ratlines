@@ -53,7 +53,7 @@ func runChat(socket string, args []string) error {
 			if m.Unreadable {
 				body = "(encrypted with a key this device doesn't have)"
 			}
-			fmt.Printf("%s  %-12s %s\n      id %s\n", m.SentAt.Local().Format(time.DateTime), m.Author, body, m.ID)
+			fmt.Printf("%s  %-12s %s\n      id %s\n", m.SentAt.Local().Format(time.DateTime), m.By, body, m.ID)
 		}
 		return nil
 

@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/I232826/Ratlines/pkg/agentapi"
+	"github.com/I232826/Ratlines/pkg/cert"
 	"github.com/I232826/Ratlines/pkg/chat"
 	"github.com/I232826/Ratlines/pkg/coord"
+	"github.com/I232826/Ratlines/pkg/node"
 	"github.com/I232826/Ratlines/pkg/p2p"
 )
 
@@ -22,7 +24,39 @@ import (
 
 // --- coordinator mode: forward to the coordinator, signed as this device
 
-type coordChat struct{ src *coord.HTTPSource }
+type coordChat struct {
+	src *coord.HTTPSource
+	n   *node.Node
+}
+
+// nameAuthors says who wrote each message, as people call them: the
+// owner's name, with their number where two different people in the room
+// go by the same one, and the device's name where it's nobody's.
+func nameAuthors(msgs []agentapi.Message, owner func(i int) cert.Owner, self, me string) {
+	same := map[string]map[string]bool{} // name → owners
+	fold := func(o cert.Owner) string { return strings.ToLower(strings.TrimSpace(o.Name)) }
+	for i := range msgs {
+		if o := owner(i); o.ID != "" {
+			if same[fold(o)] == nil {
+				same[fold(o)] = map[string]bool{}
+			}
+			same[fold(o)][o.ID] = true
+		}
+	}
+	for i := range msgs {
+		o := owner(i)
+		switch {
+		case o.ID == "":
+			msgs[i].By, msgs[i].Mine = msgs[i].Author, msgs[i].Author == self
+			continue
+		case fold(o) == "" || len(same[fold(o)]) > 1:
+			msgs[i].By = o.String()
+		default:
+			msgs[i].By = strings.TrimSpace(o.Name)
+		}
+		msgs[i].Mine = o.ID == me
+	}
+}
 
 func (c coordChat) do(ctx context.Context, method, path string, in, out any) error {
 	var body []byte
@@ -78,6 +112,12 @@ func (c coordChat) Messages(ctx context.Context, room string) ([]agentapi.Messag
 	for _, m := range msgs {
 		out = append(out, agentapi.Message{ID: strconv.Itoa(m.ID), Author: m.Sender, Body: m.Body, SentAt: m.SentAt})
 	}
+	owners := map[string]cert.Owner{}
+	for _, d := range c.n.Network().Devices {
+		owners[d.Name] = cert.Owner{ID: d.Owner, Name: d.OwnerName}
+	}
+	me := c.n.Status().Name
+	nameAuthors(out, func(i int) cert.Owner { return owners[out[i].Author] }, me, owners[me].ID)
 	return out, nil
 }
 
@@ -96,11 +136,11 @@ func (c coordChat) SetRoom(ctx context.Context, room, desc string) error {
 type coordSafety struct{ src *coord.HTTPSource }
 
 func (s coordSafety) Panic(ctx context.Context) error {
-	return coordChat(s).do(ctx, http.MethodPost, "/v1/panic", nil, nil)
+	return coordChat{src: s.src}.do(ctx, http.MethodPost, "/v1/panic", nil, nil)
 }
 
 func (s coordSafety) QuarantineSelf(ctx context.Context, reason string) error {
-	return coordChat(s).do(ctx, http.MethodPost, "/v1/quarantine-self", map[string]string{"reason": reason}, nil)
+	return coordChat{src: s.src}.do(ctx, http.MethodPost, "/v1/quarantine-self", map[string]string{"reason": reason}, nil)
 }
 
 func (s coordSafety) key(name string) (string, error) {
@@ -120,7 +160,7 @@ func (s coordSafety) act(ctx context.Context, path, name, reason string) error {
 	if err != nil {
 		return err
 	}
-	return coordChat(s).do(ctx, http.MethodPost, path, map[string]string{"public_key": k, "reason": reason}, nil)
+	return coordChat{src: s.src}.do(ctx, http.MethodPost, path, map[string]string{"public_key": k, "reason": reason}, nil)
 }
 
 func (s coordSafety) Quarantine(ctx context.Context, name string) error {
@@ -173,10 +213,12 @@ func readMsg(resp *http.Response) string {
 // --- decentralized mode: the local chat replica and gossip
 
 type p2pChat struct {
-	store   *chat.Store
-	sync    *p2p.ChatSync
-	self    chat.Viewer
-	revoked chat.Revoked
+	store *chat.Store
+	sync  *p2p.ChatSync
+	self  chat.Viewer
+	// This device and its owner's ID.
+	name, owner string
+	revoked     chat.Revoked
 }
 
 func (c p2pChat) Rooms(context.Context) ([]agentapi.Room, error) {
@@ -196,6 +238,7 @@ func (c p2pChat) Messages(_ context.Context, room string) ([]agentapi.Message, e
 	for _, m := range msgs {
 		out = append(out, agentapi.Message{ID: m.ID, Author: m.Author, Body: m.Body, SentAt: m.SentAt, Encrypted: m.Encrypted, Unreadable: m.Unreadable})
 	}
+	nameAuthors(out, func(i int) cert.Owner { return msgs[i].Owner }, c.name, c.owner)
 	return out, nil
 }
 

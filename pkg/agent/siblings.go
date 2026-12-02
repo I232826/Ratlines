@@ -65,11 +65,11 @@ func manageable(method, path string) bool {
 		return true
 	// The machine itself: autopanic rules, a new certificate (name,
 	// roles), restart, update, further networks.
-	case method == http.MethodGet && (path == "/machine" || path == "/autopanic"):
+	case method == http.MethodGet && (path == "/machine" || path == "/autopanic" || path == "/update"):
 		return true
 	case method == http.MethodPut && (path == "/machine/autopanic" || path == "/machine/cert"):
 		return true
-	case method == http.MethodPost && slices.Contains([]string{"/machine/restart", "/machine/update", "/machine/networks"}, path):
+	case method == http.MethodPost && slices.Contains([]string{"/machine/restart", "/machine/update", "/update", "/machine/networks"}, path):
 		return true
 	case method == http.MethodDelete && strings.HasPrefix(path, "/machine/networks/") && strings.Count(path, "/") == 3:
 		return true

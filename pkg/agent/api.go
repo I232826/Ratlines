@@ -21,10 +21,10 @@ func NewAPI(n *node.Node, src coord.Source, rt *P2PRuntime) *agentapi.Server {
 	api := &agentapi.Server{Node: n, Mode: "static"}
 	switch s := src.(type) {
 	case *coord.HTTPSource:
-		api.Mode, api.Chat, api.Safety, api.Admin = "coordinator", coordChat{s}, coordSafety{s}, coordAdmin{s}
+		api.Mode, api.Chat, api.Safety, api.Admin = "coordinator", coordChat{src: s, n: n}, coordSafety{s}, coordAdmin{s}
 		api.UpkeepMine = func(ctx context.Context) (any, error) {
 			var out json.RawMessage
-			return out, coordChat{s}.do(ctx, http.MethodGet, "/v1/upkeep", nil, &out)
+			return out, coordChat{src: s}.do(ctx, http.MethodGet, "/v1/upkeep", nil, &out)
 		}
 	default:
 		if rt != nil {

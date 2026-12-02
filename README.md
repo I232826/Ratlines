@@ -1189,6 +1189,26 @@ networks. Machines take all of that from your stationary machines only,
 never from mobile devices (their certificates say so), so a lost phone
 or laptop can't change them. `testnet/run-start.sh` covers it.
 
+## Updating
+
+A machine's page has **Check for updates**: it asks GitHub for a newer
+release, and only when you press it; nothing updates by itself. One more
+press installs it, and the agent restarts. On this machine the desktop app
+is updated with it. Your other machines (servers too) are updated the same
+way from any of your stationary machines; mobile devices (phones, tablets,
+laptops) can't update others.
+
+A release is installed only if it's signed with the author's key (an SSH
+key, `pkg/update/release.pub`), which GitHub doesn't have: `SHA256SUMS.sig`,
+made with `ssh-keygen -Y sign -n ratlines-release`. It must also be newer
+than what runs, and start on this machine. The agent before is kept; if the
+new one doesn't stay up (5 starts without 2 minutes in between), it's put
+back by itself.
+
+Between your own machines, **Copy from …** takes the newer agent another
+one of yours runs. Installed from a distribution package (`/usr/bin`), the
+package manager updates it. Android: by hand.
+
 ## Packages
 
 `packaging/build-deb.sh` builds `ratlines_<version>_{amd64,arm64}.deb`
@@ -1246,7 +1266,7 @@ desktop app) and `SHA256SUMS`, which the small invite installers fetch.
   supported yet. firewalld (openSUSE, Fedora) blocks incoming
   connections: machines still reach each other by hole punching and
   relays, more slowly.
-- **Not yet:** Windows, signed release builds and updates, an outside
+- **Not yet:** Windows, updates of the Android app by itself, an outside
   security review of the identity, invite, storage, container and
   shell code.
 

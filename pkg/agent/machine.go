@@ -43,6 +43,8 @@ type Machine struct {
 	Logger   *slog.Logger
 	// Exit ends the agent so its service starts it again.
 	Exit func()
+	// Updates is the updater (nil: none here).
+	Updates *Updates
 	// OnPhone: the phone app's engine. It takes autopanic rules, a name
 	// and roles; restarting, updating and networks are the app's own.
 	OnPhone bool
@@ -83,8 +85,9 @@ type MachineView struct {
 	Roles     []string          `json:"roles"`
 	Mobile    bool              `json:"mobile"`
 	Version   Version           `json:"version"`
-	Networks  []string          `json:"networks"`  // further networks' letters (b, c, …)
-	Autopanic *roles.Autopanic  `json:"autopanic"` // this machine's own rules (nil: the roles')
+	Release   string            `json:"release,omitempty"` // "0.1.3"
+	Networks  []string          `json:"networks"`          // further networks' letters (b, c, …)
+	Autopanic *roles.Autopanic  `json:"autopanic"`         // this machine's own rules (nil: the roles')
 	Cert      *cert.Certificate `json:"cert,omitempty"`
 	Phone     bool              `json:"phone,omitempty"`
 }
@@ -96,6 +99,9 @@ func (m *Machine) View() any {
 		v.Name, v.Roles, v.Mobile, v.Cert = c.Name, c.Roles, c.Mobile, c
 	} else {
 		v.Name = m.N.Status().Name
+	}
+	if m.Updates != nil {
+		v.Release = m.Updates.Release
 	}
 	if m.Base != "" {
 		ds, _ := os.ReadDir(filepath.Join(m.Base, "networks"))
@@ -282,17 +288,7 @@ func (m *Machine) UpdateFrom(ctx context.Context, from string, force bool) (any,
 		err = errors.New("the agent didn't arrive whole")
 	}
 	if err == nil {
-		// It must run here before it replaces anything.
-		cctx, ccancel := context.WithTimeout(ctx, 20*time.Second)
-		err = exec.CommandContext(cctx, tmp, "-version").Run()
-		ccancel()
-		if err != nil {
-			err = fmt.Errorf("the new agent doesn't run here: %w", err)
-		}
-	}
-	if err == nil {
-		exec.Command("chcon", "--reference", exe, tmp).Run() // SELinux: keep the label
-		err = os.Rename(tmp, exe)
+		err = m.install(ctx, tmp, exe, "")
 	}
 	if err != nil {
 		os.Remove(tmp)

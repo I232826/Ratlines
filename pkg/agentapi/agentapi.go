@@ -48,8 +48,13 @@ type Room struct {
 
 // Message is a chat message, the same shape in both modes.
 type Message struct {
-	ID         string    `json:"id"`
-	Author     string    `json:"author"`
+	ID     string `json:"id"`
+	Author string `json:"author"` // the device it was written on
+	// By is who wrote it, as shown: the person (with their number if two
+	// in the room go by one name), or the device if it's nobody's. Mine:
+	// this device's owner did.
+	By         string    `json:"by"`
+	Mine       bool      `json:"mine,omitempty"`
 	Body       string    `json:"body"`
 	SentAt     time.Time `json:"sent_at"`
 	Encrypted  bool      `json:"encrypted,omitempty"`
@@ -263,6 +268,11 @@ type MachineControl interface {
 	Recertify(ctx context.Context, device, name string, roles []string, mobile *bool) (any, error)
 	Restart() error
 	UpdateFrom(ctx context.Context, from string, force bool) (any, error)
+	// CheckUpdate asks GitHub for a newer release, Update installs it,
+	// UpdateArchive writes what was installed (for the desktop app).
+	CheckUpdate(ctx context.Context) (any, error)
+	Update(ctx context.Context) (any, error)
+	UpdateArchive(w http.ResponseWriter) error
 	JoinNetwork(ctx context.Context, invite, meeting string) (any, error)
 	LeaveNetwork(ctx context.Context, letter string) error
 }
@@ -1614,6 +1624,19 @@ func (s *Server) Handler() http.Handler {
 		}
 		v, err := s.Machine.UpdateFrom(r.Context(), req.From, req.Force)
 		reply(w, v, badIf(err))
+	}))
+	mux.HandleFunc("GET /update", machine(func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Machine.CheckUpdate(r.Context())
+		reply(w, v, err)
+	}))
+	mux.HandleFunc("POST /update", machine(func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Machine.Update(r.Context())
+		reply(w, v, err)
+	}))
+	mux.HandleFunc("GET /update/archive", machine(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Machine.UpdateArchive(w); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+		}
 	}))
 	mux.HandleFunc("POST /machine/networks", machine(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

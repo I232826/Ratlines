@@ -9,6 +9,7 @@ use it), and to a Ratlines cloud server over HTTP(S) for files."""
 
 import http.client
 import http.cookies
+import io
 import copy
 import json
 import math
@@ -1048,11 +1049,15 @@ class ChatPage(Page):
         clear(self.msgs)
         if not msgs:
             self.msgs.append(label("No messages yet. Say something.", ("dim",)))
-        me = (self.win.status or {}).get("name")
         for m in msgs:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             head = Gtk.Box(spacing=8)
-            head.append(label(m.get("author", "?"), ("msg-author",) + (("msg-me",) if m.get("author") == me else ())))
+            # The person, not the device (which the tooltip says).
+            who = label(m.get("by") or m.get("author", "?"), ("msg-author",) + (("msg-me",) if m.get("mine") else ()))
+            who.set_tooltip_text(f"on {m.get('author', '?')}")
+            if m.get("mine"):
+                self.my_name = m["by"]
+            head.append(who)
             head.append(label(ago(m.get("sent_at")), ("dim", "small")))
             box.append(head)
             if m.get("unreadable"):
@@ -1071,7 +1076,7 @@ class ChatPage(Page):
         # It shows at once, a little faint until the room has it.
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, opacity=0.55)
         head = Gtk.Box(spacing=8)
-        head.append(label((self.win.status or {}).get("name", "you"), ("msg-author", "msg-me")))
+        head.append(label(getattr(self, "my_name", "You"), ("msg-author", "msg-me")))
         head.append(label("sending…", ("dim", "small")))
         box.append(head)
         box.append(label(text, ("msg-body",), wrap=True, selectable=True))
@@ -3534,13 +3539,16 @@ class MachinesPage(Page):
                 # A phone's app restarts and updates itself.
                 box.append(lst)
                 return
-            vrow = Adw.ActionRow(title="Agent", subtitle=GLib.markup_escape_text(self.version_text(v, hv if prefix else None)))
+            vrow = Adw.ActionRow(title="Agent", subtitle=GLib.markup_escape_text(
+                (f"{m['release']} · " if m.get("release") else "") + self.version_text(v, hv if prefix else None)))
             if prefix and hv.get("arch") == v.get("arch") and hv.get("commit") and hv.get("commit") != v.get("commit") \
                     and (hv.get("time") or "") > (v.get("time") or ""):
-                ub = Gtk.Button(label="Update", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+                ub = Gtk.Button(label=f"Copy from {here.get('name')}", valign=Gtk.Align.CENTER, tooltip_text="The agent this machine runs, which is newer")
                 ub.connect("clicked", lambda *_: act("POST", prefix + "/machine/update", {"from": here.get("name")},
                                                      ok="Updated: its agent restarts (a few seconds)"))
                 vrow.add_suffix(ub)
+            if m.get("release") and not (prefix and here.get("mobile")):
+                self.update_button(vrow, prefix, m)
             rb = Gtk.Button(label="Restart", valign=Gtk.Align.CENTER)
             rb.connect("clicked", lambda *_: act("POST", prefix + "/machine/restart", ok="Its agent restarts (a few seconds)"))
             vrow.add_suffix(rb)
@@ -3562,6 +3570,78 @@ class MachinesPage(Page):
                 self.machine_networks(box, m, prefix, act)
 
         run(get, show, lambda *_: None)
+
+    def update_button(self, row, prefix, m):
+        """Looks for a newer release on GitHub (only when asked), and then
+        updates the machine to it: this one, its app too, or another of
+        yours."""
+        b = Gtk.Button(label="Check for updates", valign=Gtk.Align.CENTER)
+        name, was = m.get("name") or "this machine", m.get("release")
+        state = {"to": None}
+
+        def rest(text, sensitive=True):
+            b.set_label(text)
+            b.set_sensitive(sensitive)
+
+        def failed(msg, _s=0):
+            rest(f"Update to {state['to']}" if state["to"] else "Check for updates")
+            self.win.toast(msg)
+
+        def checked(v):
+            new = (v.get("available") or {}).get("version")
+            if v.get("running"):
+                watch()
+            elif not new:
+                rest("Up to date")
+            else:
+                state["to"] = new
+                b.add_css_class("suggested-action")
+                rest(f"Update to {new}")
+
+        def done(now):
+            b.remove_css_class("suggested-action")
+            rest("Up to date")
+            if prefix:
+                self.win.toast(f"{name} runs {now}")
+                return
+            run(lambda: update_app(now), lambda r: self.win.toast(
+                f"Updated to {now}: restart this app to use it" if r else f"The agent runs {now}"),
+                lambda msg, _s: self.win.toast(f"The agent runs {now}; this app wasn't updated: {msg}"))
+
+        def watch():
+            rest("Updating…", False)
+            began, tries = time.monotonic(), {"gone": 0}  # a few minutes to come back
+
+            def look():
+                def told(v):
+                    if v.get("failed"):
+                        failed(v["failed"])
+                    elif v.get("current") != was:
+                        done(v["current"])
+                    elif v.get("running") or time.monotonic() - began < 60:
+                        GLib.timeout_add_seconds(2, look)
+                    else:
+                        failed(f"{name} still runs {was}")
+
+                def away(msg, _s):  # it restarts
+                    tries["gone"] += 1
+                    if tries["gone"] < 60:
+                        GLib.timeout_add_seconds(3, look)
+                    else:
+                        failed(msg)
+                run(lambda: agent_at(SETTINGS.socket_path(), "GET", prefix + "/update", timeout=60), told, away)
+                return False
+            look()
+
+        def clicked(*_):
+            if not state["to"]:
+                rest("Checking…", False)
+                run(lambda: agent_at(SETTINGS.socket_path(), "GET", prefix + "/update", timeout=60), checked, failed)
+                return
+            rest("Updating…", False)
+            run(lambda: agent("POST", prefix + "/update"), lambda _r: watch(), failed)
+        b.connect("clicked", clicked)
+        row.add_suffix(b)
 
     @staticmethod
     def version_text(v, here=None):
@@ -4224,6 +4304,41 @@ def fetch_release():
     if not out["arch"]:
         raise ApiError("That release lists no Linux builds: make the complete installer.")
     return out
+
+
+def update_app(release):
+    """This app, from the release the agent just installed (and checked).
+    False: it runs from somewhere else than where it's installed."""
+    import tarfile
+    import tempfile
+    if os.path.realpath(__file__) != os.path.realpath(os.path.expanduser("~/.local/bin/ratlines-app")):
+        return False
+    conn = UnixHTTPConnection(main_socket(), timeout=120)
+    try:
+        conn.request("GET", "/update/archive")
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status != 200:
+            raise ApiError(raw.decode(errors="replace").strip() or resp.reason, resp.status)
+        if resp.getheader("X-Ratlines-Release") != release:
+            raise ApiError("the agent has another release")
+    except OSError as e:
+        raise ApiError(str(e)) from None
+    finally:
+        conn.close()
+    with tempfile.TemporaryDirectory() as d:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as t:
+            for m in t:
+                n = os.path.normpath(m.name)
+                if m.isfile() and n.startswith("desktop" + os.sep) and ".." not in n.split(os.sep):
+                    os.makedirs(os.path.join(d, os.path.dirname(n)), exist_ok=True)
+                    with open(os.path.join(d, n), "wb") as f:
+                        f.write(t.extractfile(m).read())
+                    os.chmod(os.path.join(d, n), 0o755 if m.mode & 0o100 else 0o644)
+        out = subprocess.run(["sh", os.path.join(d, "desktop", "install.sh")], capture_output=True, text=True, timeout=120)
+        if out.returncode:
+            raise ApiError((out.stderr.strip().splitlines() or ["its installer failed"])[-1])
+    return True
 
 
 def build_installer(dest, invite, agent_bin=None, release=None):

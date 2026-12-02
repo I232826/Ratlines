@@ -469,11 +469,13 @@ type Room struct {
 
 // Message is a visible message.
 type Message struct {
-	ID     string    `json:"id"`
-	Room   string    `json:"room"`
-	Author string    `json:"author"`
-	Body   string    `json:"body"`
-	SentAt time.Time `json:"sent_at"`
+	ID     string `json:"id"`
+	Room   string `json:"room"`
+	Author string `json:"author"` // the device
+	// Owner is whose device it was, as its certificate said when it wrote.
+	Owner  cert.Owner `json:"owner,omitzero"`
+	Body   string     `json:"body"`
+	SentAt time.Time  `json:"sent_at"`
 	// Encrypted says the message was end-to-end encrypted; Unreadable
 	// that this device doesn't hold its key (yet).
 	Encrypted  bool `json:"encrypted,omitempty"`
@@ -578,7 +580,7 @@ func (s *Store) visible(room string, cfgs map[string]RoomConfig, revoked Revoked
 		if !rolesAllowed(c.Post, e.Signed.Cert.Roles) || isRevoked(revoked, e.Signed.Cert.PublicKey) {
 			continue
 		}
-		m := Message{ID: e.Op.ID, Room: room, Author: e.Op.Author, Body: e.Op.Body, SentAt: time.UnixMilli(e.Op.At).UTC()}
+		m := Message{ID: e.Op.ID, Room: room, Author: e.Op.Author, Owner: cert.Owner{ID: e.Signed.Cert.Owner, Name: e.Signed.Cert.OwnerName}, Body: e.Op.Body, SentAt: time.UnixMilli(e.Op.At).UTC()}
 		if e.Op.Cipher != "" {
 			m.Encrypted = true
 			if k, ok := s.openKeyLocked(e.Op.KeyID); ok {

@@ -222,7 +222,7 @@ func StartP2P(
 		Config:  cfg,
 		gossip:  gossip,
 		bt:      bt,
-		chat:    p2pChat{store: store, sync: chatSync, self: chat.ViewerFor(cfg.Policy, deviceCert.Roles), revoked: gossip.IsCutOff},
+		chat:    p2pChat{store: store, sync: chatSync, self: chat.ViewerFor(cfg.Policy, deviceCert.Roles), revoked: gossip.IsCutOff, name: deviceCert.Name, owner: deviceCert.Owner},
 	}
 
 	closeAll := func() error {

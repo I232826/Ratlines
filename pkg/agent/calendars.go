@@ -54,7 +54,7 @@ func (c *Calendars) Me() string {
 // All is every calendar there is.
 func (c *Calendars) All() []calendar {
 	if c.Src != nil {
-		return []calendar{{do: coordChat{c.Src}.do}}
+		return []calendar{{do: coordChat{src: c.Src}.do}}
 	}
 	if c.Peer == nil {
 		return nil

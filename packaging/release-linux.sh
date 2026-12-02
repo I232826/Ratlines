@@ -12,7 +12,7 @@ ROOT="$HERE/.."
 VERSION="${VERSION:-$(cd "$ROOT" && git describe --tags --always 2>/dev/null | sed 's/^v//')}"
 DIST="$HERE/dist"
 mkdir -p "$DIST"
-rm -f "$DIST"/ratlines-*-linux-*.tar.gz "$DIST/SHA256SUMS"
+rm -f "$DIST"/ratlines-*-linux-*.tar.gz "$DIST/SHA256SUMS" "$DIST/SHA256SUMS.sig"
 for ARCH in amd64 arm64 armv7; do
   NAME="ratlines-$VERSION-linux-$ARCH"
   GOARCH=$ARCH; GOARM=
@@ -32,3 +32,8 @@ for ARCH in amd64 arm64 armv7; do
 done
 ( cd "$DIST" && sha256sum ratlines-"$VERSION"-linux-*.tar.gz > SHA256SUMS )
 cat "$DIST/SHA256SUMS"
+# Machines update only from releases signed with the author's key
+# (pkg/update/release.pub). The key is the author's, so they sign:
+echo
+echo "Sign it: ssh-keygen -Y sign -f ~/.config/ratlines-release/release_ed25519 -n ratlines-release $DIST/SHA256SUMS"
+echo "(SHA256SUMS.sig goes into the release too.)"

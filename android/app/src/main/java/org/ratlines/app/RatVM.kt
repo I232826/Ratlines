@@ -383,7 +383,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         val (code, body) = io { Core.api("GET", "/rooms/${enc(r)}/messages") }
         if (code != 200) throw Core.Error(body.toString())
         _messages.value = (body as JSONArray).objects().map {
-            Message(it.optString("id"), it.optString("author"), it.optString("body"), it.optString("sent_at"), it.optBoolean("unreadable"))
+            Message(it.optString("id"), it.optString("by").ifEmpty { it.optString("author") }, it.optString("body"), it.optString("sent_at"), it.optBoolean("unreadable"))
         }
     }
 
