@@ -1403,6 +1403,8 @@ class FilesPage(Page):
         name = e["name"]
 
         def gone():
+            # What's still queued to go into it doesn't bring it back.
+            self.cancel_upload([p for p in self.pending if p.startswith(name + "/")])
             self.change(lambda es: es.__setitem__(slice(None), [x for x in es if x["name"] != name and not x["name"].startswith(name + "/")]),
                         lambda: agent_at(main_socket(), "DELETE", "/zk/files/" + urllib.parse.quote(name, safe="")),
                         f"Deleted {zk_base(name)}")

@@ -45,7 +45,19 @@ type Store struct {
 	mu  sync.Mutex
 	key [32]byte
 	man *Manifest
+	// going are the uploads sending their pieces now (without mu held).
+	going map[*upload]bool
 }
+
+// upload is a file on its way up: it isn't in the list yet, but what
+// happens to its folder meanwhile happens to it. Guarded by Store.mu.
+type upload struct {
+	name string
+	gone bool // its folder was deleted: it stops
+}
+
+// errGone stops an upload whose folder was deleted meanwhile.
+var errGone = errors.New("the folder it was going into was deleted")
 
 // SetNodes replaces the storage nodes (as machines start and stop
 // offering storage); pieces already stored keep their own node. It
@@ -380,15 +392,15 @@ func split(ct []byte, k int) [][]byte {
 
 // place picks a node for each of n pieces: all different when there are
 // enough nodes, starting at a rotating offset.
-func (s *Store) place(n, offset int, avoid map[string]bool) []string {
+func place(all []string, n, offset int, avoid map[string]bool) []string {
 	var nodes []string
-	for _, x := range s.Nodes {
+	for _, x := range all {
 		if !avoid[x] {
 			nodes = append(nodes, x)
 		}
 	}
 	if len(nodes) == 0 {
-		nodes = s.Nodes
+		nodes = all
 	}
 	out := make([]string, n)
 	for i := range out {
@@ -397,22 +409,37 @@ func (s *Store) place(n, offset int, avoid map[string]bool) []string {
 	return out
 }
 
-// Put stores r as name (replacing any file of that name).
+// Put stores r as name (replacing any file of that name). Its pieces go up
+// without the lock, so everything else goes on meanwhile; the list is
+// locked only to check the name and, once all is up, to add the file.
 func (s *Store) Put(ctx context.Context, name string, r io.Reader) error {
 	name, err := CleanPath(name)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.init(); err != nil {
-		return err
-	}
-	if _, ok := s.man.Files[name]; !ok {
-		if err := s.fits(name); err != nil {
-			return err
+	err = s.init()
+	if err == nil {
+		if _, ok := s.man.Files[name]; !ok {
+			err = s.fits(name)
 		}
 	}
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	u := &upload{name: name}
+	if s.going == nil {
+		s.going = map[*upload]bool{}
+	}
+	s.going[u] = true
+	nodes, k, m := slices.Clone(s.Nodes), s.K, s.M
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.going, u)
+		s.mu.Unlock()
+	}()
 	f := &File{Key: make([]byte, 32), Added: time.Now().UTC()}
 	rand.Read(f.Key)
 	// Stopped midway (cancelled, the connection gone): what went up of it
@@ -428,16 +455,41 @@ func (s *Store) Put(ctx context.Context, name string, r io.Reader) error {
 			return stopped(err)
 		}
 		if n > 0 {
-			sg, perr := s.putSegment(ctx, f.Key, seg, buf[:n])
+			s.mu.Lock()
+			gone := u.gone
+			s.mu.Unlock()
+			if gone {
+				return stopped(errGone)
+			}
+			sg, perr := s.putSegment(ctx, f.Key, seg, buf[:n], nodes, k, m)
+			f.Segments = append(f.Segments, sg) // what's up of a failed one comes off too
 			if perr != nil {
 				return stopped(perr)
 			}
-			f.Segments = append(f.Segments, sg)
 			f.Size += int64(n)
 		}
 		if err != nil {
 			break
 		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Meanwhile its folder may have moved or gone, the name may be taken,
+	// the key or the machines may be others.
+	if u.gone {
+		return stopped(errGone)
+	}
+	if err := s.init(); err != nil {
+		return stopped(err)
+	}
+	name = u.name
+	if _, ok := s.man.Files[name]; !ok {
+		if err := s.fits(name); err != nil {
+			return stopped(err)
+		}
+	}
+	if err := s.offGone(ctx, f); err != nil {
+		return stopped(err)
 	}
 	old := s.man.Files[name]
 	s.man.Files[name] = f
@@ -455,31 +507,58 @@ func (s *Store) Put(ctx context.Context, name string, r io.Reader) error {
 	return nil
 }
 
+// offGone rebuilds what f has on machines that stopped offering storage
+// while it went up (Reconcile saw only the files in the list). Callers
+// hold s.mu.
+func (s *Store) offGone(ctx context.Context, f *File) error {
+	for si := range f.Segments {
+		sg := &f.Segments[si]
+		var gone []int
+		for pi, p := range sg.Pieces {
+			if !slices.Contains(s.Nodes, p.Node) {
+				gone = append(gone, pi)
+			}
+		}
+		if len(gone) == 0 {
+			continue
+		}
+		if len(sg.Pieces)-len(gone) < sg.K {
+			return errors.New("too many storage machines left while it went up")
+		}
+		if _, err := s.repair(ctx, sg, gone); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func segAD(seg int) []byte {
 	ad := make([]byte, 8)
 	binary.BigEndian.PutUint64(ad, uint64(seg))
 	return ad
 }
 
-func (s *Store) putSegment(ctx context.Context, key []byte, seg int, plain []byte) (Segment, error) {
+// putSegment stores one segment on nodes, k pieces and m parity. It needs no
+// lock. On an error the segment holds the pieces that did go up.
+func (s *Store) putSegment(ctx context.Context, key []byte, seg int, plain []byte, nodes []string, k, m int) (Segment, error) {
 	a, _ := chacha20poly1305.NewX(key)
 	nonce := make([]byte, a.NonceSize())
 	rand.Read(nonce)
 	// The segment number is bound in, so segments can't be reordered.
 	ct := a.Seal(nonce, nonce, plain, segAD(seg))
-	data := split(ct, s.K)
-	parity, err := Encode(data, s.M)
+	data := split(ct, k)
+	parity, err := Encode(data, m)
 	if err != nil {
 		return Segment{}, err
 	}
 	shards := append(data, parity...)
-	nodes := s.place(len(shards), seg, nil)
-	sg := Segment{CipherLen: len(ct), K: s.K}
+	on := place(nodes, len(shards), seg, nil)
+	sg := Segment{CipherLen: len(ct), K: k}
 	for i, sh := range shards {
-		if err := s.put(ctx, nodes[i], sh); err != nil {
-			return Segment{}, fmt.Errorf("zk: storing a piece: %w", err)
+		if err := s.put(ctx, on[i], sh); err != nil {
+			return sg, fmt.Errorf("zk: storing a piece: %w", err)
 		}
-		sg.Pieces = append(sg.Pieces, Piece{Hash: hashOf(sh), Node: nodes[i], Proofs: makeProofs(sh)})
+		sg.Pieces = append(sg.Pieces, Piece{Hash: hashOf(sh), Node: on[i], Proofs: makeProofs(sh)})
 	}
 	return sg, nil
 }
@@ -610,6 +689,7 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 	}
 	files, dirs := s.snapshot()
 	var gone []*File
+	goneUnder := "" // a folder: what's still going up into it stops
 	if f, ok := s.man.Files[name]; ok {
 		delete(s.man.Files, name)
 		gone = append(gone, f)
@@ -626,12 +706,18 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 				delete(s.man.Dirs, n)
 			}
 		}
+		goneUnder = pre
 	} else {
 		return fmt.Errorf("zk: no file %q", name)
 	}
 	if err := s.saveManifest(ctx); err != nil {
 		s.restore(files, dirs)
 		return err
+	}
+	for u := range s.going {
+		if goneUnder != "" && strings.HasPrefix(u.name, goneUnder) {
+			u.gone = true
+		}
 	}
 	for _, f := range gone {
 		s.deletePieces(ctx, f)
@@ -814,7 +900,7 @@ func (s *Store) repair(ctx context.Context, sg *Segment, failed []int) (int, err
 		var lastErr error
 		// Nodes holding none of this segment first; if none of those works,
 		// any node (less spread beats a lost piece).
-		cands := append(s.place(len(s.Nodes), i, used), s.Nodes...)
+		cands := append(place(s.Nodes, len(s.Nodes), i, used), s.Nodes...)
 		for _, n := range cands {
 			if n == sg.Pieces[i].Node && len(s.Nodes) > 1 {
 				continue // the node that lost it

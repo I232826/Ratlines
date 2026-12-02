@@ -49,6 +49,11 @@ func (s *Store) isDir(p string) bool {
 			return true
 		}
 	}
+	for u := range s.going { // something is on its way into it
+		if !u.gone && strings.HasPrefix(u.name, pre) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -159,6 +164,14 @@ func (s *Store) Move(ctx context.Context, from, to string) error {
 	if err := s.saveManifest(ctx); err != nil {
 		s.restore(f, d)
 		return err
+	}
+	// What's still going up into it (or replacing it) goes along.
+	for u := range s.going {
+		if u.name == from {
+			u.name = to
+		} else if rest, ok := strings.CutPrefix(u.name, from+"/"); ok {
+			u.name = to + "/" + rest
+		}
 	}
 	return nil
 }
