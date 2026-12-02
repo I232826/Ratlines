@@ -401,7 +401,8 @@ type PeerStatus struct {
 	Endpoint      string    `json:"endpoint,omitempty"`
 	Relayed       bool      `json:"relayed"`
 	LastHandshake time.Time `json:"last_handshake,omitzero"`
-	Online        bool      `json:"online"` // handshake within the live-session window
+	Online        bool      `json:"online"`          // handshake within the live-session window
+	Quiet         bool      `json:"quiet,omitempty"` // whether it's on isn't shown
 	RxBytes       int64     `json:"rx_bytes"`
 	TxBytes       int64     `json:"tx_bytes"`
 }
@@ -456,7 +457,7 @@ func (n *Node) Status() Status {
 	now := time.Now()
 	for _, p := range cur {
 		d := byKey[p.PublicKey.String()]
-		ps := PeerStatus{Name: d.Name, MeshIP: n.ToLocal(d.MeshIP), PublicKey: p.PublicKey.String(),
+		ps := PeerStatus{Quiet: d.Quiet, Name: d.Name, MeshIP: n.ToLocal(d.MeshIP), PublicKey: p.PublicKey.String(),
 			LastHandshake: p.LastHandshakeTime, RxBytes: p.ReceiveBytes, TxBytes: p.TransmitBytes}
 		if p.Endpoint != nil {
 			ps.Endpoint = p.Endpoint.String()

@@ -88,7 +88,7 @@ fun MeshScreen(vm: RatVM, onConnect: () -> Unit) {
                         }
                         if (peer.relayed) Chip("relayed")
                     }
-                    Dim(if (peer.online) "↓ ${size(peer.rx)}   ↑ ${size(peer.tx)}" else if (peer.lastHandshake != null) "last seen ${ago(peer.lastHandshake)}" else "never connected")
+                    Dim(if (peer.online) "↓ ${size(peer.rx)}   ↑ ${size(peer.tx)}" else if (peer.quiet) "" else if (peer.lastHandshake != null) "last seen ${ago(peer.lastHandshake)}" else "never connected")
                 }
             }
         }

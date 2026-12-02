@@ -658,7 +658,7 @@ func main() {
 	// Devices that are switched off stay listed, as last seen.
 	seen := agent.NewSeenBook(n, dir)
 	go seen.Run(ctx)
-	api.Seen = seen.All
+	api.Seen, api.Forget = seen.All, seen.Forget
 	machine := &agent.Machine{Dir: dir, CertPath: *certFile, P2PPath: *p2pConf, Owner: *ctlOwner, RunDir: filepath.Dir(controlSocket(dir, *ctlSocket)), N: n, Logger: logger,
 		Exit: func() { logger.Info("restarting: the service starts the agent again"); os.Exit(75) }}
 	releaseKey, _ := update.ReleaseKey() // none: it says so when asked
@@ -814,8 +814,7 @@ func main() {
 				if offers != nil {
 					offers.CoOwners, offers.Suspended = co.Members, co.CutOff
 				}
-				co.API = api.Handler()
-				co.Start(ctx)
+				co.API, co.Exit = api.Handler(), machine.Exit
 			}
 			sib.Manage, api.Remote = api.Handler(), sib.ManageRemote
 			sib.ShareRaw("/v1/sibling/agent", agent.ServeAgent)
@@ -852,6 +851,9 @@ func main() {
 			settings := &agent.Settings{Dir: dir, Siblings: sib}
 			go settings.Run(ctx)
 			api.Settings = settings
+			if rt != nil {
+				go settings.KeepQuiet(ctx, rt.Gossip(), rt.Config.Roles, rt.Config.IsMeetingPoint())
+			}
 			(&agent.ExitService{Offers: offers, Siblings: sib}).Start()
 			// A new cloud key when one of the owner's devices is gone.
 			zkapi, _ := api.ZK.(*agent.ZKAPI)
@@ -895,6 +897,10 @@ func main() {
 						logger.Info("your private cloud has a new key", "because", device)
 					}
 				}
+			}
+			if coOwn != nil {
+				coOwn.Invites, coOwn.Gone = inv, api.DeviceGone
+				coOwn.Start(ctx)
 			}
 			ways = &agent.Ways{N: n, Settings: settings, Offers: offers, Peer: peer, Logger: logger}
 			api.ExitCandidates = ways.Candidates

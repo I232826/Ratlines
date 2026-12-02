@@ -27,7 +27,7 @@ data class Identity(
     val bluetooth: Boolean = false,
 )
 
-data class Peer(val name: String, val meshIp: String, val endpoint: String, val online: Boolean, val relayed: Boolean, val rx: Long, val tx: Long, val lastHandshake: String?)
+data class Peer(val name: String, val meshIp: String, val endpoint: String, val online: Boolean, val relayed: Boolean, val rx: Long, val tx: Long, val lastHandshake: String?, val quiet: Boolean = false)
 data class Status(val name: String, val meshIp: String, val roles: List<String>, val mode: String, val lastSync: String?, val lastError: String?, val cutOff: String?, val peers: List<Peer>, val hasChat: Boolean, val hasAdmin: Boolean, val communityAlerts: Boolean = false)
 data class LostDevice(val name: String, val reportedBy: String, val at: String, val reporting: Boolean)
 data class AlertItem(val id: String, val device: String, val ownerName: String, val message: String, val at: String, val mine: Boolean)
@@ -522,6 +522,38 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         loadContainers()
     }
 
+    /** Takes a device that's off out of the list (it's back when it's seen again). */
+    fun forget(name: String, done: () -> Unit) = act {
+        val (code, body) = io { Core.api("DELETE", "/seen/${enc(name)}") }
+        if (code >= 300) throw Core.Error(body.toString())
+        done()
+        loadMachines()
+    }
+
+    // --- the network's inventory
+
+    private val _inventory = MutableStateFlow<List<JSONObject>>(emptyList())
+    val inventory: StateFlow<List<JSONObject>> = _inventory.asStateFlow()
+
+    fun loadInventory() = act(busy = false) {
+        val (code, body) = runCatching { io { Core.api("GET", "/inventory") } }.getOrElse { 0 to null }
+        if (code == 200) _inventory.value = (body as? JSONArray).objects()
+    }
+
+    fun saveItem(item: JSONObject, done: () -> Unit) = act {
+        val (code, body) = io { Core.api("POST", "/inventory", item) }
+        if (code >= 300) throw Core.Error(body.toString())
+        done()
+        loadInventory()
+    }
+
+    fun removeItem(id: String, done: () -> Unit) = act {
+        val (code, body) = io { Core.api("DELETE", "/inventory/${enc(id)}") }
+        if (code >= 300) throw Core.Error(body.toString())
+        done()
+        loadInventory()
+    }
+
     fun joinLine(resource: String) = act {
         val (code, body) = io { Core.api("POST", "/bookings", JSONObject().put("resource", resource).put("line", true)) }
         if (code != 200) notify(body?.toString() ?: "couldn't get in line") else notify("You're in line")
@@ -707,7 +739,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         cutOff = o.optString("cut_off").ifEmpty { null },
         peers = o.optJSONArray("peers").objects().map {
             Peer(it.optString("name"), it.optString("mesh_ip"), it.optString("endpoint"), it.optBoolean("online"), it.optBoolean("relayed"),
-                it.optLong("rx_bytes"), it.optLong("tx_bytes"), it.optString("last_handshake").ifEmpty { null })
+                it.optLong("rx_bytes"), it.optLong("tx_bytes"), it.optString("last_handshake").ifEmpty { null }, it.optBoolean("quiet"))
         },
         hasChat = o.optBoolean("has_chat"),
         communityAlerts = o.optJSONObject("profile")?.optBoolean("community_alerts") == true,

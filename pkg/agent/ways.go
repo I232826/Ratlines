@@ -19,6 +19,7 @@ import (
 
 	"github.com/I232826/Ratlines/pkg/cert"
 	"github.com/I232826/Ratlines/pkg/node"
+	"github.com/I232826/Ratlines/pkg/p2p"
 	"github.com/I232826/Ratlines/pkg/roles"
 )
 
@@ -32,7 +33,10 @@ import (
 type OwnerSettings struct {
 	// Exits, in order: device names (the owner's own, or others' that
 	// share an exit with them).
-	Exits   []string  `json:"exits"`
+	Exits []string `json:"exits"`
+	// Quiet: others aren't shown whether the owner's devices are on
+	// (servers and meeting points are there for others: they're shown).
+	Quiet   bool      `json:"quiet,omitempty"`
 	Updated time.Time `json:"updated"`
 }
 
@@ -345,11 +349,26 @@ func (w *Ways) Candidates() any {
 func (s *Settings) View() any { return s.Get() }
 
 func (s *Settings) Update(raw json.RawMessage) error {
-	var o OwnerSettings
+	o := s.Get() // what isn't named stays
 	if err := json.Unmarshal(raw, &o); err != nil {
 		return err
 	}
 	return s.Set(o)
+}
+
+// KeepQuiet has this device go by the owner's Quiet setting.
+func (s *Settings) KeepQuiet(ctx context.Context, g *p2p.Gossip, rs []string, meeting bool) {
+	if g == nil {
+		return
+	}
+	shown := meeting || slices.Contains(rs, "server")
+	for {
+		g.SetQuiet(s.Get().Quiet && !shown)
+		sleepCtx(ctx, 5*time.Second)
+		if ctx.Err() != nil {
+			return
+		}
+	}
 }
 
 // SetWayGrant announces (host non-empty) or ends the tunnel between this

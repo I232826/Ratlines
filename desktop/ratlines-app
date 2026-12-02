@@ -3285,7 +3285,7 @@ class MachinesPage(Page):
         who = "This device" if d.get("self") else "Yours" if d.get("mine") else owner_name(d.get("owner")) if d.get("owner") else "The network's own"
         if d.get("quarantined"):
             who += " · quarantined"
-        elif not online:
+        elif not online and not d.get("quiet"):
             who += " · last seen " + ago(d["last_seen"]) if d.get("last_seen") else " · offline"
         box.append(label(who, ("dim",)))
         uses = self.my_uses() if d.get("self") else d.get("gives") or []
@@ -3358,8 +3358,15 @@ class MachinesPage(Page):
     def fill_machine(self, d, body, refresh):
         on = self.online().get(d["name"])
         facts = ["this device" if d.get("self") else "yours" if d.get("mine") else (owner_name(d.get("owner")) + "'s") if d.get("owner") else "the network's own",
-                 "online" if on else ("last seen " + ago(d["last_seen"]) if d.get("last_seen") else "offline"), d.get("mesh_ip") or ""]
+                 "" if d.get("quiet") else "online" if on else ("last seen " + ago(d["last_seen"]) if d.get("last_seen") else "offline"), d.get("mesh_ip") or ""]
         body.append(label(" · ".join(f for f in facts if f), ("dim",)))
+        if d.get("offline"):
+            b = pill_button("Remove from the list")
+            b.set_halign(Gtk.Align.START)
+            b.connect("clicked", lambda *_: run(lambda: agent("DELETE", "/seen/" + urllib.parse.quote(d["name"], safe="")),
+                                                lambda _r: (self.win.toast(f"{d['name']} is off the list until it's back"), self.nav.pop(), self.refresh_list_only()),
+                                                lambda m, _s: self.win.toast(m)))
+            body.append(b)
         if d.get("self"):
             self.fill_this(d, body, refresh)
         elif d.get("mine"):
@@ -4767,6 +4774,15 @@ class IdentityPage(Page):
             box.append(lst)
             if not order:
                 box.append(label("None picked: a container goes out through the device you made it on.", ("dim",), wrap=True))
+            quiet = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            quiet.add_css_class("boxed-list")
+            row = Adw.SwitchRow(title="Don't show others when your devices are on",
+                                subtitle="For all your devices but servers and meeting points. Yours see each other as ever.")
+            row.set_active(bool(st.get("quiet")))
+            row.connect("notify::active", lambda r, _p: run(lambda: agent("PUT", "/owner/settings", {"quiet": r.get_active()}), lambda _r: load(),
+                                                            lambda m, _s: self.win.toast(m)))
+            quiet.append(row)
+            box.append(quiet)
 
         def load():
             run(lambda: agent("GET", "/owner/settings"), show, lambda *_: None)
@@ -5625,6 +5641,8 @@ class CoOwnedPage(Page):
             people.append(Adw.ActionRow(title=GLib.markup_escape_text(self.who(st, ch["neutral"])), subtitle="settles disputes"))
         c.append(people)
         c.append(label(" · ".join(f"{p['kind']}: {p['spec']}" + (f" ({p['condition']})" if p.get("condition") else "") for p in st.get("parts") or ch["parts"]), ("dim",), wrap=True))
+        if m.get("own") and active:
+            c.append(label("It takes an identity of its own now" + (": " + m["wait"] if m.get("wait") else ""), ("dim",), wrap=True))
         if not active:
             if any(f["owner"] == me for f in ch["founders"]) and not (st.get("signed") or {}).get(me):
                 b = pill_button("Sign", primary=True)
@@ -5827,10 +5845,11 @@ class CoOwnedPage(Page):
         me = next((d for d in devices if d.get("self")), {})
         c = card()
         c.append(label("Own a machine together", ("card-title",)))
-        c.append(label("The machine gets an identity of its own (set up with an invite). On it: allow it here. Then one of you founds it, and everyone signs.", ("dim",), wrap=True))
+        c.append(label("One of your devices, or a machine set up with an invite (allow it there first). One of you founds it, everyone signs. Your own device then takes an identity of its own; another of your computers has to be on.", ("dim",), wrap=True))
         row = Gtk.Box(spacing=8)
         b = pill_button("Found…", primary=True)
-        b.connect("clicked", lambda *_: self.found([d for d in devices if not d.get("self") and not d.get("mine") and not d.get("mobile") and not d.get("revoked")]))
+        b.connect("clicked", lambda *_: self.found([d for d in devices if not d.get("mobile") and not d.get("revoked") and not d.get("offline")
+                                                    and not any(m["device"] == d["name"] and m.get("state") for m in machines)]))
         row.append(b)
         if not any(m.get("here") for m in machines):
             a = pill_button("Allow it for this machine")
@@ -5844,7 +5863,8 @@ class CoOwnedPage(Page):
         if not devices or not self.names:
             self.win.toast("No machine here to found")
             return
-        dev = Adw.ComboRow(title="Machine", model=Gtk.StringList.new([d["name"] for d in devices]))
+        devices.sort(key=lambda d: (not (d.get("mine") or d.get("self")), d["name"]))
+        dev = Adw.ComboRow(title="Machine", model=Gtk.StringList.new([d["name"] + (" (yours)" if d.get("mine") or d.get("self") else "") for d in devices]))
         title = entry_row("What it's called")
         people = sorted(self.names.items(), key=lambda kv: kv[1])
         paid = [(o, n, entry_row(f"{n} paid (empty: not an owner)")) for o, n in people]
@@ -5857,9 +5877,132 @@ class CoOwnedPage(Page):
             if any(f["paid"] is None for f in founders):
                 self.win.toast("That isn't an amount")
                 return
-            self.step({"device": devices[dev.get_selected()]["name"]}, "found",
-                      {"title": title.get_text().strip(), "currency": "EUR", "neutral": people[neutral.get_selected()][0], "founders": founders, "parts": ps}, "Founded: now everyone signs")
+            d = devices[dev.get_selected()]
+            terms = ({"title": title.get_text().strip(), "currency": "EUR", "neutral": people[neutral.get_selected()][0], "founders": founders, "parts": ps})
+
+            def found():
+                self.step({"device": d["name"]}, "found", terms, "Founded: now everyone signs")
+            if not (d.get("mine") or d.get("self")):
+                found()
+                return
+            path = "/coown/open" if d.get("self") else "/machines/" + urllib.parse.quote(d["name"], safe="") + "/manage/coown/open"
+            run(lambda: agent("PUT", path, {"open": True, "own": True}), lambda _r: found(), lambda m, _s: self.win.toast(m))
         self.ask("Own a machine together", "Shares follow what each paid; votes count people.", [dev, title] + [r for _, _, r in paid] + [neutral] + parts, go, "Found")
+
+
+class InventoryPage(Page):
+    """The network's list of things: what people entered, on Ratlines or not."""
+    title, icon = "Inventory", "view-list-symbolic"
+    STATUS = ["in use", "spare", "lent", "broken"]
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.widget, self.box = page_scaffold("Inventory")
+        self.items, self.machines = [], []
+        bar = Gtk.Box(spacing=8)
+        self.search = Gtk.SearchEntry(placeholder_text="Search", hexpand=True)
+        self.search.connect("search-changed", lambda *_: self.draw())
+        bar.append(self.search)
+        self.status = Gtk.DropDown(model=Gtk.StringList.new(["Any status"] + self.STATUS))
+        self.status.connect("notify::selected", lambda *_: self.draw())
+        bar.append(self.status)
+        self.kinds = ["Any kind"]
+        self.kind = Gtk.DropDown(model=Gtk.StringList.new(self.kinds))
+        self.kind.connect("notify::selected", lambda *_: self.draw())
+        bar.append(self.kind)
+        b = pill_button("Add…", primary=True)
+        b.connect("clicked", lambda *_: self.edit({}))
+        bar.append(b)
+        self.box.append(bar)
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.box.append(self.body)
+
+    def refresh(self):
+        def load():
+            return agent("GET", "/inventory") or [], [d["name"] for d in agent("GET", "/devices") or [] if not d.get("revoked")]
+        run(load, self.show, self.fail)
+
+    def fail(self, msg, _status):
+        clear(self.body)
+        self.body.append(notice(msg, "warn"))
+
+    def show(self, r):
+        self.items, self.machines = r
+        kinds = ["Any kind"] + sorted({i["kind"] for i in self.items if i.get("kind")}, key=str.lower)
+        if kinds != self.kinds:
+            was = self.kinds[self.kind.get_selected()] if self.kind.get_selected() < len(self.kinds) else ""
+            self.kinds = kinds
+            self.kind.set_model(Gtk.StringList.new(kinds))
+            self.kind.set_selected(kinds.index(was) if was in kinds else 0)
+        self.draw()
+
+    def draw(self):
+        clear(self.body)
+        q = self.search.get_text().strip().lower()
+        st = self.STATUS[self.status.get_selected() - 1] if self.status.get_selected() else ""
+        kd = self.kinds[self.kind.get_selected()] if 0 < self.kind.get_selected() < len(self.kinds) else ""
+        shown = [i for i in self.items if (not st or i.get("status") == st) and (not kd or i.get("kind") == kd)
+                 and (not q or all(w in " ".join(str(i.get(k) or "") for k in ("name", "kind", "whose", "where", "lent_to", "notes", "machine", "status")).lower() for w in q.split()))]
+        if not shown:
+            self.body.append(label("Nothing here yet." if not self.items else "Nothing matches.", ("dim",)))
+            return
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for i in shown:
+            status = i.get("status") or ""
+            if status == "lent" and i.get("lent_to"):
+                status = "lent to " + i["lent_to"]
+            sub = " · ".join(x for x in (i.get("kind"), i.get("whose"), i.get("where"), status, i.get("machine") and "is " + i["machine"]) if x)
+            row = Adw.ActionRow(title=GLib.markup_escape_text(i["name"]), subtitle=GLib.markup_escape_text(sub + ("\n" + i["notes"] if i.get("notes") else "")))
+            row.set_subtitle_lines(3)
+            if i.get("mine"):
+                row.add_suffix(Gtk.Image(icon_name="document-edit-symbolic"))
+                row.set_activatable(True)
+                row.connect("activated", lambda _r, i=i: self.edit(i))
+            else:
+                row.add_suffix(label(owner_name(i.get("by")), ("dim",)))
+            lst.append(row)
+        self.body.append(lst)
+
+    def edit(self, i):
+        name, kind, whose, where = entry_row("What", i.get("name") or ""), entry_row("Kind", i.get("kind") or ""), entry_row("Whose", i.get("whose") or ""), entry_row("Where", i.get("where") or "")
+        st = Adw.ComboRow(title="Status", model=Gtk.StringList.new(["–"] + self.STATUS))
+        st.set_selected(self.STATUS.index(i["status"]) + 1 if i.get("status") in self.STATUS else 0)
+        lent = entry_row("Lent to", i.get("lent_to") or "")
+        notes = entry_row("Notes", i.get("notes") or "")
+        names = ["none"] + self.machines + ([i["machine"]] if i.get("machine") and i["machine"] not in self.machines else [])
+        mach = Adw.ComboRow(title="Ratlines machine", model=Gtk.StringList.new(names))
+        mach.set_selected(names.index(i["machine"]) if i.get("machine") in names else 0)
+
+        def lent_shown(*_):
+            lent.set_visible(st.get_selected() == self.STATUS.index("lent") + 1)
+        st.connect("notify::selected", lent_shown)
+        lent_shown()
+        dlg = Adw.AlertDialog(heading="Change" if i.get("id") else "Add to the inventory")
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        for r in (name, kind, whose, where, st, lent, mach, notes):
+            lst.append(r)
+        sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=440)
+        sw.set_child(lst)
+        dlg.set_extra_child(sw)
+        dlg.add_response("cancel", "Cancel")
+        if i.get("id"):
+            dlg.add_response("remove", "Remove")
+            dlg.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.add_response("save", "Save")
+        dlg.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+
+        def go(_d, r):
+            if r == "remove":
+                run(lambda: agent("DELETE", "/inventory/" + urllib.parse.quote(i["id"], safe="")), lambda _r: self.refresh(), lambda m, _s: self.win.toast(m))
+            elif r == "save":
+                it = {"id": i.get("id") or "", "name": name.get_text(), "kind": kind.get_text(), "whose": whose.get_text(), "where": where.get_text(),
+                      "status": self.STATUS[st.get_selected() - 1] if st.get_selected() else "", "lent_to": lent.get_text(), "notes": notes.get_text(),
+                      "machine": names[mach.get_selected()] if mach.get_selected() else ""}
+                run(lambda: agent("POST", "/inventory", it), lambda _r: self.refresh(), lambda m, _s: self.win.toast(m))
+        dlg.connect("response", go)
+        dlg.present(self.win)
 
 
 class AdminPage(Page):
@@ -6211,7 +6354,7 @@ class Window(Adw.ApplicationWindow):
         self.status = None
         self.toasts = Adw.ToastOverlay()
 
-        self.pages = [MachinesPage(self), NetworksPage(self), FilesPage(self), ChatPage(self), CoOwnedPage(self), IdentityPage(self), AdminPage(self), SettingsPage(self)]
+        self.pages = [MachinesPage(self), NetworksPage(self), FilesPage(self), ChatPage(self), CoOwnedPage(self), InventoryPage(self), IdentityPage(self), AdminPage(self), SettingsPage(self)]
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         # When someone last pressed, clicked or scrolled here.
         self.last_input = 0.0

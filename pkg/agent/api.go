@@ -29,6 +29,7 @@ func NewAPI(n *node.Node, src coord.Source, rt *P2PRuntime) *agentapi.Server {
 	default:
 		if rt != nil {
 			api.Mode, api.Chat, api.Safety = "p2p", rt.chat, p2pSafety{rt.gossip}
+			api.Inventory = rt.inventory
 			g := rt.gossip
 			api.Private = rt.Config.Private != ""
 			// Leaving the network: this device revokes itself there (the rest
@@ -75,8 +76,8 @@ func NewAPI(n *node.Node, src coord.Source, rt *P2PRuntime) *agentapi.Server {
 
 // SecretFiles are what a panic destroys: everything that lets this
 // device act as itself, plus its chat history.
-var SecretFiles = []string{"private.key", "signing.key", "device.cert", "p2p_host.key", "chat.json", "known-peers.json", "devices.json",
-	"owner.key", "zk.key", "zk.root", "guardians.json", "tpm.key"}
+var SecretFiles = []string{"private.key", "signing.key", "device.cert", "p2p_host.key", "chat.json", "inventory.json", "known-peers.json", "devices.json",
+	"owner.key", "cloud.key", "seal.key", "onion.key", "zk.key", "zk.root", "guardians.json", "tpm.key"}
 
 // SecretDirs are removed whole (guardian shares from older versions).
 var SecretDirs = []string{"guardian"}

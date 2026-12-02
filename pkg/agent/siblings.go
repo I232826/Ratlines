@@ -73,7 +73,7 @@ func manageable(method, path string) bool {
 	// roles), restart, update, further networks.
 	case method == http.MethodGet && (path == "/machine" || path == "/autopanic" || path == "/update"):
 		return true
-	case method == http.MethodPut && (path == "/machine/autopanic" || path == "/machine/cert"):
+	case method == http.MethodPut && (path == "/machine/autopanic" || path == "/machine/cert" || path == "/coown/open"):
 		return true
 	case method == http.MethodPost && slices.Contains([]string{"/machine/restart", "/machine/update", "/update", "/machine/networks", "/machine/networks/keys"}, path):
 		return true

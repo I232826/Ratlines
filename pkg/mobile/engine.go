@@ -799,7 +799,7 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 	api := agent.NewAPI(s.node, s.src, s.rt)
 	seen := agent.NewSeenBook(s.node, e.dir) // switched-off devices stay listed
 	go seen.Run(s.ctx)
-	api.Seen = seen.All
+	api.Seen, api.Forget = seen.All, seen.Forget
 	api.AfterPanic = func() { e.afterPanic(api.Mode) }
 	api.Netshares = func() any { return agent.Netshares(s.node, s.cfg.Exit) }
 	res := agent.NewResources(s.ctx, s.node, s.src, e.dir)
@@ -837,6 +837,9 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 			// the owner's stationary machines holds it.
 			go (&agent.OwnerKeys{Dir: e.dir, N: s.node, Siblings: sib, Peer: peer, Anchors: anchors, Logger: e.logger}).RunMobile(s.ctx)
 			api.Settings = settings
+			if s.rt != nil {
+				go settings.KeepQuiet(s.ctx, s.rt.Gossip(), nil, false)
+			}
 			// The owner's stationary machines set this phone up too: its
 			// autopanic rules, name and roles (siblings.go: manageable).
 			m := &agent.Machine{Dir: e.dir, CertPath: filepath.Join(e.dir, "device.cert"), N: s.node, Peer: peer,

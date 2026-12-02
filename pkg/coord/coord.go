@@ -53,6 +53,8 @@ type Device struct {
 	// Mobile: a phone, tablet or laptop (from its certificate). It never
 	// configures its owner's other machines.
 	Mobile bool `json:"mobile,omitempty"`
+	// Quiet: its owner doesn't show others whether it's on.
+	Quiet bool `json:"quiet,omitempty"`
 	// Network is the federated network a device belongs to (federation.go);
 	// in views, local devices carry this network's name.
 	Network string `json:"network,omitempty"`

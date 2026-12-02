@@ -60,11 +60,11 @@ func (b *SeenBook) Note() {
 			s = SeenDevice{} // the name went to another device
 		}
 		s.Name, s.PublicKey, s.MeshIP, s.Roles = d.Name, d.PublicKey, d.MeshIP, d.Roles
-		s.Owner, s.OwnerName, s.Mobile = d.Owner, d.OwnerName, d.Mobile
+		s.Owner, s.OwnerName, s.Mobile, s.Quiet = d.Owner, d.OwnerName, d.Mobile, d.Quiet
 		if t := hs[d.Name]; t.After(s.LastSeen) {
 			s.LastSeen = t
 		}
-		if old, ok := b.got[d.Name]; !ok || old.LastSeen != s.LastSeen || old.MeshIP != s.MeshIP || old.Owner != s.Owner {
+		if old, ok := b.got[d.Name]; !ok || old.LastSeen != s.LastSeen || old.MeshIP != s.MeshIP || old.Quiet != s.Quiet || old.Owner != s.Owner {
 			changed = true
 		}
 		b.got[d.Name] = s
@@ -76,12 +76,33 @@ func (b *SeenBook) Note() {
 		}
 	}
 	if changed {
-		raw, _ := json.MarshalIndent(b.got, "", "  ")
-		tmp := b.Path + ".new"
-		if os.WriteFile(tmp, raw, 0o600) == nil {
-			os.Rename(tmp, b.Path)
-		}
+		b.save()
 	}
+}
+
+func (b *SeenBook) save() error {
+	raw, _ := json.MarshalIndent(b.got, "", "  ")
+	tmp := b.Path + ".new"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, b.Path)
+}
+
+// Forget takes a device that's off out of the list. It's back when it's
+// seen again.
+func (b *SeenBook) Forget(name string) error {
+	if _, on := b.N.Network().Device(name); on {
+		return fmt.Errorf("%s is in the network now", name)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.load()
+	if _, ok := b.got[name]; !ok {
+		return fmt.Errorf("no device called %s in the list", name)
+	}
+	delete(b.got, name)
+	return b.save()
 }
 
 // All is every device remembered.

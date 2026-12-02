@@ -97,6 +97,7 @@ func BuildPeers(n coord.Network, self string, opts PeerOptions) ([]mesh.Peer, er
 			PublicKey:  key,
 			Endpoint:   endpoint,
 			AllowedIPs: extra,
+			Quiet:      (me.Quiet || d.Quiet) && (me.Owner == "" || me.Owner != d.Owner),
 		})
 	}
 	// Handed-out configs for shares this device is the gateway for: plain

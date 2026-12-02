@@ -125,6 +125,9 @@ func Sign(op Op, deviceCert cert.Certificate, signer *cert.SigningIdentity) (cer
 type Validator struct {
 	Anchors cert.TrustAnchors
 	Policy  roles.Policy
+	// NoDelete takes messages and keys only: nobody deletes another's, or
+	// changes the room.
+	NoDelete bool
 }
 
 // Check verifies a signed operation and returns it parsed. It checks
@@ -145,6 +148,9 @@ func (v Validator) Check(sr cert.SignedRecord) (Op, error) {
 	}
 	g := v.Policy.Resolve(sr.Cert.Roles)
 
+	if v.NoDelete && (op.Kind == KindDelete || op.Kind == KindRoom) {
+		return op, fmt.Errorf("chat: that isn't taken here")
+	}
 	switch op.Kind {
 	case KindMessage:
 		if !strings.HasPrefix(op.ID, op.Author+"/") || len(op.ID) > MaxNameLen+40 {

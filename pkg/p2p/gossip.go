@@ -71,6 +71,8 @@ type Record struct {
 	P2PAddrs []string `json:"p2p_addrs,omitempty"`
 	// MeetingPoint: others find the network through this device.
 	MeetingPoint bool `json:"meeting_point,omitempty"`
+	// Quiet: its owner doesn't show others whether it's on.
+	Quiet bool `json:"quiet,omitempty"`
 	// ListenPort is the device's WireGuard port and LocalEndpoints its
 	// LAN addresses. Without -advertise, peers combine the port with the
 	// IP they see this device's libp2p connection come from (its NAT's
@@ -102,6 +104,7 @@ func (r Record) Device() coord.Device {
 
 		LocalEndpoints: r.LocalEndpoints,
 		MeetingPoint:   r.MeetingPoint,
+		Quiet:          r.Quiet,
 	}
 }
 
@@ -652,6 +655,17 @@ func (g *Gossip) Upkeep() map[string]energy.Statement {
 		}
 	}
 	return out
+}
+
+// SetQuiet says whether others are shown that this device is on.
+func (g *Gossip) SetQuiet(on bool) {
+	g.mu.Lock()
+	same := g.self.Quiet == on
+	g.self.Quiet = on
+	g.mu.Unlock()
+	if !same {
+		g.publishSoon()
+	}
 }
 
 // SetEndpoint updates the endpoint this device advertises.

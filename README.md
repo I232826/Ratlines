@@ -1103,8 +1103,25 @@ does nothing to itself they didn't decide.
   that its TPM was a real one when it was sealed. A backup that reads the
   key files breaks it.
 
+- **One of your own devices**: found it as it is (*Co-owned* → *Found…*);
+  nothing changes until everyone signed. Then it takes an identity of its
+  own: another stationary machine of yours has to be on and hold your
+  identity, and replaces your owner key and cloud key, which it knew. It
+  keeps its keys and its place in the network, and leaves your private one
+  and any others. Not for mobile devices, nor the one with the network's
+  root key (it started the network).
+
 Steps are signed on stationary machines. `testnet/run-coown.sh`,
 `testnet/run-stolen.sh` and `testnet/run-seal.sh` (with swtpm) cover it.
+
+## The inventory
+
+A list of things for the whole network: devices, parts, tools, whatever
+people enter, on Ratlines or not (what, kind, whose, where, in use / spare
+/ lent / broken, notes; a Ratlines machine can be named). Nothing reports
+to it by itself. Everyone sees it and enters things, each changes their
+own. It's kept on every device, encrypted like chat. Desktop: *Inventory*;
+phone: Machines → Inventory. Without a coordinator.
 
 ## Keys sealed by the TPM
 
@@ -1232,6 +1249,15 @@ certifies the next one.
   network's shared key isn't replaced: a lost device can still listen to
   what your devices announce there (names, addresses, offers), not act as
   one of them.
+
+### Whether your devices are on
+
+*Identity → Don't show others when your devices are on*: other people's
+apps don't show it, and the tunnels between your devices and theirs aren't
+kept up without use (no keepalive). Servers, meeting points and co-owned
+machines are shown as ever. Your devices still announce themselves to the
+network (that's how they're found), so it isn't hidden from someone who
+looks at that. A device that's off can be taken off the list on its page.
 
 ### Take devices with you
 

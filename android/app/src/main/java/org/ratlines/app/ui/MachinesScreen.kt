@@ -55,6 +55,7 @@ fun MachinesScreen(vm: RatVM) {
     when {
         more == "devices" -> { BackHandler { more = null }; Column { Back("Machines") { more = null }; DevicesScreen(vm) } }
         more == "sharing" -> { BackHandler { more = null }; Column { Back("Machines") { more = null }; ShareScreen(vm) } }
+        more == "inventory" -> { BackHandler { more = null }; Column { Back("Machines") { more = null }; InventoryScreen(vm) } }
         open != null -> { BackHandler { open = null }; MachineScreen(vm, open!!) { open = null } }
         else -> SwipeRefresh({ vm.loadMachines() }) { LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { Text("Machines", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 16.dp)) }
@@ -66,6 +67,7 @@ fun MachinesScreen(vm: RatVM) {
             items(others, key = { "o" + it.optString("name") }) { d -> MachineCard(d, resources) { open = d.optString("name") } }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                    Secondary("Inventory", { more = "inventory" })
                     Secondary("Lost devices", { more = "devices" })
                     Secondary("Credit & hidden services", { more = "sharing" })
                 }
@@ -153,6 +155,7 @@ fun MachineScreen(vm: RatVM, name: String, back: () -> Unit) {
             Text(name, style = MaterialTheme.typography.headlineMedium)
             Dim(listOfNotNull(if (d.optBoolean("mine")) "yours" else d.optString("owner").substringBefore(" #").ifEmpty { null }?.let { "$it's" }, d.optString("mesh_ip").ifEmpty { null }).joinToString(" · "))
         }
+        if (d.optBoolean("offline")) item { Secondary("Remove from the list", { vm.forget(name) { back() } }) }
         if (d.optBoolean("mine") && !d.optBoolean("self")) item {
             Dim("What it offers is set up from one of your computers. Your machines don't take that from phones, so a lost phone can't change them.")
         }

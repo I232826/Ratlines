@@ -24,6 +24,9 @@ type Peer struct {
 	// DialIn: a handed-out config that only ever dials in (no device to
 	// reach, so nothing to relay to).
 	DialIn bool
+	// Quiet: nothing is sent to it without need (no keepalive), so being
+	// on doesn't show.
+	Quiet bool
 }
 
 // DeviceConfig is the desired state of this device's local WireGuard
@@ -56,6 +59,9 @@ func BuildWGConfig(cfg DeviceConfig) (wgtypes.Config, error) {
 			return wgtypes.Config{}, fmt.Errorf("mesh: peer %d: at least one allowed IP is required", i)
 		}
 		keepalive := DefaultPersistentKeepalive
+		if p.Quiet {
+			keepalive = 0
+		}
 		peerConfigs = append(peerConfigs, wgtypes.PeerConfig{
 			PublicKey:                   p.PublicKey,
 			Endpoint:                    p.Endpoint,

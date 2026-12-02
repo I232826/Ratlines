@@ -39,6 +39,9 @@ import (
 // A node that was offline catches up on its next sync with anyone.
 const chatProtocol = protocol.ID("/ratlines/chat/1.0.0")
 
+// InventoryProtocol syncs the network's inventory, kept as chat is.
+const InventoryProtocol = protocol.ID("/ratlines/inventory/1.0.0")
+
 const (
 	chatSyncTimeout  = 30 * time.Second
 	chatMaxSyncBytes = 32 << 20
@@ -56,6 +59,8 @@ type ChatSyncConfig struct {
 	Policy     roles.Policy
 	Revoked    chat.Revoked
 	Interval   time.Duration
+	// Protocol is what it's spoken over (default: chat's).
+	Protocol protocol.ID
 	// Encryption: this device as a key holder, and the members it knows
 	// (from gossip). With Members nil, messages are sent in plaintext.
 	Self    chat.Member
@@ -83,8 +88,11 @@ func NewChatSync(ctx context.Context, n *Node, store *chat.Store, cfg ChatSyncCo
 	if cfg.Interval <= 0 {
 		cfg.Interval = DefaultChatSyncInterval
 	}
+	if cfg.Protocol == "" {
+		cfg.Protocol = chatProtocol
+	}
 	c := &ChatSync{node: n, store: store, cfg: cfg, logger: logger, kick: make(chan struct{}, 1), running: map[peer.ID]bool{}}
-	n.Host().SetStreamHandler(chatProtocol, c.handle)
+	n.Host().SetStreamHandler(cfg.Protocol, c.handle)
 	go c.loop(ctx)
 	return c
 }
@@ -217,7 +225,7 @@ func (c *ChatSync) syncWith(ctx context.Context, p peer.ID) {
 func (c *ChatSync) syncWithErr(ctx context.Context, p peer.ID) error {
 	ctx, cancel := context.WithTimeout(ctx, chatSyncTimeout)
 	defer cancel()
-	s, err := c.node.Host().NewStream(ctx, p, chatProtocol)
+	s, err := c.node.Host().NewStream(ctx, p, c.cfg.Protocol)
 	if err != nil {
 		return err // e.g. the peer doesn't run chat sync
 	}

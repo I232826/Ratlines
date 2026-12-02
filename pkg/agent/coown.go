@@ -54,6 +54,13 @@ type CoOwn struct {
 	// what's locked is the whole machine, with every network it's in.
 	Base, RunDir string
 
+	// Exit restarts the agent.
+	Exit func()
+	// Invites and Gone: this device's owner's side when another device of
+	// theirs becomes co-owned.
+	Invites *Invites
+	Gone    func(device, owner string)
+
 	keys    keyWatch
 	tpmGone int
 
@@ -69,8 +76,12 @@ type CoOwn struct {
 type coownLocal struct {
 	OpenUntil time.Time         `json:"open_until,omitzero"` // it may be founded until then
 	Done      map[string]string `json:"done,omitempty"`      // decisions carried out: "" or what went wrong
-	Rekeyed   bool              `json:"rekeyed,omitempty"`   // no copy of its key from before counts
-	Tries     int               `json:"tries,omitempty"`
+	// Own: it's its owner's own device still; it takes an identity of its
+	// own once everyone signed (coownown.go). Wait: what it waits for.
+	Own     bool   `json:"own,omitempty"`
+	Wait    string `json:"wait,omitempty"`
+	Rekeyed bool   `json:"rekeyed,omitempty"` // no copy of its key from before counts
+	Tries   int    `json:"tries,omitempty"`
 }
 
 // coownCopy is a co-owner's copy of a machine's list.
@@ -84,6 +95,8 @@ type coownCopy struct {
 	Seen    time.Time        `json:"seen"`
 	state   *coown.State     `json:"-"`
 	Cert    cert.Certificate `json:"cert"`
+	Own     bool             `json:"own,omitempty"`
+	Wait    string           `json:"wait,omitempty"`
 	// The last proof of its seal: when, and what was wrong ("": nothing).
 	Asked  time.Time `json:"-"`
 	Proved time.Time `json:"proved,omitzero"`
@@ -103,8 +116,12 @@ type CoOwned struct {
 	Need    map[string]string `json:"need,omitempty"` // by proposal
 	Overdue []string          `json:"overdue,omitempty"`
 	Done    map[string]string `json:"done,omitempty"`
-	Waiting int               `json:"waiting,omitempty"`
-	Refused []string          `json:"refused,omitempty"`
+	// Own: it's still someone's own device; Wait: what it waits for before
+	// it takes an identity of its own.
+	Own     bool     `json:"own,omitempty"`
+	Wait    string   `json:"wait,omitempty"`
+	Waiting int      `json:"waiting,omitempty"`
+	Refused []string `json:"refused,omitempty"`
 	// Alerts are about its seal; Sealed: "" (no), "tpm", or "watched" (no
 	// TPM: nothing proves it); Proved: when it last proved its state.
 	Alerts []SealAlert `json:"alerts,omitempty"`
@@ -124,6 +141,8 @@ type CoOwnCut struct {
 }
 
 type coownAnswer struct {
+	Own   bool              `json:"own,omitempty"`
+	Wait  string            `json:"wait,omitempty"`
 	Proof *tpmseal.Proof    `json:"proof,omitempty"`
 	Cert  *cert.Certificate `json:"cert,omitempty"`
 	List  []coown.Entry     `json:"list,omitempty"`
@@ -188,11 +207,14 @@ func (c *CoOwn) Start(ctx context.Context) {
 	c.Siblings.Open("/v1/open/coown/list/", func(from *cert.Certificate, _ string) (any, int) { return c.giveList(from) })
 	c.Siblings.Open("/v1/open/coown/op/", c.takeOp)
 	c.Siblings.Open("/v1/open/coown/prove/", c.prove)
+	c.startOwn()
 	c.Siblings.CoOwner, c.Siblings.CoOwns = c.Is, c.Owns
 	go func() {
 		t := time.NewTicker(10 * time.Second)
 		defer t.Stop()
 		for i := 0; ; i++ {
+			c.becomeOwn(ctx)
+			c.retire()
 			c.carryOut(ctx)
 			c.keepSeal()
 			c.keepRolls()
@@ -277,7 +299,7 @@ func (c *CoOwn) giveList(from *cert.Certificate) (any, int) {
 	if !involved(c.state, from.Owner) {
 		return coownAnswer{Error: "not a co-owner"}, http.StatusForbidden
 	}
-	return coownAnswer{Cert: c.Peer.DeviceCert(), List: c.list, Done: c.local.Done}, http.StatusOK
+	return coownAnswer{Cert: c.Peer.DeviceCert(), List: c.list, Done: c.local.Done, Own: c.local.Own, Wait: c.local.Wait}, http.StatusOK
 }
 
 func (c *CoOwn) takeOp(from *cert.Certificate, arg string) (any, int) {
@@ -316,8 +338,14 @@ func (c *CoOwn) take(op coown.Op) error {
 		switch {
 		case !c.state.Active && time.Now().After(c.local.OpenUntil):
 			return errors.New("on the machine itself, allow it to be co-owned first")
-		case slices.ContainsFunc(ch.Founders, func(f coown.Founder) bool { return f.Owner == me.Owner }) || ch.Neutral == me.Owner:
+		case c.local.Own && !slices.ContainsFunc(ch.Founders, func(f coown.Founder) bool { return f.Owner == me.Owner }):
+			return errors.New("its owner is one of those who own it then")
+		case !c.local.Own && (slices.ContainsFunc(ch.Founders, func(f coown.Founder) bool { return f.Owner == me.Owner }) || ch.Neutral == me.Owner):
 			return errors.New("the machine isn't one of its owners")
+		}
+		if c.local.Own {
+			at := time.Now()
+			return c.append(op, at)
 		}
 		var let []string
 		if c.read("invited-owners.json", &let) && len(let) > 0 {
@@ -329,7 +357,11 @@ func (c *CoOwn) take(op coown.Op) error {
 			}
 		}
 	}
-	at := time.Now()
+	return c.append(op, time.Now())
+}
+
+// append adds a step to the list, if the rules allow it. Callers hold c.mu.
+func (c *CoOwn) append(op coown.Op, at time.Time) error {
 	e := coown.Append(c.list, op, at, c.Signer)
 	if err := c.state.Apply(op, time.UnixMilli(e.At)); err != nil {
 		return err
@@ -372,7 +404,7 @@ type decidedKey struct{}
 const DecidedHeader = "X-Ratlines-Decided"
 
 // everyday are the changes co-owning leaves to whoever uses the machine.
-var everyday = []string{"/bookings", "/jobs", "/containers", "/play", "/rooms", "/autopanic/cancel", "/credits", "/coown"}
+var everyday = []string{"/bookings", "/jobs", "/containers", "/play", "/rooms", "/autopanic/cancel", "/credits", "/coown", "/seen", "/inventory"}
 
 // Guard refuses a change on a co-owned machine that nobody decided.
 func (c *CoOwn) Guard(r *http.Request) error {
@@ -417,7 +449,7 @@ func (c *CoOwn) carryOut(ctx context.Context) {
 			todo = append(todo, o)
 		}
 	}
-	rekey := c.state.Active && !c.local.Rekeyed && c.local.Tries < 10 && time.Since(c.tried) > time.Minute
+	rekey := c.state.Active && !c.local.Own && !c.local.Rekeyed && c.local.Tries < 10 && time.Since(c.tried) > time.Minute
 	c.mu.Unlock()
 	if rekey {
 		c.rekey(ctx)
@@ -512,12 +544,19 @@ func (c *CoOwn) note(id, result string) {
 }
 
 // Allow lets this machine be founded as co-owned for a day (on the machine).
-func (c *CoOwn) Allow(on bool) error {
+// (own: as its owner's own device, which takes an identity of its own.)
+func (c *CoOwn) Allow(on, own bool) error {
+	if on && own {
+		if err := c.canBecomeOwn(); err != nil {
+			return err
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.state.Active {
 		return errors.New("this machine is co-owned already")
 	}
+	c.local.Own, c.local.Wait = on && own, ""
 	c.local.OpenUntil = time.Time{}
 	if on {
 		c.local.OpenUntil = time.Now().Add(24 * time.Hour)
@@ -549,7 +588,7 @@ func (c *CoOwn) sync(ctx context.Context, all bool) {
 	}
 	nw := c.N.Network()
 	for _, d := range nw.Devices {
-		if d.Owner == "" || d.Owner == me.Owner || d.Mobile || d.MeshIP == "" || nw.IsCutOff(d.PublicKey) {
+		if d.Owner == "" || d.PublicKey == me.PublicKey || d.Mobile || d.MeshIP == "" || nw.IsCutOff(d.PublicKey) {
 			continue
 		}
 		c.mu.Lock()
@@ -597,6 +636,7 @@ func (c *CoOwn) keep(d coord.Device, a coownAnswer) {
 			return
 		}
 	}
+	m.Own, m.Wait = a.Own, a.Wait
 	m.Device, m.List, m.state, m.Cert, m.Seen = d.Name, a.List, s, *a.Cert, time.Now().UTC()
 	c.write("coown-known.json", c.known)
 }
@@ -664,15 +704,18 @@ func (c *CoOwn) Step(ctx context.Context, device, kind string, body json.RawMess
 	if !ok {
 		return nil, notThere(device, me.Owner, "no machine called "+device)
 	}
-	if d.Owner == me.Owner {
-		return nil, errors.New("that's your own machine: one to co-own has an identity of its own")
-	}
 	if len(body) == 0 {
 		body = json.RawMessage("null")
 	}
 	op, err := coown.NewOp(d.PublicKey, kind, body, time.Now(), *me, c.Signer)
 	if err != nil {
 		return nil, err
+	}
+	if d.PublicKey == me.PublicKey { // this very machine
+		if err := c.take(op); err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": op.ID(), "delivered": true}, nil
 	}
 	if d.MeshIP != "" {
 		err := c.deliver(ctx, d, op)
@@ -731,14 +774,14 @@ func (c *CoOwn) View() any {
 	defer c.mu.Unlock()
 	out := []CoOwned{}
 	if c.state.Charter != nil || now.Before(c.local.OpenUntil) {
-		v := CoOwned{Device: c.N.Status().Name, Machine: c.machine(), Here: true, Seen: now.UTC(), Me: me, Done: c.local.Done}
+		v := CoOwned{Device: c.N.Status().Name, Machine: c.machine(), Here: true, Seen: now.UTC(), Me: me, Done: c.local.Done, Own: c.local.Own, Wait: c.local.Wait}
 		if !c.state.Active {
 			v.Open = c.local.OpenUntil
 		}
 		out = append(out, fill(v, c.state))
 	}
 	for _, m := range c.known {
-		v := fill(CoOwned{Device: m.Device, Machine: m.Machine, Seen: m.Seen, Me: me, Waiting: len(m.Waiting), Refused: m.Refused, Proved: m.Proved}, m.state)
+		v := fill(CoOwned{Device: m.Device, Machine: m.Machine, Seen: m.Seen, Me: me, Waiting: len(m.Waiting), Refused: m.Refused, Proved: m.Proved, Own: m.Own, Wait: m.Wait}, m.state)
 		v.Cut = c.cutView(m, me)
 		v.Alerts = sealAlerts(m.Device, m.state, me, m.Bad, m.Proved, m.Seen, now)
 		out = append(out, v)

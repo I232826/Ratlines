@@ -216,6 +216,25 @@ func StartP2P(
 		Policy:     cfg.Policy,
 		Revoked:    gossip.IsCutOff,
 	}, logger)
+	// The network's inventory: a replica of its own, kept and encrypted as
+	// chat is.
+	inv, err := chat.NewStore(chat.Validator{Anchors: anchors, Policy: cfg.Policy, NoDelete: true}, filepath.Join(stateDir, "inventory.json"))
+	if err != nil {
+		_ = gossip.Close()
+		_ = host.Close()
+		return nil, nil, nil, err
+	}
+	inv.SetIdentity(id.PrivateKey)
+	invSync := p2p.NewChatSync(ctx, host, inv, p2p.ChatSyncConfig{
+		Self:       chat.SelfMember(deviceName, id.PrivateKey, deviceCert.Roles),
+		Members:    gossip.ChatMembers,
+		DeviceCert: deviceCert,
+		Signer:     signer,
+		Anchors:    anchors,
+		Policy:     cfg.Policy,
+		Revoked:    gossip.IsCutOff,
+		Protocol:   p2p.InventoryProtocol,
+	}, logger)
 	go gossip.RunWatchdog(ctx, 0)
 	logger.Info("chat ready", "ops", store.Len())
 
@@ -230,13 +249,14 @@ func StartP2P(
 	}
 	// The agent API (built once the node exists) serves these.
 	rt := &P2PRuntime{
-		Peer:    &coord.PeerSigner{Cert: deviceCert, Signer: signer},
-		Anchors: anchors,
-		Node:    host,
-		Config:  cfg,
-		gossip:  gossip,
-		bt:      bt,
-		chat:    p2pChat{store: store, sync: chatSync, self: chat.ViewerFor(cfg.Policy, deviceCert.Roles), revoked: gossip.IsCutOff, name: deviceCert.Name, owner: deviceCert.Owner},
+		Peer:      &coord.PeerSigner{Cert: deviceCert, Signer: signer},
+		Anchors:   anchors,
+		Node:      host,
+		Config:    cfg,
+		gossip:    gossip,
+		bt:        bt,
+		inventory: &Inventory{store: inv, sync: invSync, self: chat.ViewerFor(cfg.Policy, deviceCert.Roles), owner: deviceCert.Owner, name: deviceCert.OwnerName},
+		chat:      p2pChat{store: store, sync: chatSync, self: chat.ViewerFor(cfg.Policy, deviceCert.Roles), revoked: gossip.IsCutOff, name: deviceCert.Name, owner: deviceCert.Owner},
 	}
 
 	closeAll := func() error {
@@ -261,6 +281,8 @@ type P2PRuntime struct {
 	gossip *p2p.Gossip
 	bt     *p2p.BTSync
 	chat   p2pChat
+	// inventory is the network's list of things.
+	inventory *Inventory
 }
 
 // Gossip is the decentralized device directory.

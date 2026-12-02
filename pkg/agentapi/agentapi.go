@@ -88,6 +88,8 @@ type Device struct {
 	// switched off), and only this device remembers it.
 	LastSeen time.Time `json:"last_seen,omitzero"`
 	Offline  bool      `json:"offline,omitempty"`
+	// Quiet: its owner doesn't show others whether it's on.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // SeenDevice is a device as this one last saw it (pkg/agent: SeenBook).
@@ -99,6 +101,7 @@ type SeenDevice struct {
 	Owner     string    `json:"owner,omitempty"`
 	OwnerName string    `json:"owner_name,omitempty"`
 	Mobile    bool      `json:"mobile,omitempty"`
+	Quiet     bool      `json:"quiet,omitempty"`
 	LastSeen  time.Time `json:"last_seen,omitzero"`
 }
 
@@ -245,6 +248,8 @@ type Server struct {
 	// ExitCandidates the devices that could be one.
 	Settings       OwnerSettingsControl
 	ExitCandidates func() any
+	// Inventory is the network's list of things (nil: not here).
+	Inventory InventoryControl
 	// CoOwn is co-ownership (nil: not here); Guard refuses changes on a
 	// co-owned machine that nobody decided.
 	CoOwn CoOwnControl
@@ -255,6 +260,8 @@ type Server struct {
 	// Seen is every device this one remembers, with when it last saw it
 	// (nil: none kept).
 	Seen func() map[string]SeenDevice
+	// Forget takes a device that's off out of that list.
+	Forget func(name string) error
 	// KeyLock: the owner key on a mobile device signs only after its
 	// owner unlocked it (GET /identity/lock, POST /identity/unlock and
 	// /identity/lock). Nil: no lock here.
@@ -299,7 +306,14 @@ type MachineControl interface {
 type CoOwnControl interface {
 	View() any
 	Step(ctx context.Context, device, kind string, body json.RawMessage) (any, error)
-	Allow(on bool) error
+	Allow(on, own bool) error
+}
+
+// InventoryControl is the network's list of things (pkg/agent/inventory.go).
+type InventoryControl interface {
+	List() (any, error)
+	Put(item json.RawMessage) (any, error)
+	Remove(id string) error
 }
 
 // LostControl is lost mode, the owner's side: report a device lost,
@@ -465,6 +479,17 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		st := s.Node.Status()
+		// Whether a quiet device is on isn't shown, but to its owner.
+		nw := s.Node.Network()
+		me, _ := nw.Device(st.Name)
+		for i := range st.Peers {
+			p := &st.Peers[i]
+			if d, ok := nw.Device(p.Name); !ok || !d.Quiet || d.Owner != "" && d.Owner == me.Owner {
+				p.Quiet = false
+				continue
+			}
+			p.Online, p.LastHandshake, p.RxBytes, p.TxBytes = false, time.Time{}, 0, 0
+		}
 		var bt *Bluetooth
 		if s.Bluetooth != nil {
 			bt = s.Bluetooth()
@@ -1458,7 +1483,7 @@ func (s *Server) Handler() http.Handler {
 			out = append(out, Device{Name: d.Name, MeshIP: d.MeshIP, Roles: d.Roles, PublicKey: d.PublicKey, Endpoint: d.Endpoint,
 				Self: d.Name == self, Revoked: n.IsRevoked(d.PublicKey), Quarantined: n.IsQuarantined(d.PublicKey),
 				Owner: cert.Owner{ID: d.Owner, Name: d.OwnerName}.String(), Mine: d.Name == self || (d.Owner != "" && d.Owner == me.Owner),
-				Gives: gives(n, d, me), MeetingPoint: d.MeetingPoint, Mobile: d.Mobile})
+				Gives: gives(n, d, me), MeetingPoint: d.MeetingPoint, Mobile: d.Mobile, Quiet: d.Quiet && (d.Owner == "" || d.Owner != me.Owner)})
 		}
 		// A quarantined device that has gone quiet drops out of the
 		// device list; it's still quarantined, so still show it.
@@ -1478,7 +1503,7 @@ func (s *Server) Handler() http.Handler {
 			listed := map[string]bool{}
 			for i := range out {
 				listed[out[i].Name] = true
-				if sd, ok := seen[out[i].Name]; ok && sd.PublicKey == out[i].PublicKey {
+				if sd, ok := seen[out[i].Name]; ok && sd.PublicKey == out[i].PublicKey && !out[i].Quiet {
 					out[i].LastSeen = sd.LastSeen
 				}
 			}
@@ -1486,12 +1511,28 @@ func (s *Server) Handler() http.Handler {
 				if listed[sd.Name] || sd.Name == self || n.IsRevoked(sd.PublicKey) {
 					continue
 				}
-				out = append(out, Device{Name: sd.Name, MeshIP: sd.MeshIP, Roles: sd.Roles, PublicKey: sd.PublicKey,
+				d := Device{Name: sd.Name, MeshIP: sd.MeshIP, Roles: sd.Roles, PublicKey: sd.PublicKey,
 					Owner: cert.Owner{ID: sd.Owner, Name: sd.OwnerName}.String(), Mine: sd.Owner != "" && sd.Owner == me.Owner,
-					Mobile: sd.Mobile, LastSeen: sd.LastSeen, Offline: true})
+					Mobile: sd.Mobile, LastSeen: sd.LastSeen, Offline: true}
+				if sd.Quiet && !d.Mine {
+					d.Quiet, d.LastSeen = true, time.Time{}
+				}
+				out = append(out, d)
 			}
 		}
 		writeJSON(w, http.StatusOK, out)
+	})
+
+	mux.HandleFunc("DELETE /seen/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if s.Forget == nil {
+			http.Error(w, "not available here", http.StatusNotFound)
+			return
+		}
+		if err := s.Forget(r.PathValue("name")); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 
 	chat := func(h func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
@@ -1614,6 +1655,35 @@ func (s *Server) Handler() http.Handler {
 			fn(w, r)
 		}
 	}
+	inventory := func(fn func(w http.ResponseWriter, r *http.Request)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if s.Inventory == nil {
+				http.Error(w, "no inventory here: only without a coordinator", http.StatusNotFound)
+				return
+			}
+			fn(w, r)
+		}
+	}
+	mux.HandleFunc("GET /inventory", inventory(func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Inventory.List()
+		reply(w, v, err)
+	}))
+	mux.HandleFunc("POST /inventory", inventory(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 32<<10))
+		v, err := s.Inventory.Put(raw)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, http.StatusOK, v)
+	}))
+	mux.HandleFunc("DELETE /inventory/{id}", inventory(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Inventory.Remove(r.PathValue("id")); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
 	mux.HandleFunc("GET /coown", func(w http.ResponseWriter, r *http.Request) {
 		if s.CoOwn == nil {
 			writeJSON(w, http.StatusOK, []any{})
@@ -1624,12 +1694,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /coown/open", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Open bool `json:"open"`
+			// Own: the machine is its owner's own device.
+			Own bool `json:"own"`
 		}
 		if s.CoOwn == nil || json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
 			http.Error(w, "not available here", http.StatusBadRequest)
 			return
 		}
-		if err := s.CoOwn.Allow(req.Open); err != nil {
+		if err := s.CoOwn.Allow(req.Open, req.Own); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}

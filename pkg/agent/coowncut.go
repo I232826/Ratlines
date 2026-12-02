@@ -34,7 +34,7 @@ func (c *CoOwn) keepRolls() {
 	}
 	c.mu.Lock()
 	var members []string
-	if c.state.Active && c.state.Ended == "" {
+	if c.state.Active && c.state.Ended == "" && !c.local.Own {
 		members = memberIDs(c.state)
 	}
 	seq := len(c.list)
@@ -46,7 +46,7 @@ func (c *CoOwn) keepRolls() {
 	var jobs []job
 	for _, m := range c.known {
 		// Those left sign that someone is gone; who isn't in it doesn't.
-		if m.state != nil && m.state.Is(me.Owner) {
+		if m.state != nil && m.state.Is(me.Owner) && !m.state.Is(m.Cert.Owner) {
 			jobs = append(jobs, job{m.Cert.Owner, m.Key, memberIDs(m.state)})
 		}
 	}
