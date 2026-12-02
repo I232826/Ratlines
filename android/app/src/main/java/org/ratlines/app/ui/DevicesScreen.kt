@@ -19,7 +19,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +47,7 @@ fun DevicesScreen(vm: RatVM) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val myOwner = devs.firstOrNull { it.self }?.owner.orEmpty()
     val lostNames = lost.map { it.name }.toSet()
-    LaunchedEffect(Unit) { vm.loadDevices() }
+    KeepCurrent(3000) { vm.loadDevices(quiet = true) }
 
     LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {

@@ -10,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,7 +48,7 @@ fun FilesScreen(vm: RatVM) {
     var saving by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
     var cwd by rememberSaveable { mutableStateOf("") } // the folder shown ("": the top)
-    LaunchedEffect(Unit) { vm.loadFiles() }
+    KeepCurrent(4000) { vm.loadFiles() }
     // Deleted or renamed from another device: up to the nearest folder still there.
     LaunchedEffect(files) {
         files?.let { fs ->
@@ -68,29 +69,31 @@ fun FilesScreen(vm: RatVM) {
         if (uri != null && n != null) vm.download(n, uri)
         saving = null
     }
-    LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Text("Files", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 16.dp))
-            Dim("Encrypted on your devices with your identity's key, spread over the machines that offer storage. They hold pieces they can't read.")
-        }
-        item { Primary("Upload…", { pick.launch(arrayOf("*/*")) }) }
-        if (note != null) item { Notice(note!!) }
-        if (cwd != "") item { Crumbs(cwd) { cwd = it } }
-        val fs = (files ?: emptyList()).filter { parent(it.optString("name")) == cwd }
-            .sortedWith(compareBy({ !it.optBoolean("dir") }, { base(it.optString("name")).lowercase() }))
-        if (files != null && fs.isEmpty()) item { Dim(if (cwd == "") "Nothing stored yet." else "Nothing in here yet.") }
-        items(fs, key = { it.optString("name") }) { f ->
-            if (f.optBoolean("dir")) FolderCard(f) { cwd = f.optString("name") }
-            else BfCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(base(f.optString("name")), fontWeight = FontWeight.SemiBold)
-                        Dim("${size(f.optLong("size"))} · added ${ago(f.optString("added"))}")
+    SwipeRefresh({ vm.loadFiles() }) {
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Text("Files", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 16.dp))
+                Dim("Encrypted on your devices with your identity's key, spread over the machines that offer storage. They hold pieces they can't read.")
+            }
+            item { Primary("Upload…", { pick.launch(arrayOf("*/*")) }) }
+            if (note != null) item { Notice(note!!) }
+            if (cwd != "") item { Crumbs(cwd) { cwd = it } }
+            val fs = (files ?: emptyList()).filter { parent(it.optString("name")) == cwd }
+                .sortedWith(compareBy({ !it.optBoolean("dir") }, { base(it.optString("name")).lowercase() }))
+            if (files != null && fs.isEmpty()) item { Dim(if (cwd == "") "Nothing stored yet." else "Nothing in here yet.") }
+            items(fs, key = { it.optString("name") }) { f ->
+                if (f.optBoolean("dir")) FolderCard(f) { cwd = f.optString("name") }
+                else BfCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(base(f.optString("name")), fontWeight = FontWeight.SemiBold)
+                            Dim("${size(f.optLong("size"))} · added ${ago(f.optString("added"))}")
+                        }
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Secondary("Save…", { saving = f.optString("name"); save.launch(base(f.optString("name"))) })
-                    Secondary("Delete", { deleting = f.optString("name") }, danger = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Secondary("Save…", { saving = f.optString("name"); save.launch(base(f.optString("name"))) })
+                        Secondary("Delete", { deleting = f.optString("name") }, danger = true)
+                    }
                 }
             }
         }

@@ -48,7 +48,7 @@ except (ValueError, ImportError):
     Gst = None
 
 APP_ID = "org.ratlines.Ratlines"
-POLL_SECONDS = 4
+POLL_SECONDS = 2
 
 
 # ── settings ─────────────────────────────────────────────────────────────
@@ -150,6 +150,19 @@ def agent(method, path, body=None):
 
 def agent_at(sock, method, path, body=None, timeout=30):
     """agent(), at a given control socket (another network's)."""
+    w = getattr(WATCHING, "watch", None) if method == "GET" else None
+    try:
+        answer = ask_at(sock, method, path, body, timeout)
+    except ApiError:
+        if w:
+            w.note(sock, path, "error")
+        raise
+    if w:
+        w.note(sock, path, digest(answer))
+    return answer
+
+
+def ask_at(sock, method, path, body=None, timeout=30):
     conn = UnixHTTPConnection(sock, timeout=timeout)
     try:
         payload = json.dumps(body).encode() if body is not None else None
@@ -233,8 +246,131 @@ def zk_download(name, size, dest, progress):
             os.remove(tmp)
 
 
+# ── pages that keep themselves current ───────────────────────────────────
+
+WATCHING = threading.local()  # .watch: the page being drawn by this thread
+
+# What changes by itself all the time, and isn't worth a redraw.
+RESTLESS = {"last_sync", "last_handshake", "last_seen", "last_input", "rx_bytes", "tx_bytes", "used_bytes", "disk_free", "play_space_taken"}
+# Asked once: they have their own pace, or are no state.
+ONCE = ("/pair", "/energy/", "/openings/", "/agreements/")
+
+
+def digest(answer):
+    """An answer, comparable: without what's restless, lists in any order."""
+    def plain(x):
+        if isinstance(x, dict):
+            return {k: plain(v) for k, v in x.items() if k not in RESTLESS}
+        if isinstance(x, list):
+            return sorted((plain(v) for v in x), key=lambda v: json.dumps(v, sort_keys=True, default=str))
+        return x
+    return json.dumps(plain(answer), sort_keys=True, default=str)
+
+
+class Watch:
+    """A page that keeps itself current: what it asked the agent while it
+    was drawn is asked again now and then, and it's drawn anew when an
+    answer changed, but not while something in it is being edited."""
+
+    def __init__(self, win, widget, reload, extra=None):
+        self.win, self.widget, self.fn, self.extra = win, widget, reload, extra
+        self.seen, self.busy, self.drawn = {}, False, 0.0
+        self.forms, self.forms_at = None, 0.0
+        self.was_extra = None
+
+    def note(self, sock, path, d):
+        if not path.startswith(ONCE) and not path.endswith(("/messages", "/logs")):
+            self.seen[(sock, path)] = d
+
+    def within(self, fn):
+        """fn, with what it (and what it starts) asks noted here."""
+        before = getattr(WATCHING, "watch", None)
+        WATCHING.watch = self
+        try:
+            return fn()
+        finally:
+            WATCHING.watch = before
+
+    def reload(self):
+        self.seen, self.forms, self.drawn = {}, None, time.monotonic()
+        self.was_extra = self.extra() if self.extra else None
+        self.within(self.fn)
+
+    def editing(self):
+        """Something is being entered or chosen in it right now."""
+        now = time.monotonic()
+        if now - self.win.last_input < 1.5 or self.win.get_visible_dialog() is not None:
+            return True
+        state, popover = form_state(self.widget)
+        if popover:
+            return True
+        if self.forms is None or self.win.last_input <= self.forms_at:
+            # Nobody touched anything since: whatever is in there now is
+            # how it was drawn.
+            self.forms, self.forms_at = state, now
+            return False
+        return state != self.forms
+
+    def tick(self):
+        if self.busy or self.editing():
+            return
+        if not self.seen or (self.extra and self.extra() != self.was_extra):
+            if time.monotonic() - self.drawn > 5:
+                self.reload()
+            return
+        self.busy, asked = True, dict(self.seen)
+
+        def look():
+            for (sock, path), d in asked.items():
+                try:
+                    now = digest(ask_at(sock, "GET", path, timeout=15))
+                except ApiError:
+                    now = "error"
+                if now != d:
+                    return True
+            return False
+
+        def told(changed):
+            self.busy = False
+            # Drawn anew meanwhile, or being edited by now: next time.
+            if changed and self.seen == asked and not self.editing():
+                self.reload()
+        run(look, told, lambda *_: setattr(self, "busy", False))
+
+
+def form_state(widget):
+    """What's entered in widget's fields, and whether a menu is open in it."""
+    state, popover = [], False
+
+    def walk(w):
+        nonlocal popover
+        if isinstance(w, Gtk.Popover):
+            popover = popover or w.get_mapped()
+            return
+        if isinstance(w, Gtk.Text):
+            state.append(w.get_text())
+        elif isinstance(w, (Gtk.Switch, Gtk.CheckButton, Gtk.ToggleButton)):
+            state.append(w.get_active())
+        elif isinstance(w, Gtk.Range):
+            state.append(round(w.get_value(), 3))
+        elif isinstance(w, (Gtk.DropDown, Adw.ComboRow)):
+            state.append(w.get_selected())
+        c = w.get_first_child()
+        while c:
+            walk(c)
+            c = c.get_next_sibling()
+    walk(widget)
+    return state, popover
+
+
 def run(fn, done=None, failed=None):
     """Runs fn in a thread; done(result) / failed(message) on the UI thread."""
+    watch = getattr(WATCHING, "watch", None)
+    if watch:  # what's asked there, and by what that leads to, is the page's
+        fn0, done0, failed0 = fn, done, failed
+        fn = lambda: watch.within(fn0)
+        done = done0 and (lambda *a: (watch.within(lambda: done0(*a)), False)[1])
+        failed = failed0 and (lambda *a: (watch.within(lambda: failed0(*a)), False)[1])
 
     def work():
         try:
@@ -2963,11 +3099,13 @@ class MachinesPage(Page):
         self.box.append(self.banners)
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
         self.box.append(self.body)
+        self.root = root
         self.nav.add(Adw.NavigationPage(title="Machines", child=root, tag="root"))
         # Back from a machine's sub-page (gaming, storage, …): its page
         # shows what was just set up there.
         self.nav.connect("popped", lambda nav, _page: self.refresh() if nav.get_visible_page().get_tag() == "machine" else None)
         self.devices, self.resources, self.offers = [], [], None
+        self.looking = False
         self.open = None  # (name, refresh) of the machine page shown
 
     def refresh(self):
@@ -2996,21 +3134,8 @@ class MachinesPage(Page):
         online, machines, bookings, offers), and only while it's shown:
         a machine's own page keeps what's being typed in it."""
         tag = self.nav.get_visible_page().get_tag()
-        if tag == "machine" and getattr(self, "open", None):
-            # A machine's own page: drawn anew only when its gaming changed
-            # (a booking, a session starting or ending), so what's being
-            # typed elsewhere on it stays.
-            name, refresh = self.open
-
-            def changed(res):
-                if self.nav.get_visible_page().get_tag() != "machine" or self.open[0] != name:
-                    return
-                self.resources = res
-                if self.gaming_key(name) != getattr(self, "open_key", None):
-                    refresh()
-            run(lambda: agent("GET", "/resources") or [], changed, lambda *_: None)
-            return
-        if tag != "root":
+        if tag != "root":  # a machine's page, or one under it
+            self.nav.get_visible_page().watch.tick()
             return
 
         def load():
@@ -3026,11 +3151,13 @@ class MachinesPage(Page):
             return devs, res, off
 
         def maybe(result):
-            key = json.dumps([result, self.online()], sort_keys=True, default=str)
-            if key != getattr(self, "_shown_key", None):
+            self.looking = False
+            if digest([list(result), self.online()]) != getattr(self, "_shown_key", None) and not self.watch.editing():
                 self.show(result)
-        run(load, maybe, lambda *_: None)
-        self.refresh_banners()
+        if not self.looking:
+            self.looking = True
+            run(load, maybe, lambda *_: setattr(self, "looking", False))
+            self.refresh_banners()
 
     def refresh_banners(self):
         def load():
@@ -3044,6 +3171,10 @@ class MachinesPage(Page):
 
         def show(v):
             self.autopanic, self.alerts = v.get("autopanic"), v.get("alerts")
+            key = digest([v, self.win.status is None])
+            if key == getattr(self, "_banners_key", None) and not (self.autopanic or {}).get("pending"):
+                return  # as shown (a countdown counts on)
+            self._banners_key = key
             clear(self.banners)
             target, self.body_ = self.body, self.body
             self.body = self.banners  # the banner helpers append to self.body
@@ -3096,7 +3227,7 @@ class MachinesPage(Page):
         return None
 
     def show(self, result):
-        self._shown_key = json.dumps([result, self.online()], sort_keys=True, default=str)
+        self._shown_key = digest([list(result), self.online()])
         self.devices, self.resources, self.offers = result
         clear(self.body)
         on = self.online()
@@ -3170,7 +3301,6 @@ class MachinesPage(Page):
 
         def draw():
             fresh = next((x for x in self.devices if x["name"] == d["name"]), d)
-            self.open_key = self.gaming_key(d["name"])
             keep_scroll(outer)
             clear(body)
             self.fill_machine(fresh, body, refresh)
@@ -3191,7 +3321,9 @@ class MachinesPage(Page):
                 self.devices, self.resources = r
                 draw()
             run(load, got, lambda *_: draw())
-        self.open = (d["name"], refresh)
+        page.watch = Watch(self.win, outer, refresh, lambda: self.online().get(d["name"]))
+        page.reload = page.watch.reload
+        self.open = (d["name"], page.watch.reload)
         if (self.win.status or {}).get("has_admin") and not d.get("self"):
             row = Gtk.Box(spacing=8)
             box.remove(head)
@@ -3199,7 +3331,7 @@ class MachinesPage(Page):
             row.append(head)
             row.append(device_menu(d["name"], d.get("quarantined")))
             box.insert_child_after(row, box.get_first_child())
-        refresh()
+        page.watch.reload()
         self.nav.push(page)
 
     def fill_machine(self, d, body, refresh):
@@ -3241,8 +3373,16 @@ class MachinesPage(Page):
             clear(body)
             fill(body, refresh)
             self.refresh_list_only()
-        fill(body, refresh)
-        self.nav.push(Adw.NavigationPage(title=title, child=outer, tag="sub"))
+        page = Adw.NavigationPage(title=title, child=outer, tag="sub")
+
+        def quiet():
+            keep_scroll(outer)
+            getattr(body, "reload", refresh)()
+        page.watch = Watch(self.win, outer, quiet)
+        page.reload = page.watch.reload
+        page.watch.drawn = time.monotonic()
+        page.watch.within(lambda: fill(body, refresh))
+        self.nav.push(page)
 
     def refresh_list_only(self):
         def load():
@@ -3252,10 +3392,6 @@ class MachinesPage(Page):
                 res = self.resources
             return agent("GET", "/devices") or [], res, self.offers_or_none()
         run(load, self.show, lambda *_: None)
-
-    def gaming_key(self, name):
-        """What a machine's Gaming section shows, to tell when it changed."""
-        return json.dumps([r for r in self.resources if r.get("host") == name], sort_keys=True, default=str)
 
     def offers_or_none(self):
         try:
@@ -4213,6 +4349,7 @@ class SpacePanel:
         self.win, self.body, self.refresh, self.host, self.res = win, body, refresh, host, resource
         self.path = ""
         self.progress = None
+        body.reload = self.load  # refreshed, it stays in the folder shown
 
     def url(self, op="", path=None, **q):
         q["path"] = self.path if path is None else path
@@ -5469,7 +5606,18 @@ class Window(Adw.ApplicationWindow):
 
         self.pages = [MachinesPage(self), NetworksPage(self), FilesPage(self), ChatPage(self), IdentityPage(self), AdminPage(self), SettingsPage(self)]
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        # When someone last pressed, clicked or scrolled here.
+        self.last_input = 0.0
+        for ctl, sig in ((Gtk.EventControllerKey(), "key-pressed"), (Gtk.GestureClick(button=0), "pressed"),
+                         (Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES), "scroll")):
+            ctl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            ctl.connect(sig, lambda *_: (setattr(self, "last_input", time.monotonic()), False)[1])
+            self.add_controller(ctl)
+        # Back in front: current at once.
+        self.connect("notify::is-active", lambda *_: self.poll() if self.is_active() else None)
         for p in self.pages:
+            # Networks says how long ago it synced: that moves on by itself.
+            p.watch = Watch(self, p.widget, p.refresh, (lambda: int(time.monotonic() // 5)) if isinstance(p, NetworksPage) else None)
             self.stack.add_named(p.widget, p.title)
 
         # Sidebar: wordmark, connection pill, navigation.
@@ -5510,6 +5658,8 @@ class Window(Adw.ApplicationWindow):
         content = Adw.ToolbarView()
         header = Adw.HeaderBar()
         header.set_show_title(False)
+        self.reload = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh (Ctrl+R)", action_name="win.refresh")
+        header.pack_end(self.reload)
         content.add_top_bar(header)
         content.set_content(self.stack)
         split.set_content(Adw.NavigationPage(title="Ratlines", child=content))
@@ -5528,6 +5678,10 @@ class Window(Adw.ApplicationWindow):
             a = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
             a.connect("activate", lambda _a, v, fn=fn: fn(v.get_string()))
             self.add_action(a)
+        a = Gio.SimpleAction.new("refresh", None)
+        a.connect("activate", lambda *_: self.refresh_page())
+        self.add_action(a)
+        app.set_accels_for_action("win.refresh", ["<Control>r"])
 
         self.poll()
         GLib.timeout_add_seconds(POLL_SECONDS, self.poll)
@@ -5546,19 +5700,32 @@ class Window(Adw.ApplicationWindow):
             return
         self.stack.set_visible_child_name(row.page.title)
         self.split.set_show_content(True)
-        row.page.refresh()
+        row.page.watch.reload()
 
     def poll(self):
         # The status feeds the sidebar pill and tells pages what's available.
         run(lambda: agent("GET", "/status"), self.set_status, lambda _m, _s: self.set_status(None))
+        if self.is_suspended():  # nobody can see it
+            return True
         page = self.current()
-        if isinstance(page, NetworksPage):
-            page.refresh()
-        elif isinstance(page, ChatPage):
-            page.load_messages()
-        elif isinstance(page, MachinesPage):
+        if isinstance(page, MachinesPage):
             page.refresh_quiet()
+        elif not isinstance(page, SettingsPage):
+            if isinstance(page, ChatPage):
+                page.load_messages()
+            page.watch.tick()
         return True
+
+    def refresh_page(self):
+        """The page shown, asked anew (the button, Ctrl+R)."""
+        # The button rests a moment: that it was pressed shows, also when
+        # nothing changed.
+        self.reload.set_sensitive(False)
+        GLib.timeout_add(600, lambda: (self.reload.set_sensitive(True), False)[1])
+        run(lambda: agent("GET", "/status"), self.set_status, lambda _m, _s: self.set_status(None))
+        page = self.current()
+        shown = page.nav.get_visible_page() if isinstance(page, MachinesPage) else None
+        getattr(shown, "reload", page.watch.reload)()
 
     def refresh_all(self):
         self.poll()

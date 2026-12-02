@@ -16,7 +16,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -150,7 +149,7 @@ fun SettingsScreen(vm: RatVM) {
 @Composable
 private fun NetworksCard(vm: RatVM) {
     val nets by vm.networks.collectAsState()
-    LaunchedEffect(Unit) { vm.loadNetworks() }
+    KeepCurrent(4000) { vm.loadNetworks() }
     if (nets.size < 2) return
     BfCard {
         Text("Your networks", style = MaterialTheme.typography.titleLarge)
@@ -181,12 +180,7 @@ private fun NetworksCard(vm: RatVM) {
 fun OwnerKeyCard(vm: RatVM) {
     val state by vm.ownerKey.collectAsState()
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(Unit) {
-        while (true) {
-            vm.loadOwnerKey()
-            kotlinx.coroutines.delay(5000)
-        }
-    }
+    KeepCurrent(3000) { vm.loadOwnerKey() }
     if (state.isEmpty()) return
     BfCard {
         Text("Your key", style = MaterialTheme.typography.titleLarge)

@@ -33,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import org.ratlines.app.RatVM
 
 @Composable
@@ -46,7 +45,7 @@ fun ChatScreen(vm: RatVM) {
 @Composable
 private fun Rooms(vm: RatVM, open: (String) -> Unit) {
     val rooms by vm.rooms.collectAsState()
-    LaunchedEffect(Unit) { vm.loadRooms() }
+    KeepCurrent(3000) { vm.loadRooms(quiet = true) }
     LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Text("Rooms", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 16.dp)) }
         if (rooms.isEmpty()) item { Dim("No rooms you can read yet.") }
@@ -69,12 +68,7 @@ private fun Room(vm: RatVM, name: String, back: () -> Unit) {
     var text by remember { mutableStateOf("") }
     val list = rememberLazyListState()
     BackHandler(onBack = back)
-    LaunchedEffect(name) {
-        while (true) {
-            delay(4000)
-            vm.loadMessages()
-        }
-    }
+    KeepCurrent(2000, name) { vm.loadMessages(quiet = true) }
     LaunchedEffect(msgs.size) { if (msgs.isNotEmpty()) list.animateScrollToItem(msgs.size - 1) }
 
     Column(Modifier.fillMaxSize().imePadding()) {

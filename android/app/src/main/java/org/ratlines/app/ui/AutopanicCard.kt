@@ -6,13 +6,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.delay
 import org.json.JSONObject
 import org.ratlines.app.Autopanic
 import org.ratlines.app.RatVM
@@ -51,12 +49,7 @@ private fun pretty(d: String): String {
 fun AutopanicCard(vm: RatVM) {
     val ap by vm.autopanic.collectAsState()
     val ctx = LocalContext.current
-    LaunchedEffect(Unit) {
-        while (true) {
-            vm.loadAutopanic()
-            delay(5000)
-        }
-    }
+    KeepCurrent(3000) { vm.loadAutopanic() }
     BfCard {
         Text("Autopanic", style = MaterialTheme.typography.titleLarge)
         val settings = ap?.optJSONObject("settings")

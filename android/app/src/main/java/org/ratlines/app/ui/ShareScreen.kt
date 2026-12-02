@@ -13,7 +13,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,7 +45,7 @@ fun ShareScreen(vm: RatVM) {
     var onionAddr by rememberSaveable { mutableStateOf("") }
     var onionPort by rememberSaveable { mutableStateOf("9000") }
     var tokens by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) { vm.loadSharing() }
+    KeepCurrent(4000) { vm.loadSharing() }
 
     LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Text("Sharing", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 16.dp)) }

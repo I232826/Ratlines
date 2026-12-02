@@ -11,7 +11,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -19,7 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import org.json.JSONObject
 import org.ratlines.app.RatVM
 import org.ratlines.app.objects
@@ -36,12 +34,7 @@ private fun kindText(s: JSONObject) = when (s.optString("kind")) {
 fun SharesCard(vm: RatVM) {
     val ns by vm.netshares.collectAsState()
     val ctx = LocalContext.current
-    LaunchedEffect(Unit) {
-        while (true) {
-            vm.loadNetshares()
-            delay(10_000)
-        }
-    }
+    KeepCurrent(4000) { vm.loadNetshares() }
     val using = ns?.optJSONArray("using").objects()
     if (using.isEmpty()) return
     BfCard {
@@ -67,7 +60,7 @@ fun SharesCard(vm: RatVM) {
 fun ExitCard(vm: RatVM) {
     val ns by vm.netshares.collectAsState()
     val p = LocalPalette.current
-    LaunchedEffect(Unit) { vm.loadNetshares() }
+    KeepCurrent(4000) { vm.loadNetshares() }
     val exits = ns?.optJSONArray("exits").objects()
     val current = ns?.optString("exit").orEmpty()
     BfCard {
@@ -95,12 +88,7 @@ fun ExitCard(vm: RatVM) {
 @Composable
 fun OwesCard(vm: RatVM) {
     val owes by vm.owes.collectAsState()
-    LaunchedEffect(Unit) {
-        while (true) {
-            vm.loadOwes()
-            delay(60_000)
-        }
-    }
+    KeepCurrent(10_000) { vm.loadOwes() }
     if (owes.isEmpty()) return
     BfCard {
         Text("Upkeep", style = MaterialTheme.typography.titleLarge)

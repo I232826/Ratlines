@@ -86,7 +86,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
                     poller = viewModelScope.launch {
                         while (isActive) {
                             refresh()
-                            delay(3000)
+                            delay(2000)
                         }
                     }
                 } else {
@@ -106,12 +106,15 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
     /** Runs an action off the main thread; errors become a toast. */
-    private fun act(busy: Boolean = true, block: suspend () -> Unit) = viewModelScope.launch {
+    /** quiet: an error isn't shown (what's asked again by itself every few seconds). */
+    private fun act(busy: Boolean = true, quiet: Boolean = false, block: suspend () -> Unit) = viewModelScope.launch {
         if (busy) _busy.value = true
         try {
             block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            notify(e.message ?: e.toString())
+            if (!quiet) notify(e.message ?: e.toString())
         } finally {
             if (busy) _busy.value = false
         }
@@ -268,7 +271,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun loadDevices() = act(busy = false) {
+    fun loadDevices(quiet: Boolean = false) = act(busy = false, quiet) {
         _isAdmin.value = (status.value?.hasAdmin == true) && runCatching { io { Core.api("GET", "/admin/policy") }.first == 200 }.getOrDefault(false)
         val (code, body) = io { Core.api("GET", "/devices") }
         if (code != 200) throw Core.Error(body.toString())
@@ -361,7 +364,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
 
     // --- chat
 
-    fun loadRooms() = act(busy = false) {
+    fun loadRooms(quiet: Boolean = false) = act(busy = false, quiet) {
         val (code, body) = io { Core.api("GET", "/rooms") }
         if (code != 200) throw Core.Error(body.toString())
         _rooms.value = (body as JSONArray).objects().map {
@@ -375,7 +378,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         if (name != null) loadMessages()
     }
 
-    fun loadMessages() = act(busy = false) {
+    fun loadMessages(quiet: Boolean = false) = act(busy = false, quiet) {
         val r = room ?: return@act
         val (code, body) = io { Core.api("GET", "/rooms/${enc(r)}/messages") }
         if (code != 200) throw Core.Error(body.toString())

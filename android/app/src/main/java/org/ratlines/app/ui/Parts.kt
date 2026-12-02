@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -16,11 +17,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -32,6 +42,43 @@ import androidx.compose.foundation.Image
 import org.ratlines.app.R
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Asks again every ms while the screen is in front: at once, and then once the last answer is in. */
+@Composable
+fun KeepCurrent(ms: Long, key: Any? = Unit, load: () -> Job) {
+    val life = LocalLifecycleOwner.current
+    val ask by rememberUpdatedState(load)
+    LaunchedEffect(key, life) {
+        life.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                ask().join()
+                delay(ms)
+            }
+        }
+    }
+}
+
+/** A page that's asked anew when swiped down; load's job ends when it has its answer. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SwipeRefresh(load: () -> Job, content: @Composable () -> Unit) {
+    var loading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    PullToRefreshBox(loading, {
+        loading = true
+        scope.launch {
+            load().join()
+            delay(400) // an answer at once would leave nothing to see
+            loading = false
+        }
+    }, Modifier.fillMaxSize()) { content() }
+}
 
 /** The Ratlines icon: the rat with a keyhole, in its rounded square. */
 @Composable

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -23,7 +24,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,17 +51,12 @@ fun MachinesScreen(vm: RatVM) {
     val resources by vm.resources.collectAsState()
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     var more by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            vm.loadMachines()
-            kotlinx.coroutines.delay(15_000)
-        }
-    }
+    KeepCurrent(3000) { vm.loadMachines() }
     when {
         more == "devices" -> { BackHandler { more = null }; Column { Back("Machines") { more = null }; DevicesScreen(vm) } }
         more == "sharing" -> { BackHandler { more = null }; Column { Back("Machines") { more = null }; ShareScreen(vm) } }
         open != null -> { BackHandler { open = null }; MachineScreen(vm, open!!) { open = null } }
-        else -> LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        else -> SwipeRefresh({ vm.loadMachines() }) { LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { Text("Machines", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 16.dp)) }
             val mine = machines.filter { it.optBoolean("mine") && !it.optBoolean("revoked") }
             val others = machines.filter { !it.optBoolean("mine") && !it.optBoolean("revoked") }
@@ -75,7 +70,7 @@ fun MachinesScreen(vm: RatVM) {
                     Secondary("Credit & hidden services", { more = "sharing" })
                 }
             }
-        }
+        } }
     }
 }
 
