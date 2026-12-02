@@ -5482,6 +5482,79 @@ class IdentityPage(Page):
             self.pair_tick = None
 
 
+def split_percent(rest, weights):
+    """rest whole percents in proportion to weights (evenly, if they're all
+    0): they add up to rest exactly."""
+    if not weights:
+        return []
+    total = sum(weights)
+    w = weights if total else [1] * len(weights)
+    total = total or len(weights)
+    out = [rest * x // total for x in w]
+    order = sorted(range(len(w)), key=lambda i: (-(rest * w[i] % total), i))
+    for i in order[:rest - sum(out)]:
+        out[i] += 1
+    return out
+
+
+class ShareRows:
+    """Who owns what share: a check and a slider for each person; those
+    checked add up to 100 %."""
+
+    def __init__(self, people, me):
+        self.rows, self.items, self.busy = [], [], False
+        for owner, name in people:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(name + (" (you)" if owner == me else "")))
+            chk = Gtk.CheckButton(active=owner == me, valign=Gtk.Align.CENTER)
+            row.add_prefix(chk)
+            sl = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+            sl.set_size_request(170, -1)
+            sl.set_valign(Gtk.Align.CENTER)
+            sl.set_draw_value(False)
+            lbl = label("", ("dim",))
+            lbl.set_width_chars(5)
+            lbl.set_xalign(1)
+            row.add_suffix(sl)
+            row.add_suffix(lbl)
+            it = {"owner": owner, "name": name, "check": chk, "slider": sl, "label": lbl, "pct": 0}
+            chk.connect("toggled", lambda _c: self.even())
+            sl.connect("value-changed", lambda s, it=it: self.moved(it, round(s.get_value())))
+            self.items.append(it)
+            self.rows.append(row)
+        self.even()
+
+    def owners(self):
+        return [it for it in self.items if it["check"].get_active()]
+
+    def even(self):
+        """Someone came or went: the same share for each."""
+        on = self.owners()
+        for it, p in zip(on, split_percent(100, [1] * len(on))):
+            it["pct"] = p
+        for it in self.items:
+            if it not in on:
+                it["pct"] = 0
+        self.draw()
+
+    def moved(self, it, value):
+        if self.busy:
+            return
+        others = [o for o in self.owners() if o is not it]
+        it["pct"] = value if others else 100
+        for o, p in zip(others, split_percent(100 - it["pct"], [o["pct"] for o in others])):
+            o["pct"] = p
+        self.draw()
+
+    def draw(self):
+        self.busy = True
+        on = self.owners()
+        for it in self.items:
+            it["slider"].set_value(it["pct"])
+            it["slider"].set_sensitive(it in on and len(on) > 1)
+            it["label"].set_label(f"{it['pct']} %" if it in on else "")
+        self.busy = False
+
+
 class CoOwnedPage(Page):
     """Machines owned together: who owns what share, what's being decided,
     who is paid out."""
@@ -5497,12 +5570,14 @@ class CoOwnedPage(Page):
         self.widget, self.box = page_scaffold("Co-owned")
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         self.box.append(self.body)
+        self.me = None
 
     def refresh(self):
         def load():
             names = {}
             try:
-                names = (agent("GET", "/offers") or {}).get("names") or {}
+                offers = agent("GET", "/offers") or {}
+                names, self.me = offers.get("names") or {}, offers.get("me")
             except ApiError:
                 pass
             return agent("GET", "/coown") or [], names, agent("GET", "/devices") or []
@@ -5637,9 +5712,10 @@ class CoOwnedPage(Page):
             if st.get("neutral"):
                 people.append(Adw.ActionRow(title=GLib.markup_escape_text(self.who(st, st["neutral"])), subtitle="settles disputes"))
         else:
+            total = sum(f["paid"] for f in ch["founders"]) or 1
             for f in ch["founders"]:
                 people.append(Adw.ActionRow(title=GLib.markup_escape_text(f["name"]),
-                                            subtitle=self.money(f["paid"], cur) + (" · signed" if (st.get("signed") or {}).get(f["owner"]) else " · hasn't signed")))
+                                            subtitle=f"{f['paid'] * 100 / total:.2f} %" + (" · signed" if (st.get("signed") or {}).get(f["owner"]) else " · hasn't signed")))
             if ch.get("neutral"):
                 people.append(Adw.ActionRow(title=GLib.markup_escape_text(self.who(st, ch["neutral"])), subtitle="settles disputes"))
         c.append(people)
@@ -5870,7 +5946,7 @@ class CoOwnedPage(Page):
         dev = Adw.ComboRow(title="Machine", model=Gtk.StringList.new([d["name"] + (" (yours)" if d.get("mine") or d.get("self") else "") for d in devices]))
         title = entry_row("What it's called")
         people = sorted(self.names.items(), key=lambda kv: kv[1])
-        paid = [(o, n, entry_row(f"{n} paid (empty: not an owner)")) for o, n in people]
+        shares = ShareRows(people, self.me)
         # In a network with two people there's nobody else to settle them.
         settlers = ([("", "nobody else is here")] if len(people) <= 2 else []) + people
         neutral = Adw.ComboRow(title="Settles disputes", model=Gtk.StringList.new([n for _, n in settlers]))
@@ -5899,10 +5975,17 @@ class CoOwnedPage(Page):
         fill()
 
         def go(_r):
-            founders = [{"owner": o, "name": n, "paid": self.cents(r.get_text())} for o, n, r in paid if r.get_text().strip()]
+            # A share is what counts; 1 % is 100 of 10000.
+            founders = [{"owner": it["owner"], "name": it["name"], "paid": it["pct"] * 100} for it in shares.owners()]
             ps = [{"kind": r.get_title().split(" (")[0], "spec": r.get_text().strip()} for r in parts if r.get_text().strip()]
-            if any(f["paid"] is None for f in founders):
-                self.win.toast("That isn't an amount")
+            if len(founders) < 2:
+                self.win.toast("Who owns it with you?")
+                return
+            if any(f["owner"] == settlers[neutral.get_selected()][0] for f in founders):
+                self.win.toast("Someone who isn't an owner settles disputes")
+                return
+            if not title.get_text().strip():
+                self.win.toast("What is it called?")
                 return
             d = devices[dev.get_selected()]
             terms = ({"title": title.get_text().strip(), "currency": "EUR", "neutral": settlers[neutral.get_selected()][0], "founders": founders, "parts": ps})
@@ -5914,7 +5997,7 @@ class CoOwnedPage(Page):
                 return
             path = "/coown/open" if d.get("self") else "/machines/" + urllib.parse.quote(d["name"], safe="") + "/manage/coown/open"
             run(lambda: agent("PUT", path, {"open": True, "own": True}), lambda _r: found(), lambda m, _s: self.win.toast(m))
-        self.ask("Own a machine together", "Shares follow what each paid; votes count people.", [dev, title] + [r for _, _, r in paid] + [neutral] + parts, go, "Found")
+        self.ask("Own a machine together", "Shares are for money; votes count people.", [dev, title] + shares.rows + [neutral] + parts, go, "Found")
 
 
 class InventoryPage(Page):

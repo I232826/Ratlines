@@ -1086,7 +1086,8 @@ does nothing to itself they didn't decide.
   majority brings it back (and with it whoever was let in). What proves
   who they are is signed by the machine while it was theirs; a later list
   replaces it only with a majority of the earlier one's signatures.
-- **Shares count money**: what each paid in. Withdraw any time; who leaves
+- **Shares count money**: set when founding, in percent; what someone pays
+  in later for a part or to join moves them. Withdraw any time; who leaves
   or is removed is paid by the others, at what the parts cost like this,
   used (the median of what the co-owners found). A neutral person settles
   disputes (not in a network with two people: there's nobody else);
