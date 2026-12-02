@@ -366,16 +366,21 @@ func sleep(ctx context.Context, d time.Duration) bool {
 }
 
 // saveSegments saves where files' pieces are now (after checks and
-// repairs, done on the list as it was then). A file is known by its key:
-// another device may have moved it.
-func (s *Store) saveSegments(ctx context.Context, files []*File) error {
-	mine := map[string]*File{}
+// repairs, done on the list as it was then), and takes those lost for good
+// off it. A file is known by its key: another device may have moved it.
+func (s *Store) saveSegments(ctx context.Context, files, lost []*File) error {
+	mine, gone := map[string]*File{}, map[string]bool{}
+	for _, f := range lost {
+		gone[string(f.Key)] = true
+	}
 	for _, f := range files {
 		mine[string(f.Key)] = f
 	}
 	return s.change(ctx, func() error {
 		for name, f := range maps.Clone(s.man.Files) {
-			if m := mine[string(f.Key)]; m != nil && m != f {
+			if gone[string(f.Key)] {
+				delete(s.man.Files, name)
+			} else if m := mine[string(f.Key)]; m != nil && m != f {
 				c := *f
 				c.Segments = m.Segments
 				s.man.Files[name] = &c

@@ -98,7 +98,9 @@ func (s *Store) holds(ctx context.Context, p Piece) bool {
 // Reconcile follows machines that don't offer storage now (withdrawn, or
 // only off: from here that's the same): pieces they held are rebuilt on the
 // remaining nodes from the others. A file that can't be rebuilt stays
-// listed (its machines may be back); it reports those.
+// listed (its machines may be back), unless the machines that are on say
+// themselves that its pieces are gone: then it leaves the list. It reports
+// both.
 func (s *Store) Reconcile(ctx context.Context) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,6 +112,7 @@ func (s *Store) Reconcile(ctx context.Context) ([]string, error) {
 		have[n] = true
 	}
 	var short []string
+	var lost []*File
 	changed := false
 	all := slices.Collect(maps.Values(s.man.Files))
 	for name, f := range s.man.Files {
@@ -135,10 +138,19 @@ func (s *Store) Reconcile(ctx context.Context) ([]string, error) {
 		}
 		if !ok {
 			short = append(short, name)
+			if s.gone(ctx, f) {
+				lost = append(lost, f)
+			}
 		}
 	}
-	if changed {
-		return short, s.saveSegments(ctx, all)
+	if !changed && len(lost) == 0 {
+		return short, nil
+	}
+	if err := s.saveSegments(ctx, all, lost); err != nil {
+		return short, err
+	}
+	for _, f := range lost {
+		s.deletePieces(ctx, f) // what's left of it
 	}
 	return short, nil
 }
@@ -803,7 +815,7 @@ func (s *Store) Check(ctx context.Context) (Report, error) {
 		}
 	}
 	if changed {
-		if err := s.saveSegments(ctx, slices.Collect(maps.Values(s.man.Files))); err != nil {
+		if err := s.saveSegments(ctx, slices.Collect(maps.Values(s.man.Files)), nil); err != nil {
 			return rep, err
 		}
 	}

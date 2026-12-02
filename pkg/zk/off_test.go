@@ -17,19 +17,26 @@ import (
 type machine struct {
 	url string
 	off atomic.Bool
+	bs  atomic.Pointer[blobstore.Store]
+}
+
+// withdraw is its owner withdrawing the offer and offering again: empty.
+func (m *machine) withdraw(t *testing.T) {
+	bs, err := blobstore.New(t.TempDir(), "tok")
+	must(t, err)
+	m.bs.Store(bs)
 }
 
 func machines(t *testing.T, n int) []*machine {
 	var out []*machine
 	for range n {
-		bs, err := blobstore.New(t.TempDir(), "tok")
-		must(t, err)
-		m, h := &machine{}, bs.Handler()
+		m := &machine{}
+		m.withdraw(t)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if m.off.Load() {
 				panic(http.ErrAbortHandler)
 			}
-			h.ServeHTTP(w, r)
+			m.bs.Load().Handler().ServeHTTP(w, r)
 		}))
 		t.Cleanup(srv.Close)
 		m.url = srv.URL
@@ -157,4 +164,35 @@ func TestOldVersionSavesOverIt(t *testing.T) {
 	if got := names(t, device(t, urls)); got != "1 2" {
 		t.Fatalf("another device: %q", got)
 	}
+}
+
+// Storage withdrawn and offered again is empty: the machines say so, and
+// files that are really gone leave the list. One that's only off keeps its
+// files listed, next to them.
+func TestReallyGoneLeavesTheList(t *testing.T) {
+	ctx := context.Background()
+	ms := machines(t, 2)
+	ms[1].off.Store(true)
+	a := device(t, on(ms))
+	a.K, a.M = 1, 1
+	must(t, a.Put(ctx, "gone", strings.NewReader("x")))
+	ms[0].off.Store(true)
+	ms[1].off.Store(false)
+	look(a, ms)
+	must(t, a.Put(ctx, "off", strings.NewReader("only off")))
+	// The first is back, empty; the second is off now.
+	ms[0].withdraw(t)
+	ms[0].off.Store(false)
+	ms[1].off.Store(true)
+	look(a, ms)
+	if got := names(t, a); got != "off" {
+		t.Fatalf("list: %q", got)
+	}
+	must(t, a.Put(ctx, "new", strings.NewReader("x")))
+	ms[1].off.Store(false)
+	look(a, ms)
+	if got := names(t, a); got != "new off" {
+		t.Fatalf("all back: %q", got)
+	}
+	text(t, a, "off", "only off")
 }
