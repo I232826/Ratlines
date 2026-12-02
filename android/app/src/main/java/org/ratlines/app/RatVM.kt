@@ -571,7 +571,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     // --- the private cloud
 
     private val _files = MutableStateFlow<List<JSONObject>?>(null)
-    /** This owner's files (null: not loaded, or no storage yet). */
+    /** This owner's files and folders, by path (null: not loaded, or no storage yet). */
     val files: StateFlow<List<JSONObject>?> = _files.asStateFlow()
     private val _filesNote = MutableStateFlow<String?>(null)
     val filesNote: StateFlow<String?> = _filesNote.asStateFlow()
@@ -579,13 +579,13 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     fun loadFiles() = act(busy = false) {
         val (code, body) = runCatching { io { Core.api("GET", "/zk/files") } }.getOrElse { 0 to it.message }
         if (code == 200) {
-            _files.value = (body as? JSONArray).objects().filter { !it.optBoolean("dir") }; _filesNote.value = null
+            _files.value = (body as? JSONArray).objects(); _filesNote.value = null
         } else {
             _files.value = null; _filesNote.value = body?.toString()
         }
     }
 
-    /** Stores the document at uri (encrypted here first, by the engine). */
+    /** Stores the document at uri as name, a path (encrypted here first, by the engine). */
     fun upload(uri: android.net.Uri, name: String) = act {
         val ctx = getApplication<android.app.Application>()
         val tmp = java.io.File(ctx.cacheDir, "up-" + System.nanoTime())
@@ -594,7 +594,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
                 ctx.contentResolver.openInputStream(uri)!!.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
                 Core.op("zk.put") { put("body", JSONObject().put("name", name).put("path", tmp.path)) }
             }
-            notify("Stored $name")
+            notify("Stored ${name.substringAfterLast('/')}")
         } finally {
             tmp.delete()
         }
@@ -610,7 +610,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
                 Core.op("zk.get") { put("body", JSONObject().put("name", name).put("path", tmp.path)) }
                 ctx.contentResolver.openOutputStream(uri)!!.use { o -> tmp.inputStream().use { i -> i.copyTo(o) } }
             }
-            notify("Saved $name")
+            notify("Saved ${name.substringAfterLast('/')}")
         } finally {
             tmp.delete()
         }
