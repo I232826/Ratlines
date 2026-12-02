@@ -50,6 +50,7 @@ type Store struct {
 	// lists this device stored that didn't become it.
 	root   rootRef
 	litter []rootRef
+	behind map[string]bool // lists (hashes) found to be older than it
 	// going are the uploads sending their pieces now (without mu held).
 	going map[*upload]bool
 }
@@ -94,10 +95,10 @@ func (s *Store) holds(ctx context.Context, p Piece) bool {
 	return err == nil
 }
 
-// Reconcile follows machines that stopped offering storage (their owner
-// withdrew it, and their pieces are gone): pieces they held are rebuilt
-// on the remaining nodes from the others; a file that can't be rebuilt
-// leaves the list. It reports the files dropped.
+// Reconcile follows machines that don't offer storage now (withdrawn, or
+// only off: from here that's the same): pieces they held are rebuilt on the
+// remaining nodes from the others. A file that can't be rebuilt stays
+// listed (its machines may be back); it reports those.
 func (s *Store) Reconcile(ctx context.Context) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -108,8 +109,7 @@ func (s *Store) Reconcile(ctx context.Context) ([]string, error) {
 	for _, n := range s.Nodes {
 		have[n] = true
 	}
-	var dropped []string
-	var lost []*File
+	var short []string
 	changed := false
 	all := slices.Collect(maps.Values(s.man.Files))
 	for name, f := range s.man.Files {
@@ -125,30 +125,22 @@ func (s *Store) Reconcile(ctx context.Context) ([]string, error) {
 			if len(gone) == 0 {
 				continue
 			}
-			changed = true
 			if len(sg.Pieces)-len(gone) < sg.K {
 				ok = false
-				break
+				continue
 			}
-			if _, err := s.repair(ctx, sg, gone); err != nil {
-				ok = false
-				break
-			}
+			n, err := s.repair(ctx, sg, gone)
+			changed = changed || n > 0
+			ok = ok && err == nil
 		}
 		if !ok {
-			lost = append(lost, f)
-			dropped = append(dropped, name)
+			short = append(short, name)
 		}
 	}
 	if changed {
-		if err := s.saveSegments(ctx, all, lost); err != nil {
-			return dropped, err
-		}
-		for _, f := range lost {
-			s.deletePieces(ctx, f) // what's left of it, on the remaining nodes
-		}
+		return short, s.saveSegments(ctx, all)
 	}
-	return dropped, nil
+	return short, nil
 }
 
 // Manifest lists the files; it is stored encrypted like everything else.
@@ -156,6 +148,9 @@ type Manifest struct {
 	Files map[string]*File `json:"files"`
 	// Dirs are folders made on their own (they stay while empty).
 	Dirs map[string]time.Time `json:"dirs,omitempty"`
+	// Ver is this version of the list, Line the ones it was made from.
+	Ver  string   `json:"ver,omitempty"`
+	Line []string `json:"line,omitempty"`
 }
 
 // File is one stored file.
@@ -286,8 +281,7 @@ func (s *Store) init() error {
 type rootRef struct {
 	Hash  string   `json:"hash"`
 	Nodes []string `json:"nodes"`
-	// Seq is its slot's number; 0: from before devices took over each
-	// other's lists.
+	// Seq is its slot's number.
 	Seq uint64 `json:"seq,omitempty"`
 }
 
@@ -734,12 +728,22 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 	return nil
 }
 
+// deletePieces takes f's pieces off their machines; one that doesn't
+// answer is asked once.
 func (s *Store) deletePieces(ctx context.Context, f *File) {
+	off := map[string]bool{}
 	for _, sg := range f.Segments {
 		for _, p := range sg.Pieces {
-			if resp, err := s.req(ctx, http.MethodDelete, p.Node+"/blobs/"+p.Hash, nil); err == nil {
-				resp.Body.Close()
+			if off[p.Node] {
+				continue
 			}
+			c, cancel := context.WithTimeout(ctx, 10*time.Second)
+			if resp, err := s.req(c, http.MethodDelete, p.Node+"/blobs/"+p.Hash, nil); err == nil {
+				resp.Body.Close()
+			} else {
+				off[p.Node] = true
+			}
+			cancel()
 		}
 	}
 }
@@ -799,7 +803,7 @@ func (s *Store) Check(ctx context.Context) (Report, error) {
 		}
 	}
 	if changed {
-		if err := s.saveSegments(ctx, slices.Collect(maps.Values(s.man.Files)), nil); err != nil {
+		if err := s.saveSegments(ctx, slices.Collect(maps.Values(s.man.Files))); err != nil {
 			return rep, err
 		}
 	}

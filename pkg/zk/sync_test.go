@@ -146,7 +146,7 @@ func TestUploadOntoAnotherDevicesList(t *testing.T) {
 // its number.
 func oldSave(t *testing.T, s *Store, seq uint64) {
 	t.Helper()
-	raw, _ := json.Marshal(s.man)
+	raw, _ := json.Marshal(Manifest{Files: s.man.Files, Dirs: s.man.Dirs})
 	ct := seal(s.key[:], raw)
 	ref := rootRef{Hash: hashOf(ct), Seq: seq}
 	for _, n := range s.Nodes {

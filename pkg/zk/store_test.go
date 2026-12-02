@@ -211,21 +211,28 @@ func TestReconcileWithdrawnNodes(t *testing.T) {
 	if err := s.Get(ctx, "a.txt", &out); err != nil || !bytes.Equal(out.Bytes(), data) {
 		t.Fatalf("after rebuild: %v", err)
 	}
-	// Two more go: too few pieces left, the file leaves the list.
+	// Two more go: too few pieces left. It can't be opened now, but stays
+	// listed: the machines may only be off.
 	srvs[1].Close()
 	srvs[2].Close()
 	s.SetNodes([]string{urls[3]})
 	dropped, err := s.Reconcile(ctx)
 	if err != nil || len(dropped) != 1 {
-		t.Fatalf("expected a.txt dropped: %v %v", dropped, err)
+		t.Fatalf("expected a.txt short of pieces: %v %v", dropped, err)
 	}
-	if l, _ := s.List(); len(l) != 0 {
-		t.Fatalf("a file that isn't there is listed: %v", l)
+	if l, _ := s.List(); len(l) != 1 {
+		t.Fatalf("the file left the list: %v", l)
 	}
-	// A fresh client (restarted device) whose list was on machines that
-	// are all gone starts with an empty list instead of failing.
+	// A restarted device finds the list on the machine that's left.
 	s2 := &Store{Nodes: []string{urls[3]}, Token: "tok", K: 2, M: 1, Dir: home}
-	if l, err := s2.List(); err != nil || len(l) != 0 {
-		t.Fatalf("fresh client: %v %v", l, err)
+	if l, err := s2.List(); err != nil || len(l) != 1 {
+		t.Fatalf("restarted: %v %v", l, err)
+	}
+	// With another machine only, it starts an empty list instead of failing.
+	srvs[3].Close()
+	more, _, _ := nodes(t, 1)
+	s3 := &Store{Nodes: more, Token: "tok", K: 2, M: 1, Dir: home}
+	if l, err := s3.List(); err != nil || len(l) != 0 {
+		t.Fatalf("another machine: %v %v", l, err)
 	}
 }

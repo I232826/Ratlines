@@ -81,18 +81,15 @@ func (z ZKAPI) store() (*zk.Store, error) {
 	}
 	nodes := z.nodes()
 	if len(nodes) == 0 {
-		z.s.SetNodes(nil) // so storage offered again counts as new (what was there is gone)
+		z.s.SetNodes(nil) // so storage offered again counts as new (what was there may be gone)
 		return nil, ErrNoStorage
 	}
 	if z.s.SetNodes(nodes) {
-		// A machine stopped (or started) offering storage: rebuild what it
-		// held elsewhere, drop what can't be.
+		// A machine stopped (or started) offering storage: rebuild elsewhere
+		// what it held, as far as that goes (the daily check tries again).
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		_, err := z.s.Reconcile(ctx)
+		z.s.Reconcile(ctx)
 		cancel()
-		if err != nil && !strings.Contains(err.Error(), "no node took") {
-			return nil, err
-		}
 	}
 	return z.s, nil
 }

@@ -3,6 +3,8 @@ package zk
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +25,9 @@ import (
 //   - before anything, a device takes over the newest list (fresh);
 //   - a changed list gets the number after the one it was made from. If
 //     another device was faster the machines refuse it (errConflict), and
-//     the change is made again on that device's list (change).
+//     the change is made again on that device's list (change);
+//   - a list knows the ones it was made from, so one that went its own way
+//     (its machines were off) is told from an old one, and joined.
 
 var (
 	// errConflict: another device saved the list meanwhile.
@@ -111,81 +115,140 @@ func (s *Store) findRoot(ctx context.Context) (rootRef, bool) {
 	return best.ref, true
 }
 
-// fresh takes over the newest file list, if another device made one. With
-// no machine answering, what's here stands. Callers hold s.mu.
+// lineMax is how many versions back a list knows where it came from.
+const lineMax = 256
+
+// knows: o is m, or one m was made from.
+func (m *Manifest) knows(o *Manifest) bool {
+	return o.Ver != "" && (m.Ver == o.Ver || slices.Contains(m.Line, o.Ver))
+}
+
+// fresh takes over the newest file list, if another device made one. A
+// list that went its own way (made while this one's machines were off, or
+// by a device still saving blindly) is joined, not dropped. With no
+// machine answering, what's here stands. Callers hold s.mu.
 func (s *Store) fresh(ctx context.Context) error {
 	for try := 0; ; try++ {
 		if err := s.init(); err != nil {
 			return err
 		}
-		best := s.newest(s.slots(ctx))
-		switch {
-		case best == nil:
+		was, wasRef := s.man, s.root
+		seen := s.slots(ctx)
+		best := s.newest(seen)
+		if best == nil {
 			return nil
-		case best.empty:
+		}
+		if best.empty {
 			if best.seq > s.root.Seq {
 				return errRekeyed
 			}
 			return nil
-		case best.ref.Hash == s.root.Hash:
-			if s.root.Seq < best.seq {
-				s.root.Seq = best.seq
-				s.writeRoot()
-			}
-			return nil
-		case best.seq <= s.root.Seq:
-			return nil // ours is newer (a machine has an old address)
 		}
-		man, err := s.load(ctx, best.ref)
-		if err != nil {
-			if !slices.ContainsFunc(best.ref.Nodes, func(n string) bool { return slices.Contains(s.Nodes, n) }) {
-				s.root.Seq = best.seq // it went with its machines
-				return nil
+		var apart []*Manifest // lists that went their own way
+		var apartRefs []rootRef
+		switch {
+		case best.ref.Hash == s.root.Hash:
+			s.root.Seq = max(s.root.Seq, best.seq)
+		case best.seq > s.root.Seq:
+			man, err := s.load(ctx, best.ref)
+			if err != nil && slices.ContainsFunc(best.ref.Nodes, func(n string) bool { return slices.Contains(s.Nodes, n) }) {
+				// Replaced by a yet newer one just now, most likely.
+				if try < 4 && sleep(ctx, 50*time.Millisecond) {
+					continue
+				}
+				return fmt.Errorf("%w (%v)", errBehind, err)
 			}
-			// Replaced by a yet newer one just now, most likely.
-			if try < 4 && sleep(ctx, 50*time.Millisecond) {
+			if err != nil {
+				// Its machines are off; ours goes on, and they meet later.
+				s.root.Seq = best.seq
+				break
+			}
+			if !man.knows(was) && len(was.Files)+len(was.Dirs) > 0 {
+				apart, apartRefs = append(apart, was), append(apartRefs, wasRef)
+			}
+			s.man, s.root = man, best.ref
+		}
+		for _, x := range seen {
+			if x.empty || x.ref.Hash == s.root.Hash || s.behind[x.ref.Hash] ||
+				slices.ContainsFunc(append(apartRefs, s.litter...), func(l rootRef) bool { return l.Hash == x.ref.Hash }) {
 				continue
 			}
-			return fmt.Errorf("%w (%v)", errBehind, err)
+			man, err := s.load(ctx, x.ref)
+			if err != nil {
+				continue // an old list, long deleted (or not to be had now)
+			}
+			if s.man.knows(man) {
+				s.setBehind(x.ref)
+				continue
+			}
+			apart, apartRefs = append(apart, man), append(apartRefs, x.ref)
+			s.root.Seq = max(s.root.Seq, x.seq)
 		}
-		old, oldRef := s.man, s.root
-		s.man, s.root = man, best.ref
-		if oldRef.Hash == "" || oldRef.Seq != 0 {
+		joined := false
+		if len(apart) > 0 {
+			s.man = s.man.clone()
+			for _, o := range apart {
+				joined = s.join(ctx, o) || joined
+			}
+		}
+		if !joined {
+			for _, r := range apartRefs {
+				s.setBehind(r) // nothing in it that isn't here
+			}
 			s.writeRoot()
 			return nil
 		}
-		// This device's list is from before devices took over each other's:
-		// the two may have grown apart. Once: what only this one has, and is
-		// still there, joins the newest.
-		if !s.join(ctx, old) {
-			s.writeRoot()
-			return nil
-		}
-		s.litter = append(s.litter, oldRef) // ours goes once the joined one is in place
-		err = s.saveManifest(ctx)
+		n := len(s.litter)
+		s.litter = append(s.litter, apartRefs...)
+		err := s.saveManifest(ctx)
 		if err == nil {
 			return nil
 		}
-		// Not saved: zk.root still says where ours is; from the start again.
-		s.litter = slices.DeleteFunc(s.litter, func(l rootRef) bool { return l.Hash == oldRef.Hash })
-		s.man, s.root = nil, rootRef{}
-		if !errors.Is(err, errConflict) || try >= 5 {
-			return err
+		// Not saved: as it was, the next one tries again.
+		s.litter = slices.Delete(s.litter, n, n+len(apartRefs))
+		s.man, s.root = was, wasRef
+		if !errors.Is(err, errConflict) || try >= 8 {
+			return fmt.Errorf("%w (%v)", errBehind, err)
+		}
+		if !sleep(ctx, time.Duration(20+mrand.IntN(60*(try+1)))*time.Millisecond) {
+			return ctx.Err()
 		}
 	}
 }
 
-// join adds what old lists and s.man doesn't, if its pieces are still
-// there (a deleted file's aren't). It reports whether it added anything.
-func (s *Store) join(ctx context.Context, old *Manifest) bool {
-	have := map[string]bool{}
-	for _, f := range s.man.Files {
-		have[string(f.Key)] = true
+// setBehind remembers that the list at ref has nothing this one hasn't.
+func (s *Store) setBehind(ref rootRef) {
+	if s.behind == nil {
+		s.behind = map[string]bool{}
+	}
+	s.behind[ref.Hash] = true
+}
+
+func (m *Manifest) clone() *Manifest {
+	c := *m
+	c.Files, c.Dirs, c.Line = maps.Clone(m.Files), maps.Clone(m.Dirs), slices.Clone(m.Line)
+	return &c
+}
+
+// join makes s.man what it and o list together (a file is known by its
+// key). Of what only one of them lists, files whose pieces are gone stay
+// out: deleted. It reports whether that changed s.man.
+func (s *Store) join(ctx context.Context, o *Manifest) bool {
+	have, theirs := map[string]bool{}, map[string]bool{}
+	for _, f := range o.Files {
+		theirs[string(f.Key)] = true
 	}
 	added := false
-	for _, name := range slices.Sorted(maps.Keys(old.Files)) {
-		f := old.Files[name]
-		if have[string(f.Key)] || !s.whole(ctx, f) {
+	for name, f := range maps.Clone(s.man.Files) {
+		have[string(f.Key)] = true
+		if !theirs[string(f.Key)] && s.gone(ctx, f) {
+			delete(s.man.Files, name)
+			added = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(o.Files)) {
+		f := o.Files[name]
+		if have[string(f.Key)] || s.gone(ctx, f) {
 			continue
 		}
 		as := name
@@ -198,28 +261,63 @@ func (s *Store) join(ctx context.Context, old *Manifest) bool {
 		s.man.Files[as] = f
 		added = true
 	}
+	for p, at := range o.Dirs {
+		if !s.isDir(p) && s.fits(p) == nil {
+			if s.man.Dirs == nil {
+				s.man.Dirs = map[string]time.Time{}
+			}
+			s.man.Dirs[p] = at
+			added = true
+		}
+	}
+	if added {
+		for _, v := range append(slices.Clone(o.Line), o.Ver) {
+			if v != "" && !slices.Contains(s.man.Line, v) {
+				s.man.Line = append(s.man.Line, v)
+			}
+		}
+	}
 	return added
 }
 
-// whole: enough of f's pieces are still on their machines.
-func (s *Store) whole(ctx context.Context, f *File) bool {
+// gone: so many of f's pieces are no longer on their machines, which say
+// so themselves, that it can't come back. A machine that's off says
+// nothing.
+func (s *Store) gone(ctx context.Context, f *File) bool {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	for _, sg := range f.Segments {
-		n := 0
+		left := len(sg.Pieces)
 		for _, p := range sg.Pieces {
-			if n < sg.K && slices.Contains(s.Nodes, p.Node) && s.holds(ctx, p) {
-				n++
+			if !slices.Contains(s.Nodes, p.Node) {
+				continue
+			}
+			resp, err := s.req(ctx, http.MethodHead, p.Node+"/blobs/"+p.Hash, nil)
+			if err != nil {
+				continue
+			}
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusNotFound {
+				left--
 			}
 		}
-		if n < sg.K {
-			return false
+		if left < sg.K {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // load fetches and opens the list at ref.
 func (s *Store) load(ctx context.Context, ref rootRef) (*Manifest, error) {
-	blob, err := s.fetchAny(ctx, ref.Hash, ref.Nodes)
+	// Only from machines that are on: one that isn't answers in a minute.
+	var from []string
+	for _, n := range ref.Nodes {
+		if slices.Contains(s.Nodes, n) {
+			from = append(from, n)
+		}
+	}
+	blob, err := s.fetchAny(ctx, ref.Hash, from)
 	if err != nil {
 		return nil, err
 	}
@@ -268,21 +366,16 @@ func sleep(ctx context.Context, d time.Duration) bool {
 }
 
 // saveSegments saves where files' pieces are now (after checks and
-// repairs, done on the list as it was then), and takes dropped off the
-// list. A file is known by its key: another device may have moved it.
-func (s *Store) saveSegments(ctx context.Context, files []*File, dropped []*File) error {
-	mine, gone := map[string]*File{}, map[string]bool{}
+// repairs, done on the list as it was then). A file is known by its key:
+// another device may have moved it.
+func (s *Store) saveSegments(ctx context.Context, files []*File) error {
+	mine := map[string]*File{}
 	for _, f := range files {
 		mine[string(f.Key)] = f
 	}
-	for _, f := range dropped {
-		gone[string(f.Key)] = true
-	}
 	return s.change(ctx, func() error {
 		for name, f := range maps.Clone(s.man.Files) {
-			if gone[string(f.Key)] {
-				delete(s.man.Files, name)
-			} else if m := mine[string(f.Key)]; m != nil && m != f {
+			if m := mine[string(f.Key)]; m != nil && m != f {
 				c := *f
 				c.Segments = m.Segments
 				s.man.Files[name] = &c
@@ -296,7 +389,15 @@ func (s *Store) saveSegments(ctx context.Context, files []*File, dropped []*File
 // it the list (in place of s.root), and remembers where it is. Callers
 // hold s.mu.
 func (s *Store) saveManifest(ctx context.Context) error {
-	raw, err := json.Marshal(s.man)
+	ver := make([]byte, 8)
+	rand.Read(ver)
+	man := *s.man
+	if man.Ver != "" {
+		man.Line = append(slices.Clone(man.Line), man.Ver)
+	}
+	man.Line = man.Line[max(0, len(man.Line)-lineMax):]
+	man.Ver = hex.EncodeToString(ver)
+	raw, err := json.Marshal(man)
 	if err != nil {
 		return err
 	}
@@ -323,10 +424,10 @@ func (s *Store) saveManifest(ctx context.Context) error {
 		s.litter = append(s.litter, ref)
 		return errConflict
 	}
-	old := s.root
-	s.root = ref
+	old, oldMan := s.root, *s.man
+	s.root, s.man.Ver, s.man.Line = ref, man.Ver, man.Line
 	if err := s.writeRoot(); err != nil && took == 0 {
-		s.root = old
+		s.root, s.man.Ver, s.man.Line = old, oldMan.Ver, oldMan.Line
 		s.dropList(context.WithoutCancel(ctx), ref)
 		return err
 	}
