@@ -5504,18 +5504,20 @@ class ShareRows:
     def __init__(self, people, me):
         self.rows, self.items, self.busy = [], [], False
         for owner, name in people:
-            row = Adw.ActionRow(title=GLib.markup_escape_text(name + (" (you)" if owner == me else "")))
-            chk = Gtk.CheckButton(active=owner == me, valign=Gtk.Align.CENTER)
-            row.add_prefix(chk)
-            sl = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
-            sl.set_size_request(170, -1)
-            sl.set_valign(Gtk.Align.CENTER)
-            sl.set_draw_value(False)
+            # The slider below the name: beside it there's no room for both.
+            chk = Gtk.CheckButton(active=owner == me, label=name + (" (you)" if owner == me else ""), hexpand=True)
             lbl = label("", ("dim",))
-            lbl.set_width_chars(5)
-            lbl.set_xalign(1)
-            row.add_suffix(sl)
-            row.add_suffix(lbl)
+            lbl.set_wrap(False)
+            top = Gtk.Box(spacing=8)
+            top.append(chk)
+            top.append(lbl)
+            sl = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+            sl.set_hexpand(True)
+            sl.set_draw_value(False)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12)
+            col.append(top)
+            col.append(sl)
+            row = Gtk.ListBoxRow(activatable=False, child=col)
             it = {"owner": owner, "name": name, "check": chk, "slider": sl, "label": lbl, "pct": 0}
             chk.connect("toggled", lambda _c: self.even())
             sl.connect("value-changed", lambda s, it=it: self.moved(it, round(s.get_value())))
@@ -5550,7 +5552,8 @@ class ShareRows:
         on = self.owners()
         for it in self.items:
             it["slider"].set_value(it["pct"])
-            it["slider"].set_sensitive(it in on and len(on) > 1)
+            it["slider"].set_visible(it in on)
+            it["slider"].set_sensitive(len(on) > 1)
             it["label"].set_label(f"{it['pct']} %" if it in on else "")
         self.busy = False
 

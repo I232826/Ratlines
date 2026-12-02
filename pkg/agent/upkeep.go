@@ -129,6 +129,14 @@ func OwnerNames(n *node.Node) map[string]string {
 		}
 		out["device:"+d.Name] = d.Name + " (no owner set)"
 	}
+	// People whose devices are all off are people still.
+	if seenBook != nil {
+		for _, d := range seenBook.All() {
+			if d.Owner != "" && out[d.Owner] == "" && !net.IsRevoked(d.PublicKey) {
+				out[d.Owner] = cert.Owner{ID: d.Owner, Name: d.OwnerName}.String()
+			}
+		}
+	}
 	for _, h := range net.Policy.Handouts {
 		out["handout:"+h.Name] = h.Name + " (handed-out config)"
 	}

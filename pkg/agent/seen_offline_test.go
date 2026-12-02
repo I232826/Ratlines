@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/I232826/Ratlines/pkg/node"
 )
 
 // A machine that's switched off is offline, not "not yours".
@@ -21,5 +23,19 @@ func TestNotThere(t *testing.T) {
 	}
 	if err := notThere("ghost", "", "no device \"ghost\""); err.Error() != "no device \"ghost\"" {
 		t.Fatalf("unknown: %v", err)
+	}
+}
+
+// Someone whose devices are all off is listed as a person still.
+func TestOwnerNamesOff(t *testing.T) {
+	old := seenBook
+	defer func() { seenBook = old }()
+	seenBook = &SeenBook{got: map[string]SeenDevice{
+		"laptop": {Name: "laptop", Owner: "user:mara", OwnerName: "mara"},
+		"thing":  {Name: "thing"},
+	}}
+	l := OwnerNames(&node.Node{})
+	if len(l) != 1 || !strings.HasPrefix(l["user:mara"], "mara #") {
+		t.Fatal(l)
 	}
 }
