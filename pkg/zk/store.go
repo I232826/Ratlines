@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"github.com/I232826/Ratlines/pkg/secretfile"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -45,6 +46,10 @@ type Store struct {
 	mu  sync.Mutex
 	key [32]byte
 	man *Manifest
+	// root is the list man is (as last taken over or saved); litter are
+	// lists this device stored that didn't become it.
+	root   rootRef
+	litter []rootRef
 	// going are the uploads sending their pieces now (without mu held).
 	going map[*upload]bool
 }
@@ -96,7 +101,7 @@ func (s *Store) holds(ctx context.Context, p Piece) bool {
 func (s *Store) Reconcile(ctx context.Context) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.init(); err != nil {
+	if err := s.fresh(ctx); err != nil {
 		return nil, err
 	}
 	have := map[string]bool{}
@@ -104,7 +109,9 @@ func (s *Store) Reconcile(ctx context.Context) ([]string, error) {
 		have[n] = true
 	}
 	var dropped []string
+	var lost []*File
 	changed := false
+	all := slices.Collect(maps.Values(s.man.Files))
 	for name, f := range s.man.Files {
 		ok := true
 		for si := range f.Segments {
@@ -129,13 +136,17 @@ func (s *Store) Reconcile(ctx context.Context) ([]string, error) {
 			}
 		}
 		if !ok {
-			delete(s.man.Files, name)
-			s.deletePieces(ctx, f) // what's left of it, on the remaining nodes
+			lost = append(lost, f)
 			dropped = append(dropped, name)
 		}
 	}
 	if changed {
-		return dropped, s.saveManifest(ctx)
+		if err := s.saveSegments(ctx, all, lost); err != nil {
+			return dropped, err
+		}
+		for _, f := range lost {
+			s.deletePieces(ctx, f) // what's left of it, on the remaining nodes
+		}
 	}
 	return dropped, nil
 }
@@ -215,7 +226,7 @@ func (s *Store) init() error {
 	default:
 		return fmt.Errorf("zk: key %s unreadable", kp)
 	}
-	s.man = &Manifest{Files: map[string]*File{}}
+	s.man, s.root = &Manifest{Files: map[string]*File{}}, rootRef{}
 	var r rootRef
 	root, err := os.ReadFile(filepath.Join(s.Dir, "zk.root"))
 	if err != nil {
@@ -245,6 +256,8 @@ func (s *Store) init() error {
 		if ok && found.Hash != r.Hash {
 			if blob, err = s.fetchAny(context.Background(), found.Hash, found.Nodes); err == nil {
 				r = found
+				s.root = r
+				s.writeRoot()
 			}
 		}
 		if err != nil {
@@ -265,6 +278,7 @@ func (s *Store) init() error {
 		s.man = nil
 		return fmt.Errorf("zk: manifest doesn't open with this key: %w", err)
 	}
+	s.root = r
 	return json.Unmarshal(plain, s.man)
 }
 
@@ -272,6 +286,9 @@ func (s *Store) init() error {
 type rootRef struct {
 	Hash  string   `json:"hash"`
 	Nodes []string `json:"nodes"`
+	// Seq is its slot's number; 0: from before devices took over each
+	// other's lists.
+	Seq uint64 `json:"seq,omitempty"`
 }
 
 // seal encrypts with XChaCha20-Poly1305 (random nonce in front).
@@ -418,7 +435,7 @@ func (s *Store) Put(ctx context.Context, name string, r io.Reader) error {
 		return err
 	}
 	s.mu.Lock()
-	err = s.init()
+	err = s.fresh(ctx)
 	if err == nil {
 		if _, ok := s.man.Files[name]; !ok {
 			err = s.fits(name)
@@ -479,26 +496,19 @@ func (s *Store) Put(ctx context.Context, name string, r io.Reader) error {
 	if u.gone {
 		return stopped(errGone)
 	}
-	if err := s.init(); err != nil {
-		return stopped(err)
-	}
-	name = u.name
-	if _, ok := s.man.Files[name]; !ok {
-		if err := s.fits(name); err != nil {
-			return stopped(err)
-		}
-	}
 	if err := s.offGone(ctx, f); err != nil {
 		return stopped(err)
 	}
-	old := s.man.Files[name]
-	s.man.Files[name] = f
-	if err := s.saveManifest(ctx); err != nil {
-		if old != nil {
-			s.man.Files[name] = old
-		} else {
-			delete(s.man.Files, name)
+	var old *File
+	if err := s.change(ctx, func() error {
+		if old = s.man.Files[u.name]; old == nil {
+			if err := s.fits(u.name); err != nil {
+				return err
+			}
 		}
+		s.man.Files[u.name] = f
+		return nil
+	}); err != nil {
 		return stopped(err)
 	}
 	if old != nil {
@@ -600,7 +610,7 @@ func (s *Store) openSegment(key []byte, seg int, sg Segment, sh [][]byte) ([]byt
 func (s *Store) Get(ctx context.Context, name string, w io.Writer) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.init(); err != nil {
+	if err := s.fresh(ctx); err != nil && !errors.Is(err, errBehind) {
 		return err
 	}
 	f, ok := s.man.Files[name]
@@ -636,7 +646,8 @@ type Entry struct {
 func (s *Store) List() ([]Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.init(); err != nil {
+	// Better the list as last known than none.
+	if err := s.fresh(context.Background()); err != nil && !errors.Is(err, errBehind) {
 		return nil, err
 	}
 	out := []Entry{}
@@ -684,34 +695,32 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.init(); err != nil {
-		return err
-	}
-	files, dirs := s.snapshot()
 	var gone []*File
-	goneUnder := "" // a folder: what's still going up into it stops
-	if f, ok := s.man.Files[name]; ok {
-		delete(s.man.Files, name)
-		gone = append(gone, f)
-	} else if s.isDir(name) {
-		pre := name + "/"
-		for n, f := range files {
-			if strings.HasPrefix(n, pre) {
+	var goneUnder string // a folder: what's still going up into it stops
+	if err := s.change(ctx, func() error {
+		gone, goneUnder = nil, ""
+		if f, ok := s.man.Files[name]; ok {
+			delete(s.man.Files, name)
+			gone = append(gone, f)
+			return nil
+		}
+		if !s.isDir(name) {
+			return fmt.Errorf("zk: no file %q", name)
+		}
+		goneUnder = name + "/"
+		for n, f := range maps.Clone(s.man.Files) {
+			if strings.HasPrefix(n, goneUnder) {
 				delete(s.man.Files, n)
 				gone = append(gone, f)
 			}
 		}
-		for n := range dirs {
-			if n == name || strings.HasPrefix(n, pre) {
+		for n := range maps.Clone(s.man.Dirs) {
+			if n == name || strings.HasPrefix(n, goneUnder) {
 				delete(s.man.Dirs, n)
 			}
 		}
-		goneUnder = pre
-	} else {
-		return fmt.Errorf("zk: no file %q", name)
-	}
-	if err := s.saveManifest(ctx); err != nil {
-		s.restore(files, dirs)
+		return nil
+	}); err != nil {
 		return err
 	}
 	for u := range s.going {
@@ -735,49 +744,6 @@ func (s *Store) deletePieces(ctx context.Context, f *File) {
 	}
 }
 
-// saveManifest stores the encrypted manifest on every node it can reach
-// and remembers where. Callers hold s.mu.
-func (s *Store) saveManifest(ctx context.Context) error {
-	raw, err := json.Marshal(s.man)
-	if err != nil {
-		return err
-	}
-	ct := seal(s.key[:], raw)
-	ref := rootRef{Hash: hashOf(ct)}
-	for _, n := range s.Nodes {
-		if s.put(ctx, n, ct) == nil {
-			ref.Nodes = append(ref.Nodes, n)
-		}
-	}
-	if len(ref.Nodes) < 2 && len(s.Nodes) >= 2 {
-		return fmt.Errorf("zk: could store the file list on only %d node(s)", len(ref.Nodes))
-	}
-	if len(ref.Nodes) == 0 {
-		return errors.New("zk: no node took the file list")
-	}
-	var old rootRef
-	if b, err := os.ReadFile(filepath.Join(s.Dir, "zk.root")); err == nil {
-		json.Unmarshal(b, &old)
-	}
-	b, _ := json.Marshal(ref)
-	tmp := filepath.Join(s.Dir, "zk.root.tmp")
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, filepath.Join(s.Dir, "zk.root")); err != nil {
-		return err
-	}
-	s.publishRoot(ctx, ref)
-	if old.Hash != "" && old.Hash != ref.Hash {
-		for _, n := range old.Nodes {
-			if resp, err := s.req(ctx, http.MethodDelete, n+"/blobs/"+old.Hash, nil); err == nil {
-				resp.Body.Close()
-			}
-		}
-	}
-	return nil
-}
-
 // --- proofs and repair
 
 // Report is what Check found and did.
@@ -796,7 +762,7 @@ func (s *Store) Check(ctx context.Context) (Report, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var rep Report
-	if err := s.init(); err != nil {
+	if err := s.fresh(ctx); err != nil {
 		return rep, err
 	}
 	changed := false
@@ -833,7 +799,7 @@ func (s *Store) Check(ctx context.Context) (Report, error) {
 		}
 	}
 	if changed {
-		if err := s.saveManifest(ctx); err != nil {
+		if err := s.saveSegments(ctx, slices.Collect(maps.Values(s.man.Files)), nil); err != nil {
 			return rep, err
 		}
 	}

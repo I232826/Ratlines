@@ -89,25 +89,25 @@ func (s *Store) MakeDir(ctx context.Context, p string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.init(); err != nil {
+	if err := s.fresh(ctx); err != nil {
 		return err
 	}
 	if s.isDir(p) {
 		return nil
 	}
-	if err := s.fits(p); err != nil {
-		return err
-	}
-	f, d := s.snapshot()
-	if s.man.Dirs == nil {
-		s.man.Dirs = map[string]time.Time{}
-	}
-	s.man.Dirs[p] = time.Now().UTC()
-	if err := s.saveManifest(ctx); err != nil {
-		s.restore(f, d)
-		return err
-	}
-	return nil
+	return s.change(ctx, func() error {
+		if s.isDir(p) {
+			return nil
+		}
+		if err := s.fits(p); err != nil {
+			return err
+		}
+		if s.man.Dirs == nil {
+			s.man.Dirs = map[string]time.Time{}
+		}
+		s.man.Dirs[p] = time.Now().UTC()
+		return nil
+	})
 }
 
 // Move renames or moves a file or a folder (with all in it) to to, which
@@ -125,9 +125,22 @@ func (s *Store) Move(ctx context.Context, from, to string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.init(); err != nil {
+	if err := s.change(ctx, func() error { return s.move(from, to) }); err != nil {
 		return err
 	}
+	// What's still going up into it (or replacing it) goes along.
+	for u := range s.going {
+		if u.name == from {
+			u.name = to
+		} else if rest, ok := strings.CutPrefix(u.name, from+"/"); ok {
+			u.name = to + "/" + rest
+		}
+	}
+	return nil
+}
+
+// move changes the list for Move.
+func (s *Store) move(from, to string) error {
 	f, d := s.snapshot()
 	if file, ok := s.man.Files[from]; ok {
 		if err := s.fits(to); err != nil {
@@ -160,18 +173,6 @@ func (s *Store) Move(ctx context.Context, from, to string) error {
 		}
 	} else {
 		return fmt.Errorf("zk: no file or folder %q", from)
-	}
-	if err := s.saveManifest(ctx); err != nil {
-		s.restore(f, d)
-		return err
-	}
-	// What's still going up into it (or replacing it) goes along.
-	for u := range s.going {
-		if u.name == from {
-			u.name = to
-		} else if rest, ok := strings.CutPrefix(u.name, from+"/"); ok {
-			u.name = to + "/" + rest
-		}
 	}
 	return nil
 }
