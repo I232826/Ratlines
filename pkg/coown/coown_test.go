@@ -466,3 +466,31 @@ func TestSeal(t *testing.T) {
 	}
 	w.replays()
 }
+
+func TestTwoPeopleWithoutANeutralOne(t *testing.T) {
+	w := newWorld(t)
+	c := Charter{Title: "box", Parts: []Part{{Spec: "x"}}, Founders: []Founder{{"user:a", "a", 100}, {"user:b", "b", 100}}}
+	three := c
+	three.Founders = append(append([]Founder{}, c.Founders...), Founder{"user:c", "c", 1})
+	w.no("a", Found, three)
+	id := w.do("a", Found, c)
+	w.do("b", Sign, map[string]string{"ID": id})
+	out := w.do("b", Withdraw, nil)
+	// The one who's left doesn't appoint someone alone.
+	n := w.do("a", Propose, Proposal{What: Neutral, Owner: "user:n"})
+	if w.s.NeutralID != "" || w.state(n) != "open" {
+		t.Fatal("a appointed who settles it")
+	}
+	v := int64(1)
+	w.no("n", Rule, Ruling{Payout: out, Value: &v})
+	w.do("b", Vote, Ballot{n, true})
+	if w.s.NeutralID != "user:n" {
+		t.Fatal(w.state(n))
+	}
+	w.do("a", Price, PriceEntry{out, 0, 200, ""})
+	w.do("b", Price, PriceEntry{out, 0, 300, ""})
+	if p := w.s.payout(out); p.Value != 250 || p.Amount != 125 {
+		t.Fatal(p.Value, p.Amount)
+	}
+	w.replays()
+}

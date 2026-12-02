@@ -336,6 +336,8 @@ func (c *CoOwn) take(op coown.Op) error {
 		var ch coown.Charter
 		json.Unmarshal(op.Body, &ch)
 		switch {
+		case ch.Neutral == "" && len(c.people(me, nw)) > 2:
+			return errors.New("there are others in the network: one of them, who isn't an owner, settles disputes")
 		case !c.state.Active && time.Now().After(c.local.OpenUntil):
 			return errors.New("on the machine itself, allow it to be co-owned first")
 		case c.local.Own && !slices.ContainsFunc(ch.Founders, func(f coown.Founder) bool { return f.Owner == me.Owner }):
@@ -358,6 +360,30 @@ func (c *CoOwn) take(op coown.Op) error {
 		}
 	}
 	return c.append(op, time.Now())
+}
+
+// people are those in the network, as far as this machine knows, switched
+// off ones too: not the machine's own identity (when it has one).
+func (c *CoOwn) people(me *cert.Certificate, nw coord.Network) map[string]bool {
+	out := map[string]bool{}
+	for _, d := range nw.Devices {
+		out[d.Owner] = true
+	}
+	if seenBook != nil {
+		for _, d := range seenBook.All() {
+			out[d.Owner] = true
+		}
+	}
+	delete(out, "")
+	if !c.local.Own {
+		delete(out, me.Owner)
+	}
+	for o := range out { // other co-owned machines aren't people
+		if c.Gossip != nil && len(c.Gossip.Rolls(o)) > 0 {
+			delete(out, o)
+		}
+	}
+	return out
 }
 
 // append adds a step to the list, if the rules allow it. Callers hold c.mu.

@@ -995,6 +995,9 @@ func (g *Gossip) Fetch(_ context.Context) (coord.Network, error) {
 		if d.Endpoint == "" && rec.Name != g.self.Name {
 			d.Endpoint = g.observedEndpoint(rec)
 		}
+		if rec.Name != g.self.Name {
+			d.LAN = g.lanEndpoint(rec)
+		}
 		d.OnionKey = rec.OnionKey
 		n.Devices = append(n.Devices, d)
 		// A device's own offers and grants, as it signed them; it may

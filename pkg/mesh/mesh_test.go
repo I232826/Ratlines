@@ -138,7 +138,7 @@ func TestKeepLiveEndpointsPreservesRoamedEndpoint(t *testing.T) {
 		{PublicKey: stale, Endpoint: roamed, LastHandshakeTime: now.Add(-10 * time.Minute)},
 		// fresh: not on the device yet
 	}
-	KeepLiveEndpoints(&cfg, current, now)
+	KeepLiveEndpoints(&cfg, current, now, nil)
 
 	if cfg.Peers[0].Endpoint != nil {
 		t.Error("live session: endpoint must be left alone so WireGuard keeps the roamed address")
@@ -148,5 +148,25 @@ func TestKeepLiveEndpointsPreservesRoamedEndpoint(t *testing.T) {
 	}
 	if cfg.Peers[2].Endpoint != guess {
 		t.Error("new peer: the coordinator's endpoint should be applied")
+	}
+}
+
+// A peer on this device's own network is gone to there, live session or not.
+func TestMoveToTheCommonNetwork(t *testing.T) {
+	k := mustKey(t)
+	at := &net.UDPAddr{IP: net.ParseIP("203.0.113.9"), Port: 4001}
+	lan := &net.UDPAddr{IP: net.ParseIP("192.168.1.20"), Port: 4001}
+	now := time.Now()
+	current := []wgtypes.Peer{{PublicKey: k, Endpoint: at, LastHandshakeTime: now.Add(-time.Second)}}
+	for _, move := range []bool{false, true} {
+		cfg := DeviceConfig{InterfaceName: "rat0", Peers: []Peer{{PublicKey: k, Endpoint: lan, AllowedIPs: []net.IPNet{{IP: net.ParseIP("10.44.0.2"), Mask: net.CIDRMask(32, 32)}}, Move: move}}}
+		wg, err := BuildWGConfig(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		KeepLiveEndpoints(&wg, current, now, cfg.Moving())
+		if got := wg.Peers[0].Endpoint != nil; got != move {
+			t.Fatalf("move %v: %v", move, wg.Peers[0].Endpoint)
+		}
 	}
 }

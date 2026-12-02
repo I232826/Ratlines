@@ -47,6 +47,9 @@ func (p *PeerSigner) PeerRequest(ctx context.Context, method, url string, body [
 	c := p.Client
 	if c == nil {
 		c = &http.Client{Timeout: 30 * time.Second}
+		if _, ok := ctx.Deadline(); ok {
+			c.Timeout = 0 // the caller says how long (a download takes longer)
+		}
 	}
 	return c.Do(req)
 }

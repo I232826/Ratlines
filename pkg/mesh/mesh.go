@@ -27,6 +27,10 @@ type Peer struct {
 	// Quiet: nothing is sent to it without need (no keepalive), so being
 	// on doesn't show.
 	Quiet bool
+	// Move: go to Endpoint even from a session that works elsewhere (it's
+	// on the same network; WireGuard finds its way back if it isn't
+	// reached there).
+	Move bool
 }
 
 // DeviceConfig is the desired state of this device's local WireGuard
@@ -101,7 +105,7 @@ const LiveSessionWindow = 3 * time.Minute
 // actually arrive from ("roaming"), which is the only correct address
 // for a peer behind a NAT that remapped its port. Re-applying the
 // coordinator's guess on every sync would clobber it.
-func KeepLiveEndpoints(cfg *wgtypes.Config, current []wgtypes.Peer, now time.Time) {
+func KeepLiveEndpoints(cfg *wgtypes.Config, current []wgtypes.Peer, now time.Time, move map[wgtypes.Key]bool) {
 	live := make(map[wgtypes.Key]bool, len(current))
 	for _, p := range current {
 		if !p.LastHandshakeTime.IsZero() && now.Sub(p.LastHandshakeTime) < LiveSessionWindow && p.Endpoint != nil {
@@ -109,10 +113,22 @@ func KeepLiveEndpoints(cfg *wgtypes.Config, current []wgtypes.Peer, now time.Tim
 		}
 	}
 	for i := range cfg.Peers {
-		if live[cfg.Peers[i].PublicKey] {
+		if live[cfg.Peers[i].PublicKey] && !move[cfg.Peers[i].PublicKey] {
 			cfg.Peers[i].Endpoint = nil
 		}
 	}
+}
+
+// Moving are cfg's peers that go to their endpoint whatever session they
+// have.
+func (cfg DeviceConfig) Moving() map[wgtypes.Key]bool {
+	out := map[wgtypes.Key]bool{}
+	for _, p := range cfg.Peers {
+		if p.Move {
+			out[p.PublicKey] = true
+		}
+	}
+	return out
 }
 
 // PrunePeers adds a removal entry to cfg for every peer currently on the

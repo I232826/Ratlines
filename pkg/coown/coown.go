@@ -200,7 +200,7 @@ type Part struct {
 type Charter struct {
 	Title    string    `json:"title"`
 	Founders []Founder `json:"founders"`
-	Neutral  string    `json:"neutral"` // owner ID; not a co-owner
+	Neutral  string    `json:"neutral"` // owner ID; not a co-owner ("": the network has only the two of them)
 	Parts    []Part    `json:"parts"`
 	Currency string    `json:"currency"`
 }
@@ -358,7 +358,8 @@ func Need(p Proposal) string {
 	switch p.What {
 	case Do, Uncut, Remove, Service:
 		return "majority"
-	case Sell, Wipe, Dissolve:
+	case Sell, Wipe, Dissolve, Neutral:
+		// Who settles disputes matters to whoever isn't paid out yet.
 		return "veto"
 	}
 	return "everyone"
@@ -611,7 +612,9 @@ func (c Charter) check(by string) error {
 		return errors.New("someone must have paid something")
 	case !seen[by]:
 		return errors.New("a founder founds it")
-	case c.Neutral == "" || seen[c.Neutral]:
+	case c.Neutral == "" && len(c.Founders) > 2:
+		return errors.New("someone who isn't one of the owners settles disputes")
+	case seen[c.Neutral]:
 		return errors.New("the neutral person isn't one of the owners")
 	case len(c.Parts) == 0:
 		return errors.New("what is it made of? (parts)")

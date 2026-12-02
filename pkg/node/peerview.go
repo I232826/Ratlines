@@ -97,6 +97,7 @@ func BuildPeers(n coord.Network, self string, opts PeerOptions) ([]mesh.Peer, er
 			PublicKey:  key,
 			Endpoint:   endpoint,
 			AllowedIPs: extra,
+			Move:       d.LAN != "" && endpoint != nil,
 			Quiet:      (me.Quiet || d.Quiet) && (me.Owner == "" || me.Owner != d.Owner),
 		})
 	}

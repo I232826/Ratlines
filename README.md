@@ -1089,7 +1089,9 @@ does nothing to itself they didn't decide.
 - **Shares count money**: what each paid in. Withdraw any time; who leaves
   or is removed is paid by the others, at what the parts cost like this,
   used (the median of what the co-owners found). A neutral person settles
-  disputes; payments happen outside Ratlines.
+  disputes (not in a network with two people: there's nobody else);
+  payments happen outside Ratlines. The founding dialog fills in the parts
+  your own machine can tell.
 - **The seal**: sealed by everyone, the machine watches what touches
   Ratlines: what it booted (TPM PCRs 0, 2, 4, 7), its program and services,
   its keys being opened, a debugger, being stopped by hand. Any of it

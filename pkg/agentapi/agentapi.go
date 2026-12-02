@@ -298,6 +298,8 @@ type MachineControl interface {
 	Take(ctx context.Context, letter string, devices []string) (any, error)
 	NetworkKeys() (any, error)
 	JoinOffered(ctx context.Context, offer json.RawMessage) (any, error)
+	// Specs are the machine's parts (pkg/agent/specs.go).
+	Specs() any
 }
 
 // CoOwnControl is co-ownership (pkg/agent/coown.go): the machines the
@@ -1725,6 +1727,9 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /machine", machine(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.Machine.View())
+	}))
+	mux.HandleFunc("GET /machine/specs", machine(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.Machine.Specs())
 	}))
 	mux.HandleFunc("PUT /machine/autopanic", machine(func(w http.ResponseWriter, r *http.Request) {
 		var a *roles.Autopanic

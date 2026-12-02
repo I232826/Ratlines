@@ -61,6 +61,9 @@ func localEndpoints(prefixes []netip.Prefix, port int) []string {
 // matters because countless home LANs share the same private range, so a
 // LAN address alone says nothing about being on *this* LAN.
 func chooseEndpoint(me, d coord.Device, localNets []netip.Prefix) string {
+	if d.LAN != "" {
+		return d.LAN // known, not guessed
+	}
 	if len(d.LocalEndpoints) > 0 && sameHost(me.Endpoint, d.Endpoint) {
 		for _, le := range d.LocalEndpoints {
 			ap, err := netip.ParseAddrPort(le)

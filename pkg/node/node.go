@@ -125,7 +125,8 @@ type Announcer interface {
 
 // Node is the running agent.
 type Node struct {
-	beat    atomic.Int64 // unix nanos: the sync loop last came round
+	moved   map[wgtypes.Key]moved // keepMoves (under syncMu)
+	beat    atomic.Int64          // unix nanos: the sync loop last came round
 	started time.Time
 	cfg     Config
 	id      *identity.Identity
@@ -320,6 +321,7 @@ func (n *Node) Sync(ctx context.Context) error {
 		return err
 	}
 
+	n.keepMoves(peers)
 	if n.relay != nil {
 		if cur, err := n.wg.Peers(n.cfg.InterfaceName); err == nil {
 			before := n.relayState.count()
@@ -347,6 +349,7 @@ func (n *Node) Sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	n.callMoved(peers)
 	if n.cfg.Exit != "" && n.link != nil {
 		if err := n.link.SetExit(true); err != nil {
 			n.logger.Warn("exit routing failed", "err", err)

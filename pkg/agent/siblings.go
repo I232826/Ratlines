@@ -71,7 +71,7 @@ func manageable(method, path string) bool {
 		return true
 	// The machine itself: autopanic rules, a new certificate (name,
 	// roles), restart, update, further networks.
-	case method == http.MethodGet && (path == "/machine" || path == "/autopanic" || path == "/update"):
+	case method == http.MethodGet && (path == "/machine" || path == "/machine/specs" || path == "/autopanic" || path == "/update"):
 		return true
 	case method == http.MethodPut && (path == "/machine/autopanic" || path == "/machine/cert" || path == "/coown/open"):
 		return true
@@ -265,6 +265,12 @@ func (s *Siblings) ManageRemote(ctx context.Context, device, method, path string
 		return nil, fmt.Errorf("%s can't be reached", device)
 	case s.Peer.DeviceCert() != nil && s.Peer.DeviceCert().Mobile:
 		return nil, errors.New("your machines don't take configuration from mobile devices")
+	}
+	if path == "/machine/update" {
+		// It answers once it has the program: over a slow line that takes.
+		lctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		time.AfterFunc(10*time.Minute, cancel)
+		ctx = lctx
 	}
 	resp, err := s.Peer.PeerRequest(ctx, method, "http://"+net.JoinHostPort(d.MeshIP, strconv.Itoa(SiblingPort))+"/v1/sibling/manage"+path, body)
 	return resp, reachErr(device, err)

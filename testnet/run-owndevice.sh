@@ -110,6 +110,11 @@ echo "=== founding it as it is ==="
 check "ann herself holds the network's root: not that one" yes bash -c "docker exec $P-ann curl -s --unix-socket /run/ratlines/agent.sock -X PUT -d '{\"open\":true,\"own\":true}' http://agent/coown/open | grep -q 'root key'"
 check "bea can't allow it on ann2" no api bea agent PUT /machines/ann2/manage/coown/open '{"open":true,"own":true}'
 check "ann allows it from her other machine" yes api ann agent PUT /machines/ann2/manage/coown/open '{"open":true,"own":true}'
+NOONE="{\"title\":\"x\",\"currency\":\"EUR\",\"neutral\":\"\",\"parts\":[{\"kind\":\"RAM\",\"spec\":\"x\"}],\"founders\":[{\"owner\":\"$A\",\"name\":\"ann\",\"paid\":1},{\"owner\":\"$B\",\"name\":\"bea\",\"paid\":1}]}"
+noone() { local out; out=$(api ann agent POST /coown/ann2 "{\"kind\":\"found\",\"body\":$NOONE}" 2>&1); [[ $out == *"settles disputes"* ]]; }
+check "with others in the network, someone else settles disputes" yes noone
+check "ann2 tells ann its parts" yes bash -c "docker exec $P-ann curl -sf --unix-socket /run/ratlines/agent.sock http://agent/machines/ann2/manage/machine/specs | jq -e 'any(.[]; .kind == \"Processor\")'"
+check "not bea" no api bea agent GET /machines/ann2/manage/machine/specs
 CH="{\"title\":\"ann2 for two\",\"currency\":\"EUR\",\"neutral\":\"$N\",\"parts\":[{\"kind\":\"RAM\",\"spec\":\"DDR4, 2 x 8 GB\"}],\"founders\":[{\"owner\":\"$A\",\"name\":\"ann\",\"paid\":60000},{\"owner\":\"$B\",\"name\":\"bea\",\"paid\":40000}]}"
 FID=$(step ann found "$CH")
 [ -n "$FID" ] && ok "ann founds it" || bad "founding"

@@ -104,7 +104,7 @@ func (c uapiConfigurator) Apply(cfg DeviceConfig) error {
 	for i, p := range cur {
 		keys[i] = p.PublicKey
 	}
-	KeepLiveEndpoints(&wgCfg, cur, time.Now())
+	KeepLiveEndpoints(&wgCfg, cur, time.Now(), cfg.Moving())
 	PrunePeers(&wgCfg, keys)
 	if err := c.dev.IpcSet(uapiSet(wgCfg)); err != nil {
 		return fmt.Errorf("mesh: configure wireguard-go: %w", err)

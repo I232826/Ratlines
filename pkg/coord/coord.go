@@ -40,6 +40,9 @@ type Device struct {
 	// of Endpoint, since many routers don't hairpin traffic to their own
 	// public address.
 	LocalEndpoints []string `json:"local_endpoints,omitempty"`
+	// LAN is where this device (the one asking) knows it to be on their
+	// common network; it's nobody's word, so it isn't passed on.
+	LAN string `json:"-"`
 	// Roles this device holds; permissions are the union of them.
 	Roles []string `json:"roles"`
 	// EnrolledBy is the identity that enrolled this device through

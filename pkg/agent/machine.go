@@ -272,7 +272,8 @@ func (m *Machine) UpdateFrom(ctx context.Context, from string, force bool) (any,
 		return nil, err
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	// It goes on if whoever asked for it doesn't wait.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 	defer cancel()
 	resp, err := m.Siblings.Peer.PeerRequest(ctx, http.MethodGet, "http://"+net.JoinHostPort(d.MeshIP, strconv.Itoa(SiblingPort))+"/v1/sibling/agent", nil)
 	if err != nil {

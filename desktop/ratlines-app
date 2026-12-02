@@ -5514,7 +5514,8 @@ class CoOwnedPage(Page):
 
     def show(self, machines, names, devices):
         clear(self.body)
-        self.names = names
+        # People only (the list names devices and handed-out configs too).
+        self.names = {o: n.split(" #")[0] for o, n in names.items() if o.startswith(("user:", "login:"))}
         self.notify(machines)
         for m in machines:
             self.machine(m)
@@ -5633,12 +5634,14 @@ class CoOwnedPage(Page):
                     b.connect("clicked", lambda *_: self.step(m, "sign", {}, "You co-own it"))
                     row.add_suffix(b)
                 people.append(row)
-            people.append(Adw.ActionRow(title=GLib.markup_escape_text(self.who(st, st.get("neutral"))), subtitle="settles disputes"))
+            if st.get("neutral"):
+                people.append(Adw.ActionRow(title=GLib.markup_escape_text(self.who(st, st["neutral"])), subtitle="settles disputes"))
         else:
             for f in ch["founders"]:
                 people.append(Adw.ActionRow(title=GLib.markup_escape_text(f["name"]),
                                             subtitle=self.money(f["paid"], cur) + (" · signed" if (st.get("signed") or {}).get(f["owner"]) else " · hasn't signed")))
-            people.append(Adw.ActionRow(title=GLib.markup_escape_text(self.who(st, ch["neutral"])), subtitle="settles disputes"))
+            if ch.get("neutral"):
+                people.append(Adw.ActionRow(title=GLib.markup_escape_text(self.who(st, ch["neutral"])), subtitle="settles disputes"))
         c.append(people)
         c.append(label(" · ".join(f"{p['kind']}: {p['spec']}" + (f" ({p['condition']})" if p.get("condition") else "") for p in st.get("parts") or ch["parts"]), ("dim",), wrap=True))
         if m.get("own") and active:
@@ -5712,7 +5715,7 @@ class CoOwnedPage(Page):
         share = p["basis"] * 100 / (p["total"] or 1)
         lst.append(Adw.ActionRow(title=GLib.markup_escape_text(f"{p['name']} {p['why']}: {share:.2f} %"),
                                  subtitle=f"{self.money(p.get('amount') or 0, cur)} of {self.money(p['value'], cur)}" if p.get("fixed") else "What it's worth isn't settled yet"))
-        neutral = me == st.get("neutral")
+        neutral = bool(me) and me == st.get("neutral")
         if not p.get("fixed"):
             for i, part in enumerate(p["parts"]):
                 got = (p.get("prices") or {}).get(str(i)) or {}
@@ -5868,8 +5871,32 @@ class CoOwnedPage(Page):
         title = entry_row("What it's called")
         people = sorted(self.names.items(), key=lambda kv: kv[1])
         paid = [(o, n, entry_row(f"{n} paid (empty: not an owner)")) for o, n in people]
-        neutral = Adw.ComboRow(title="Settles disputes", model=Gtk.StringList.new([n for _, n in people]))
+        # In a network with two people there's nobody else to settle them.
+        settlers = ([("", "nobody else is here")] if len(people) <= 2 else []) + people
+        neutral = Adw.ComboRow(title="Settles disputes", model=Gtk.StringList.new([n for _, n in settlers]))
         parts = [entry_row(t) for t in ("Graphics card (chip, memory)", "Processor (model)", "RAM (type, sticks, speed)", "Disks (kind, size)", "Mainboard (socket, chipset)", "Power supply (watts, class)", "Other")]
+
+        # What the machine can tell of its parts; what's typed in stays.
+        filled = {}
+
+        def fill(*_):
+            d = devices[dev.get_selected()]
+            if not (d.get("mine") or d.get("self")):
+                return
+            path = "/machine/specs" if d.get("self") else "/machines/" + urllib.parse.quote(d["name"], safe="") + "/manage/machine/specs"
+
+            def got(specs):
+                if devices[dev.get_selected()] is not d:
+                    return
+                told = {p["kind"]: p["spec"] for p in specs or []}
+                for r in parts:
+                    k = r.get_title().split(" (")[0]
+                    if not r.get_text().strip() or r.get_text() == filled.get(k):
+                        filled[k] = told.get(k, "")
+                        r.set_text(filled[k])
+            run(lambda: agent("GET", path), got, lambda *_: None)
+        dev.connect("notify::selected", fill)
+        fill()
 
         def go(_r):
             founders = [{"owner": o, "name": n, "paid": self.cents(r.get_text())} for o, n, r in paid if r.get_text().strip()]
@@ -5878,7 +5905,7 @@ class CoOwnedPage(Page):
                 self.win.toast("That isn't an amount")
                 return
             d = devices[dev.get_selected()]
-            terms = ({"title": title.get_text().strip(), "currency": "EUR", "neutral": people[neutral.get_selected()][0], "founders": founders, "parts": ps})
+            terms = ({"title": title.get_text().strip(), "currency": "EUR", "neutral": settlers[neutral.get_selected()][0], "founders": founders, "parts": ps})
 
             def found():
                 self.step({"device": d["name"]}, "found", terms, "Founded: now everyone signs")
