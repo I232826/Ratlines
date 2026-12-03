@@ -50,6 +50,7 @@ func (c *wgctrlConfigurator) Apply(cfg DeviceConfig) error {
 	for i, p := range dev.Peers {
 		current[i] = p.PublicKey
 	}
+	SameListenPort(&wgCfg, dev.ListenPort)
 	KeepLiveEndpoints(&wgCfg, dev.Peers, time.Now(), cfg.Moving())
 	PrunePeers(&wgCfg, current)
 	if err := c.client.ConfigureDevice(cfg.InterfaceName, wgCfg); err != nil {

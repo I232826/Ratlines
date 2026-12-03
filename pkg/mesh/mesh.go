@@ -93,6 +93,17 @@ func BuildWGConfig(cfg DeviceConfig) (wgtypes.Config, error) {
 	}, nil
 }
 
+// SameListenPort leaves the port out when the device listens on it
+// already: setting it makes wireguard-go close its socket and open a new
+// one, which fails ("address already in use") while a send still holds
+// the old one, and then the device has no socket at all until the next
+// sync.
+func SameListenPort(cfg *wgtypes.Config, current int) {
+	if cfg.ListenPort != nil && *cfg.ListenPort == current && current != 0 {
+		cfg.ListenPort = nil
+	}
+}
+
 // LiveSessionWindow is how recent a peer's last handshake must be for
 // its session to count as live. WireGuard rekeys every 2 minutes on an
 // active tunnel (and persistent keepalive keeps it active), so a live

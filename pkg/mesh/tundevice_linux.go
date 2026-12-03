@@ -96,10 +96,15 @@ func (c uapiConfigurator) Apply(cfg DeviceConfig) error {
 	if err != nil {
 		return err
 	}
-	cur, err := c.Peers(cfg.InterfaceName)
+	get, err := c.dev.IpcGet()
 	if err != nil {
 		return err
 	}
+	cur, err := uapiPeers(get)
+	if err != nil {
+		return err
+	}
+	SameListenPort(&wgCfg, uapiListenPort(get))
 	keys := make([]wgtypes.Key, len(cur))
 	for i, p := range cur {
 		keys[i] = p.PublicKey

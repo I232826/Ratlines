@@ -121,3 +121,14 @@ func uapiPeers(get string) ([]wgtypes.Peer, error) {
 	flush()
 	return peers, sc.Err()
 }
+
+// uapiListenPort is the port in a UAPI "get" answer (0: none bound).
+func uapiListenPort(get string) int {
+	for _, line := range strings.Split(get, "\n") {
+		if v, ok := strings.CutPrefix(line, "listen_port="); ok {
+			n, _ := strconv.Atoi(strings.TrimSpace(v))
+			return n
+		}
+	}
+	return 0
+}
