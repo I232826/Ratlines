@@ -26,17 +26,47 @@ type Inventory struct {
 	owner, name string
 }
 
-// InventoryItem is one thing.
+// InventoryItem is one thing: a post per device, laid out like the sheet
+// people keep by hand (name and model, what it is and whether it works,
+// its parts, condition, software, what it's for, what's to do).
 type InventoryItem struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Kind  string `json:"kind,omitempty"`
-	Whose string `json:"whose,omitempty"`
-	Where string `json:"where,omitempty"`
-	// Status: "in use", "spare", "lent", "broken".
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Model   string `json:"model,omitempty"`
+	ModelNo string `json:"model_no,omitempty"`
+	// Kind: "phone", "laptop", "tablet", "desktop", "other" (or what older
+	// entries said).
+	Kind string `json:"kind,omitempty"`
+	// Condition: "working", "partly", "in repair", "broken", "parts only".
+	Condition string `json:"condition,omitempty"`
+
+	// Hardware.
+	CPU     string `json:"cpu,omitempty"`
+	Memory  string `json:"memory,omitempty"` // RAM / storage
+	Battery string `json:"battery,omitempty"`
+	// Condition, in words.
+	Faults  string `json:"faults,omitempty"`
+	Outside string `json:"outside,omitempty"`
+	// Software.
+	System string `json:"system,omitempty"`
+	Root   string `json:"root,omitempty"` // root / bootloader
+	Linux  string `json:"linux,omitempty"`
+	// Use.
+	UseNow  string `json:"use_now,omitempty"`
+	UseNext string `json:"use_next,omitempty"`
+	// Tasks, the most important first.
+	Tasks []string `json:"tasks,omitempty"`
+
+	// Whose: someone in the network (WhoseID, their identity; Whose, their
+	// name as it was then), or anyone else by name (WhoseID empty).
+	Whose   string `json:"whose,omitempty"`
+	WhoseID string `json:"whose_id,omitempty"`
+	Where   string `json:"where,omitempty"`
+	// Status: "in use", "spare", "lent" ("broken" from older entries is
+	// the condition now).
 	Status string `json:"status,omitempty"`
 	LentTo string `json:"lent_to,omitempty"`
-	Notes  string `json:"notes,omitempty"`
+	Notes  string `json:"notes,omitempty"` // notes / how-to
 	// Machine is the Ratlines machine it is, if someone said so.
 	Machine string `json:"machine,omitempty"`
 	Gone    bool   `json:"gone,omitempty"`
@@ -47,7 +77,10 @@ type InventoryItem struct {
 	Updated int64  `json:"updated,omitempty"`
 }
 
-var inventoryStatus = map[string]bool{"": true, "in use": true, "spare": true, "lent": true, "broken": true}
+var (
+	inventoryStatus    = map[string]bool{"": true, "in use": true, "spare": true, "lent": true, "broken": true}
+	inventoryCondition = map[string]bool{"": true, "working": true, "partly": true, "in repair": true, "broken": true, "parts only": true}
+)
 
 const inventoryRoom = chat.DefaultRoom
 
@@ -67,6 +100,15 @@ func (v *Inventory) items() ([]InventoryItem, error) {
 		var it InventoryItem
 		if m.Owner.ID == "" || json.Unmarshal([]byte(m.Body), &it) != nil || it.ID == "" || it.Name == "" && !it.Gone || !inventoryStatus[it.Status] {
 			continue
+		}
+		if it.Status == "broken" { // older entries
+			it.Status = ""
+			if it.Condition == "" {
+				it.Condition = "broken"
+			}
+		}
+		if !inventoryCondition[it.Condition] {
+			it.Condition = ""
 		}
 		// A person's entries are theirs alone, whoever names the same ID.
 		key, at := m.Owner.ID+"\x00"+it.ID, m.SentAt.UnixMilli()
@@ -99,7 +141,7 @@ func (v *Inventory) post(it InventoryItem) error {
 		return err
 	}
 	if len(raw) > chat.MaxBodyLen {
-		return errors.New("that's too long")
+		return errors.New("that's too long all together: shorten the notes")
 	}
 	at := time.Now().UnixMilli()
 	if l, err := v.items(); err == nil {
@@ -120,11 +162,28 @@ func (v *Inventory) Put(raw json.RawMessage) (any, error) {
 		return nil, errors.New("that can't be read")
 	}
 	it.Gone = false
-	for _, f := range []*string{&it.Name, &it.Kind, &it.Whose, &it.Where, &it.Status, &it.LentTo, &it.Notes, &it.Machine} {
+	for _, f := range []*string{&it.Name, &it.Model, &it.ModelNo, &it.Kind, &it.Condition, &it.CPU, &it.Memory, &it.Battery, &it.Faults, &it.Outside,
+		&it.System, &it.Root, &it.Linux, &it.UseNow, &it.UseNext, &it.Whose, &it.WhoseID, &it.Where, &it.Status, &it.LentTo, &it.Notes, &it.Machine} {
 		*f = strings.TrimSpace(*f)
 		if utf8.RuneCountInString(*f) > 1000 {
 			return nil, errors.New("that's too long")
 		}
+	}
+	tasks := it.Tasks[:0]
+	for _, t := range it.Tasks {
+		if t = strings.TrimSpace(t); t != "" {
+			if utf8.RuneCountInString(t) > 300 {
+				return nil, errors.New("that task is too long")
+			}
+			tasks = append(tasks, t)
+		}
+	}
+	if len(tasks) > 30 {
+		return nil, errors.New("that's a lot of tasks: 30 at most")
+	}
+	it.Tasks = tasks
+	if it.Status == "broken" {
+		it.Status, it.Condition = "", "broken"
 	}
 	switch {
 	case v.owner == "":
@@ -132,7 +191,11 @@ func (v *Inventory) Put(raw json.RawMessage) (any, error) {
 	case it.Name == "":
 		return nil, errors.New("what is it?")
 	case !inventoryStatus[it.Status]:
-		return nil, errors.New("in use, spare, lent or broken")
+		return nil, errors.New("in use, spare or lent")
+	case it.WhoseID != "" && !strings.HasPrefix(it.WhoseID, "user:") && !strings.HasPrefix(it.WhoseID, "login:"):
+		return nil, errors.New("whose: someone in the network, or a name")
+	case !inventoryCondition[it.Condition]:
+		return nil, errors.New("working, partly, in repair, broken or parts only")
 	}
 	if it.Status != "lent" {
 		it.LentTo = ""
@@ -140,8 +203,8 @@ func (v *Inventory) Put(raw json.RawMessage) (any, error) {
 	if it.ID == "" {
 		it.ID = chat.NewMessageID(v.sync.Name())
 		it.ID = it.ID[strings.LastIndex(it.ID, "/")+1:]
-		if it.Whose == "" {
-			it.Whose = v.name
+		if it.Whose == "" && it.WhoseID == "" {
+			it.Whose, it.WhoseID = v.name, v.owner
 		}
 	} else if err := v.mine(it.ID); err != nil {
 		return nil, err

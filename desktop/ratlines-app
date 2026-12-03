@@ -6064,26 +6064,64 @@ class CoOwnedPage(Page):
         self.ask("Own a machine together", "Shares are for money; votes count people.", [dev, title] + shares.rows + [neutral] + parts, go, "Found")
 
 
+INV_KINDS = [("phone", "📱 Phone"), ("laptop", "💻 Laptop"), ("tablet", "📟 Tablet"), ("desktop", "🖥️ Desktop"), ("other", "🧰 Other")]
+INV_CONDITIONS = [("working", "🟢 Working"), ("partly", "🟡 Partly"), ("in repair", "🟠 In repair"), ("broken", "🔴 Broken"), ("parts only", "⚫ Parts only")]
+INV_STATUS = [("in use", "In use"), ("spare", "Spare"), ("lent", "Lent")]
+# The sheet's sections: (title, [(key, label)]).
+INV_SECTIONS = [
+    ("Hardware", [("cpu", "CPU"), ("memory", "RAM / storage"), ("battery", "Battery")]),
+    ("Condition", [("faults", "Faults"), ("outside", "Outside")]),
+    ("Software", [("system", "System"), ("root", "Root / bootloader"), ("linux", "Linux")]),
+    ("Use", [("use_now", "Now"), ("use_next", "Planned")]),
+]
+
+
+def inv_heading(i):
+    return " ".join(x for x in (i.get("name"), i.get("model"), i.get("model_no")) if x)
+
+
+def inv_marks(i):
+    kind = dict(INV_KINDS).get(i.get("kind") or "", i.get("kind") or "")
+    return " · ".join(x for x in (kind, dict(INV_CONDITIONS).get(i.get("condition") or "", "")) if x)
+
+
+def inv_sheet(i):
+    """One thing as text, the way people keep it by hand."""
+    out = [inv_heading(i)]
+    if inv_marks(i):
+        out.append(inv_marks(i))
+    for title, fields in INV_SECTIONS:
+        have = [(lbl, i[k]) for k, lbl in fields if i.get(k)]
+        if have:
+            out += ["", title, ""] + [f"* {lbl}: {v}" for lbl, v in have]
+    if i.get("tasks"):
+        out += ["", "Tasks (most important first)"] + [f"{n}. {t}" for n, t in enumerate(i["tasks"], 1)]
+    if i.get("notes"):
+        out += ["", "Notes / how-to:", i["notes"]]
+    if i.get("updated"):
+        out += ["", "Updated: " + time.strftime("%Y-%m-%d", time.localtime(i["updated"] / 1000))]
+    return "\n".join(out)
+
+
 class InventoryPage(Page):
-    """The network's list of things: what people entered, on Ratlines or not."""
+    """The network's list of things: a sheet per device, on Ratlines or not."""
     title, icon = "Inventory", "view-list-symbolic"
-    STATUS = ["in use", "spare", "lent", "broken"]
 
     def __init__(self, win):
         super().__init__(win)
         self.widget, self.box = page_scaffold("Inventory")
-        self.items, self.machines = [], []
+        self.items, self.devices, self.names, self.me = [], [], {}, ""
+        self.open = set()  # the sheets shown open, kept across redraws
         bar = Gtk.Box(spacing=8)
         self.search = Gtk.SearchEntry(placeholder_text="Search", hexpand=True)
         self.search.connect("search-changed", lambda *_: self.draw())
         bar.append(self.search)
-        self.status = Gtk.DropDown(model=Gtk.StringList.new(["Any status"] + self.STATUS))
-        self.status.connect("notify::selected", lambda *_: self.draw())
-        bar.append(self.status)
-        self.kinds = ["Any kind"]
-        self.kind = Gtk.DropDown(model=Gtk.StringList.new(self.kinds))
+        self.kind = Gtk.DropDown(model=Gtk.StringList.new(["Any kind"] + [t for _, t in INV_KINDS]))
         self.kind.connect("notify::selected", lambda *_: self.draw())
         bar.append(self.kind)
+        self.cond = Gtk.DropDown(model=Gtk.StringList.new(["Any condition"] + [t for _, t in INV_CONDITIONS]))
+        self.cond.connect("notify::selected", lambda *_: self.draw())
+        bar.append(self.cond)
         b = pill_button("Add…", primary=True)
         b.connect("clicked", lambda *_: self.edit({}))
         bar.append(b)
@@ -6093,7 +6131,8 @@ class InventoryPage(Page):
 
     def refresh(self):
         def load():
-            return agent("GET", "/inventory") or [], [d["name"] for d in agent("GET", "/devices") or [] if not d.get("revoked")]
+            off = agent("GET", "/offers") or {}
+            return agent("GET", "/inventory") or [], [d for d in agent("GET", "/devices") or [] if not d.get("revoked")], off.get("names") or {}, off.get("me") or ""
         run(load, self.show, self.fail)
 
     def fail(self, msg, _status):
@@ -6101,81 +6140,269 @@ class InventoryPage(Page):
         self.body.append(notice(msg, "warn"))
 
     def show(self, r):
-        self.items, self.machines = r
-        kinds = ["Any kind"] + sorted({i["kind"] for i in self.items if i.get("kind")}, key=str.lower)
-        if kinds != self.kinds:
-            was = self.kinds[self.kind.get_selected()] if self.kind.get_selected() < len(self.kinds) else ""
-            self.kinds = kinds
-            self.kind.set_model(Gtk.StringList.new(kinds))
-            self.kind.set_selected(kinds.index(was) if was in kinds else 0)
+        self.items, self.devices, names, self.me = r
+        self.names = {o: n.split(" #")[0] for o, n in names.items() if o.startswith(("user:", "login:"))}
         self.draw()
+
+    def whose(self, i):
+        """Someone in the network by their name now; anyone else as written."""
+        if i.get("whose_id"):
+            return "you" if i["whose_id"] == self.me else self.names.get(i["whose_id"]) or i.get("whose") or ""
+        return i.get("whose") or ""
 
     def draw(self):
         clear(self.body)
         q = self.search.get_text().strip().lower()
-        st = self.STATUS[self.status.get_selected() - 1] if self.status.get_selected() else ""
-        kd = self.kinds[self.kind.get_selected()] if 0 < self.kind.get_selected() < len(self.kinds) else ""
-        shown = [i for i in self.items if (not st or i.get("status") == st) and (not kd or i.get("kind") == kd)
-                 and (not q or all(w in " ".join(str(i.get(k) or "") for k in ("name", "kind", "whose", "where", "lent_to", "notes", "machine", "status")).lower() for w in q.split()))]
+        kd = INV_KINDS[self.kind.get_selected() - 1][0] if self.kind.get_selected() else ""
+        cd = INV_CONDITIONS[self.cond.get_selected() - 1][0] if self.cond.get_selected() else ""
+
+        def text(i):
+            return (inv_sheet(i) + " " + self.whose(i) + " " + " ".join(str(i.get(k) or "") for k in ("whose", "where", "status", "lent_to", "machine"))).lower()
+        shown = [i for i in self.items if (not kd or (i.get("kind") or "") == kd) and (not cd or (i.get("condition") or "") == cd)
+                 and (not q or all(w in text(i) for w in q.split()))]
         if not shown:
-            self.body.append(label("Nothing here yet." if not self.items else "Nothing matches.", ("dim",)))
+            self.body.append(label("Nothing here yet: add a device, a part, anything." if not self.items else "Nothing matches.", ("dim",)))
             return
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
         for i in shown:
-            status = i.get("status") or ""
-            if status == "lent" and i.get("lent_to"):
-                status = "lent to " + i["lent_to"]
-            sub = " · ".join(x for x in (i.get("kind"), i.get("whose"), i.get("where"), status, i.get("machine") and "is " + i["machine"]) if x)
-            row = Adw.ActionRow(title=GLib.markup_escape_text(i["name"]), subtitle=GLib.markup_escape_text(sub + ("\n" + i["notes"] if i.get("notes") else "")))
-            row.set_subtitle_lines(3)
-            if i.get("mine"):
-                row.add_suffix(Gtk.Image(icon_name="document-edit-symbolic"))
-                row.set_activatable(True)
-                row.connect("activated", lambda _r, i=i: self.edit(i))
-            else:
-                row.add_suffix(label(owner_name(i.get("by")), ("dim",)))
-            lst.append(row)
+            lst.append(self.sheet(i))
         self.body.append(lst)
 
+    def sheet(self, i):
+        key = (i.get("by"), i["id"])
+        status = dict(INV_STATUS).get(i.get("status") or "", "")
+        if i.get("status") == "lent" and i.get("lent_to"):
+            status = "Lent to " + i["lent_to"]
+        sub = " · ".join(x for x in (inv_marks(i), self.whose(i), i.get("where"), status) if x)
+        row = Adw.ExpanderRow(title=GLib.markup_escape_text(inv_heading(i)), subtitle=GLib.markup_escape_text(sub))
+        row.set_expanded(key in self.open)
+        row.connect("notify::expanded", lambda r, *_: (self.open.add(key) if r.get_expanded() else self.open.discard(key)))
+        for title, fields in INV_SECTIONS:
+            have = [(lbl, i[k]) for k, lbl in fields if i.get(k)]
+            if not have:
+                continue
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=10, margin_bottom=10, margin_start=14, margin_end=14)
+            box.append(label(title, ("heading",)))
+            grid = Gtk.Grid(column_spacing=16, row_spacing=4)
+            for n, (lbl, v) in enumerate(have):
+                grid.attach(label(lbl, ("dim",)), 0, n, 1, 1)
+                grid.attach(label(v, wrap=True, selectable=True), 1, n, 1, 1)
+            box.append(grid)
+            row.add_row(box)
+        if i.get("tasks"):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=10, margin_bottom=10, margin_start=14, margin_end=14)
+            box.append(label("Tasks", ("heading",)))
+            for n, t in enumerate(i["tasks"], 1):
+                box.append(label(f"{n}. {t}", wrap=True, selectable=True))
+            row.add_row(box)
+        if i.get("notes"):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=10, margin_bottom=10, margin_start=14, margin_end=14)
+            box.append(label("Notes / how-to", ("heading",)))
+            box.append(label(i["notes"], wrap=True, selectable=True))
+            row.add_row(box)
+        foot = Gtk.Box(spacing=8, margin_top=8, margin_bottom=10, margin_start=14, margin_end=14)
+        when = time.strftime("%Y-%m-%d", time.localtime(i["updated"] / 1000)) if i.get("updated") else ""
+        who = "you" if i.get("mine") else owner_name(i.get("by"))
+        bits = [f"Updated {when}" if when else "", f"by {who}", f"is the machine {i['machine']}" if i.get("machine") else ""]
+        foot.append(label(" · ".join(x for x in bits if x), ("dim",), wrap=True))
+        foot.append(Gtk.Box(hexpand=True))
+        cp = Gtk.Button(label="Copy as text")
+        cp.connect("clicked", lambda *_: (self.win.get_clipboard().set(inv_sheet(i)), self.win.toast("Copied")))
+        foot.append(cp)
+        if i.get("mine"):
+            ch = pill_button("Change…")
+            ch.connect("clicked", lambda *_: self.edit(i))
+            foot.append(ch)
+        row.add_row(foot)
+        return row
+
     def edit(self, i):
-        name, kind, whose, where = entry_row("What", i.get("name") or ""), entry_row("Kind", i.get("kind") or ""), entry_row("Whose", i.get("whose") or ""), entry_row("Where", i.get("where") or "")
-        st = Adw.ComboRow(title="Status", model=Gtk.StringList.new(["–"] + self.STATUS))
-        st.set_selected(self.STATUS.index(i["status"]) + 1 if i.get("status") in self.STATUS else 0)
-        lent = entry_row("Lent to", i.get("lent_to") or "")
-        notes = entry_row("Notes", i.get("notes") or "")
-        names = ["none"] + self.machines + ([i["machine"]] if i.get("machine") and i["machine"] not in self.machines else [])
+        dlg = Adw.Dialog(title=("Change " + i["name"]) if i.get("id") else "Add to the inventory", content_width=600, content_height=720)
+        tv = Adw.ToolbarView()
+        hb = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
+        cancel, save = Gtk.Button(label="Cancel"), Gtk.Button(label="Save")
+        save.add_css_class("suggested-action")
+        hb.pack_start(cancel)
+        hb.pack_end(save)
+        tv.add_top_bar(hb)
+        page = Adw.PreferencesPage()
+        tv.set_content(page)
+        dlg.set_child(tv)
+        rows = {}
+
+        def group(title=None):
+            g = Adw.PreferencesGroup(title=title or "")
+            page.add(g)
+            return g
+
+        def entry(g, key, title):
+            rows[key] = entry_row(title, i.get(key) or "")
+            g.add(rows[key])
+
+        def combo(g, title, opts, have):
+            r = Adw.ComboRow(title=title, model=Gtk.StringList.new(["–"] + [t for _, t in opts]))
+            keys = [k for k, _ in opts]
+            r.set_selected(keys.index(have) + 1 if have in keys else 0)
+            g.add(r)
+            return r, lambda: keys[r.get_selected() - 1] if r.get_selected() else ""
+
+        top = group()
+        entry(top, "name", "Device name")
+        entry(top, "model", "Model")
+        entry(top, "model_no", "Model number")
+        kinds = INV_KINDS + ([(i["kind"], i["kind"])] if i.get("kind") and i["kind"] not in dict(INV_KINDS) else [])
+        _, kind = combo(top, "Kind", kinds, i.get("kind") or "")
+        _, cond = combo(top, "Condition", INV_CONDITIONS, i.get("condition") or "")
+
+        groups = {}
+        for title, fields in INV_SECTIONS:
+            g = groups[title] = group(title)
+            for k, lbl in fields:
+                entry(g, k, lbl)
+
+        # What a Ratlines machine of yours can tell of itself; what's typed in stays.
+        names = ["none"] + [d["name"] for d in self.devices] + ([i["machine"]] if i.get("machine") and i["machine"] not in [d["name"] for d in self.devices] else [])
+        where = group("Where it is")
+        # Whose: someone in the network, or anyone else by name.
+        people = [(self.me, "You")] if self.me else []
+        people += sorted(((o, n) for o, n in self.names.items() if o != self.me), key=lambda p: p[1].lower())
+        if i.get("whose_id") and i["whose_id"] not in [o for o, _ in people]:
+            people.append((i["whose_id"], i.get("whose") or "someone who left"))
+        whose_row = Adw.ComboRow(title="Whose", model=Gtk.StringList.new([n for _, n in people] + ["Someone else…"]))
+        if not i.get("id"):
+            whose_row.set_selected(0)
+        elif i.get("whose_id"):
+            whose_row.set_selected([o for o, _ in people].index(i["whose_id"]))
+        else:
+            whose_row.set_selected(len(people))
+        where.add(whose_row)
+        rows["whose"] = entry_row("Their name", "" if i.get("whose_id") else i.get("whose") or "")
+        where.add(rows["whose"])
+
+        def whose_shown(*_):
+            rows["whose"].set_visible(whose_row.get_selected() >= len(people))
+        whose_row.connect("notify::selected", whose_shown)
+        whose_shown()
+        entry(where, "where", "Where")
+        st_row, status = combo(where, "Status", INV_STATUS, i.get("status") or "")
+        entry(where, "lent_to", "Lent to")
         mach = Adw.ComboRow(title="Ratlines machine", model=Gtk.StringList.new(names))
         mach.set_selected(names.index(i["machine"]) if i.get("machine") in names else 0)
+        where.add(mach)
+        fill = Gtk.Button(label="Fill in from the machine", valign=Gtk.Align.CENTER)
+        fill.add_css_class("flat")
+        groups["Hardware"].set_header_suffix(fill)
+
+        def fillable():
+            d = next((d for d in self.devices if d["name"] == names[mach.get_selected()]), None)
+            fill.set_visible(bool(d and (d.get("mine") or d.get("self"))))
+            return d
+
+        def do_fill(*_):
+            d = fillable()
+            if not d:
+                return
+            path = "/machine/specs" if d.get("self") else "/machines/" + urllib.parse.quote(d["name"], safe="") + "/manage/machine/specs"
+
+            def got(specs):
+                told = {p["kind"]: p["spec"] for p in specs or []}
+                mem = ", ".join(x for x in (told.get("RAM"), told.get("Disks")) if x)
+                for k, v in (("cpu", told.get("Processor")), ("memory", mem)):
+                    if v and not rows[k].get_text().strip():
+                        rows[k].set_text(v)
+            run(lambda: agent("GET", path), got, lambda m, _s: self.win.toast(m))
+        fill.connect("clicked", do_fill)
+        mach.connect("notify::selected", lambda *_: fillable())
+        fillable()
 
         def lent_shown(*_):
-            lent.set_visible(st.get_selected() == self.STATUS.index("lent") + 1)
-        st.connect("notify::selected", lent_shown)
+            rows["lent_to"].set_visible(status() == "lent")
+        st_row.connect("notify::selected", lent_shown)
         lent_shown()
-        dlg = Adw.AlertDialog(heading="Change" if i.get("id") else "Add to the inventory")
-        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        lst.add_css_class("boxed-list")
-        for r in (name, kind, whose, where, st, lent, mach, notes):
-            lst.append(r)
-        sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=440)
-        sw.set_child(lst)
-        dlg.set_extra_child(sw)
-        dlg.add_response("cancel", "Cancel")
-        if i.get("id"):
-            dlg.add_response("remove", "Remove")
-            dlg.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.add_response("save", "Save")
-        dlg.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
 
-        def go(_d, r):
-            if r == "remove":
+        # Tasks, the most important first: a row each, an empty one to add.
+        tg = group("Tasks (most important first)")
+        tbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        tbox.add_css_class("boxed-list")
+        tg.add(tbox)
+        tasks = []
+
+        def task_rows():
+            clear(tbox)
+            for n, r in enumerate(tasks):
+                r.set_title(f"{n + 1}.")
+                tbox.append(r)
+
+        def add_task(text=""):
+            r = Adw.EntryRow()
+            r.set_text(text)
+            up = Gtk.Button(icon_name="go-up-symbolic", valign=Gtk.Align.CENTER, tooltip_text="More important")
+            up.add_css_class("flat")
+            rm = Gtk.Button(icon_name="list-remove-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Remove")
+            rm.add_css_class("flat")
+
+            def move(*_):
+                n = tasks.index(r)
+                if n > 0:
+                    tasks[n - 1], tasks[n] = tasks[n], tasks[n - 1]
+                    task_rows()
+
+            def drop(*_):
+                tasks.remove(r)
+                task_rows()
+            up.connect("clicked", move)
+            rm.connect("clicked", drop)
+            r.add_suffix(up)
+            r.add_suffix(rm)
+            tasks.append(r)
+            return r
+        for t in i.get("tasks") or []:
+            add_task(t)
+        task_rows()
+        more = Gtk.Button(label="Add a task", halign=Gtk.Align.START)
+        more.add_css_class("flat")
+        more.connect("clicked", lambda *_: (add_task(), task_rows(), tasks[-1].grab_focus()))
+        tg.add(more)
+
+        ng = group("Notes / how-to")
+        tvw = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=8, bottom_margin=8, left_margin=10, right_margin=10)
+        tvw.get_buffer().set_text(i.get("notes") or "")
+        frame = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=120)
+        frame.set_child(tvw)
+        frame.add_css_class("card")
+        ng.add(frame)
+
+        if i.get("id"):
+            rg = group()
+            rm = pill_button("Remove from the inventory", danger=True)
+            rm.set_halign(Gtk.Align.START)
+
+            def remove(*_):
+                dlg.close()
                 run(lambda: agent("DELETE", "/inventory/" + urllib.parse.quote(i["id"], safe="")), lambda _r: self.refresh(), lambda m, _s: self.win.toast(m))
-            elif r == "save":
-                it = {"id": i.get("id") or "", "name": name.get_text(), "kind": kind.get_text(), "whose": whose.get_text(), "where": where.get_text(),
-                      "status": self.STATUS[st.get_selected() - 1] if st.get_selected() else "", "lent_to": lent.get_text(), "notes": notes.get_text(),
-                      "machine": names[mach.get_selected()] if mach.get_selected() else ""}
-                run(lambda: agent("POST", "/inventory", it), lambda _r: self.refresh(), lambda m, _s: self.win.toast(m))
-        dlg.connect("response", go)
+            rm.connect("clicked", remove)
+            rg.add(rm)
+
+        def go(*_):
+            buf = tvw.get_buffer()
+            it = {k: r.get_text() for k, r in rows.items()}
+            it.update({"id": i.get("id") or "", "kind": kind(), "condition": cond(), "status": status(),
+                       "machine": names[mach.get_selected()] if mach.get_selected() else "",
+                       "tasks": [r.get_text() for r in tasks if r.get_text().strip()],
+                       "whose_id": people[whose_row.get_selected()][0] if whose_row.get_selected() < len(people) else "",
+                       "whose": (self.names.get(people[whose_row.get_selected()][0]) or people[whose_row.get_selected()][1]) if whose_row.get_selected() < len(people) else rows["whose"].get_text(),
+                       "notes": buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)})
+            if not it["name"].strip():
+                self.win.toast("What is it? It needs a name")
+                return
+
+            def done(_r):
+                dlg.close()
+                self.refresh()
+            run(lambda: agent("POST", "/inventory", it), done, lambda m, _s: self.win.toast(m))
+        save.connect("clicked", go)
+        cancel.connect("clicked", lambda *_: dlg.close())
         dlg.present(self.win)
 
 

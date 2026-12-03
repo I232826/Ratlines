@@ -545,9 +545,20 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     private val _inventory = MutableStateFlow<List<JSONObject>>(emptyList())
     val inventory: StateFlow<List<JSONObject>> = _inventory.asStateFlow()
 
+    /** People in the network (identity → name) and this one's identity. */
+    private val _people = MutableStateFlow<Pair<String, Map<String, String>>>("" to emptyMap())
+    val people: StateFlow<Pair<String, Map<String, String>>> = _people.asStateFlow()
+
     fun loadInventory() = act(busy = false) {
         val (code, body) = runCatching { io { Core.api("GET", "/inventory") } }.getOrElse { 0 to null }
         if (code == 200) _inventory.value = (body as? JSONArray).objects()
+        val (oc, off) = runCatching { io { Core.api("GET", "/offers") } }.getOrElse { 0 to null }
+        if (oc == 200 && off is JSONObject) {
+            val n = off.optJSONObject("names")
+            val names = n?.keys()?.asSequence()?.filter { it.startsWith("user:") || it.startsWith("login:") }
+                ?.associateWith { n.optString(it).substringBefore(" #") } ?: emptyMap()
+            _people.value = off.optString("me") to names
+        }
     }
 
     fun saveItem(item: JSONObject, done: () -> Unit) = act {

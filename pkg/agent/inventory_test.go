@@ -64,12 +64,20 @@ func TestInventoryMerge(t *testing.T) {
 	must(put(b[0], InventoryItem{ID: "1", Gone: true}, at-5)) // older than it
 	must(put(a[0], InventoryItem{ID: "2", Name: "old phone"}, at))
 	must(put(a[0], InventoryItem{ID: "2", Gone: true}, at+1))
-	must(put(a[0], InventoryItem{ID: "3", Name: "x", Status: "on fire"}, at)) // not a status
+	must(put(a[0], InventoryItem{ID: "3", Name: "x", Status: "on fire"}, at))                                         // not a status
+	must(put(a[0], InventoryItem{ID: "4", Name: "s4 active", Status: "broken"}, at))                                  // an older entry
+	must(put(b[0], InventoryItem{ID: "5", Name: "surface", Condition: "smoking", Tasks: []string{"try fedora"}}, at)) // not a condition
 	v := &Inventory{store: store, self: chat.ViewerFor(pol, []string{"member"}), owner: a[0].c.Owner}
 	l, err := v.items()
 	must(err)
-	if len(l) != 2 || l[0].Name != "bea's drill" || l[0].Mine || l[1].Name != "cable box, sorted" || !l[1].Mine {
+	if len(l) != 4 || l[0].Name != "bea's drill" || l[0].Mine || l[1].Name != "cable box, sorted" || !l[1].Mine {
 		t.Fatal(l)
+	}
+	if s4 := l[2]; s4.Name != "s4 active" || s4.Status != "" || s4.Condition != "broken" {
+		t.Fatal("broken is a condition now:", s4)
+	}
+	if sf := l[3]; sf.Condition != "" || len(sf.Tasks) != 1 {
+		t.Fatal(sf)
 	}
 	if v.mine("2") == nil || v.mine("1") != nil {
 		t.Fatal("whose is whose")

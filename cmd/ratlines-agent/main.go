@@ -158,7 +158,7 @@ func main() {
 		grExpires    = flag.Duration("expires", 0, "with -grant: how long it lasts (e.g. 720h; 0: until revoked)")
 		grRevoke     = flag.String("revoke-grant", "", "revoke a grant (its ID)")
 		resOffer     = flag.String("offer", "", "on/off: offer this machine (an exclusive resource) to others while nobody is at it")
-		invCmd       = flag.Bool("inventory", false, "the network's inventory: -inventory list [WORDS] | add NAME [key=value...] | set ID key=value... | rm ID")
+		invCmd       = flag.Bool("inventory", false, "the network's inventory: -inventory list [WORDS] | show ID | add [NAME key=value...] | edit ID | set ID key=value... | rm ID")
 		chatCmd      = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
@@ -229,7 +229,7 @@ func main() {
 	}
 
 	if *lostDev != "" || *foundDev != "" || *lostReports != "" {
-		if err := runLostCLI(controlSocket(dir, *ctlSocket), *lostDev, *foundDev, *lostReports, splitList(*reportTo), splitList(*reportDNS)); err != nil {
+		if err := runLostCLI(clientSocket(dir, *ctlSocket), *lostDev, *foundDev, *lostReports, splitList(*reportTo), splitList(*reportDNS)); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -237,7 +237,7 @@ func main() {
 	}
 
 	if *backupTo != "" {
-		if err := runBackup(controlSocket(dir, *ctlSocket), *backupTo); err != nil {
+		if err := runBackup(clientSocket(dir, *ctlSocket), *backupTo); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -313,7 +313,7 @@ func main() {
 		}
 		var err error
 		if *pairDev {
-			err = runPair(controlSocket(dir, *ctlSocket), rs)
+			err = runPair(clientSocket(dir, *ctlSocket), rs)
 		} else {
 			err = runJoin(withMeetingPoint(*joinCode, *meetingAt), *name, dir, rs)
 		}
@@ -325,7 +325,7 @@ func main() {
 	}
 
 	if *offerComp != "" || *runOn != "" || *jobsList || *jobLogs != "" || *jobStop != "" {
-		if err := runJobsCLI(controlSocket(dir, *ctlSocket), jobsCLI{offer: *offerComp, host: *runOn, image: *runImage, egress: *runEgress,
+		if err := runJobsCLI(clientSocket(dir, *ctlSocket), jobsCLI{offer: *offerComp, host: *runOn, image: *runImage, egress: *runEgress,
 			gpu: *runGPU, minutes: *runMins, cmd: flag.Args(), list: *jobsList, logs: *jobLogs, stop: *jobStop}); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -334,7 +334,7 @@ func main() {
 	}
 
 	if *jobExit != "" || *jobClose != "" || *jobAttach != "" {
-		if err := runJobNetCLI(controlSocket(dir, *ctlSocket), *jobExit, *jobClose, *jobAttach, *jobConfig); err != nil {
+		if err := runJobNetCLI(clientSocket(dir, *ctlSocket), *jobExit, *jobClose, *jobAttach, *jobConfig); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -351,7 +351,7 @@ func main() {
 	}
 
 	if *offList || *offAdd != "" || *offDel != "" || *grShare != "" || *grRevoke != "" {
-		if err := runOffersCLI(controlSocket(dir, *ctlSocket), offersCLI{list: *offList, add: *offAdd, remove: *offDel,
+		if err := runOffersCLI(clientSocket(dir, *ctlSocket), offersCLI{list: *offList, add: *offAdd, remove: *offDel,
 			grant: *grShare, to: *grTo, quotaMB: *grQuota, period: *grPeriod, expires: *grExpires, revoke: *grRevoke}); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -360,7 +360,7 @@ func main() {
 	}
 
 	if *resList || *resBook != "" || *resFree != "" || *resOffer != "" {
-		if err := runResourcesCLI(controlSocket(dir, *ctlSocket), *resList, *resBook, *resAt, *resFree, *resOffer); err != nil {
+		if err := runResourcesCLI(clientSocket(dir, *ctlSocket), *resList, *resBook, *resAt, *resFree, *resOffer); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -368,7 +368,7 @@ func main() {
 	}
 
 	if *apCancel || *apStatus {
-		c := agentapi.Client(controlSocket(dir, *ctlSocket))
+		c := agentapi.Client(clientSocket(dir, *ctlSocket))
 		var resp *http.Response
 		if *apCancel {
 			resp, err = c.Post("http://agent/autopanic/cancel", "application/json", nil)
@@ -394,14 +394,14 @@ func main() {
 	}
 
 	if *invCmd {
-		if err := runInventory(controlSocket(dir, *ctlSocket), flag.Args()); err != nil {
+		if err := runInventory(clientSocket(dir, *ctlSocket), flag.Args()); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
 	}
 	if *chatCmd {
-		if err := runChat(controlSocket(dir, *ctlSocket), flag.Args()); err != nil {
+		if err := runChat(clientSocket(dir, *ctlSocket), flag.Args()); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -417,7 +417,7 @@ func main() {
 	}
 
 	if *panicNow || *quarant != "" || *restoreD != "" {
-		err := runSafety(safetyOpts{coordinator: *server, certFile: *certFile, stateDir: dir, iface: *iface}, controlSocket(dir, *ctlSocket), *panicNow, *quarant, *restoreD, logger)
+		err := runSafety(safetyOpts{coordinator: *server, certFile: *certFile, stateDir: dir, iface: *iface}, clientSocket(dir, *ctlSocket), *panicNow, *quarant, *restoreD, logger)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -1082,6 +1082,25 @@ func controlSocket(stateDir, flagValue string) string {
 	}
 	return filepath.Join(stateDir, "agent.sock")
 }
+
+// clientSocket is the running agent's control socket for a command that
+// talks to it: the state dir's, or, when no agent runs there, the system
+// agent's (the service's, which the user it was set up for may use
+// without sudo).
+func clientSocket(stateDir, flagValue string) string {
+	sock := controlSocket(stateDir, flagValue)
+	if flagValue != "" {
+		return sock
+	}
+	if _, err := os.Stat(sock); err != nil {
+		if _, err := os.Stat(systemSocket); err == nil {
+			return systemSocket
+		}
+	}
+	return sock
+}
+
+const systemSocket = "/run/ratlines/agent.sock"
 
 func resolveStateDir(override string) (string, error) {
 	dir := override
