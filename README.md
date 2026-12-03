@@ -1105,6 +1105,13 @@ does nothing to itself they didn't decide.
   disputes (not in a network with two people: there's nobody else);
   payments happen outside Ratlines. The founding dialog fills in the parts
   your own machine can tell.
+- **Parts of one's own**: a part someone brought can stay theirs (or
+  several people's, each with their percent) instead of being shared like
+  the machine: then it isn't in the shares. When they leave, a majority
+  makes them an offer for it, which they may decline, or has them take it
+  out; without a decision in time, or when they decline, they take it.
+  That's the only thing that can be forced. A part they own with others:
+  their portion is priced like a payout and paid by its other owners.
 - **The seal**: sealed by everyone, the machine watches what touches
   Ratlines: what it booted (TPM PCRs 0, 2, 4, 7), its program and services,
   its keys being opened, a debugger, being stopped by hand. Any of it

@@ -179,7 +179,13 @@ NK=$(api nils agent GET /status | jq -r .public_key)
 eventually "nor pings him (no keepalive)" 60 bash -c "docker exec $P-bea wg show all persistent-keepalive | grep -F '$NK' | grep -q off"
 check "but reaches him" yes x bea ping -c1 -W3 "$(x nils jq -r .mesh_ip /var/lib/ratlines/p2p.json)"
 check "ann's is shown" yes peer bea ann '.quiet | not'
-check "ann2, hers again since it was handed back, is hidden too" yes peer bea ann2 '.quiet'
+eventually "ann2, hers again since it was handed back, is hidden too" 60 peer bea ann2 '.quiet'
+check "ann shows ann2 alone" yes api ann agent PUT /owner/settings '{"quiet_devices":{"ann2":"show"}}'
+eventually "bea sees ann2 again" 60 peer bea ann2 '.quiet | not'
+check "the others still hidden" yes peer bea nils '.quiet'
+check "not a choice" no api ann agent PUT /owner/settings '{"quiet_devices":{"ann2":"maybe"}}'
+check "ann2 like the rest again" yes api ann agent PUT /owner/settings '{"quiet_devices":{"ann2":""}}'
+eventually "hidden again" 60 peer bea ann2 '.quiet'
 
 echo
 echo "=== the inventory ==="
@@ -193,7 +199,7 @@ check "nor change it" no api bea agent POST /inventory "{\"id\":\"$IT\",\"name\"
 api nils agent POST /inventory '{"name":"drill","status":"lent","lent_to":"bea"}' >/dev/null
 eventually "nils' drill, lent to bea" 60 inv ann '.[] | select(.name == "drill") | .lent_to == "bea"'
 api ann agent POST /inventory "{\"id\":\"$IT\",\"name\":\"old router\",\"status\":\"broken\"}" >/dev/null
-eventually "ann changes hers" 60 inv bea '.[] | select(.name == "old router") | .status == "broken"'
+eventually "ann changes hers (broken is its condition)" 60 inv bea '.[] | select(.name == "old router") | .condition == "broken"'
 check "ann removes it" yes api ann agent DELETE "/inventory/$IT"
 eventually "gone everywhere, the drill stays" 60 inv bea 'length == 1 and .[0].name == "drill"'
 CLI=$(x nils ratlines-agent -state-dir /var/lib/ratlines -control-socket /run/ratlines/agent.sock -inventory add "ladder" kind=tool status=spare)

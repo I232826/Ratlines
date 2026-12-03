@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -36,8 +37,11 @@ type OwnerSettings struct {
 	Exits []string `json:"exits"`
 	// Quiet: others aren't shown whether the owner's devices are on
 	// (servers and meeting points are there for others: they're shown).
-	Quiet   bool      `json:"quiet,omitempty"`
-	Updated time.Time `json:"updated"`
+	Quiet bool `json:"quiet,omitempty"`
+	// QuietDevices: a device of theirs that goes its own way, by name:
+	// "hide" or "show" (no entry: like the rest).
+	QuietDevices map[string]string `json:"quiet_devices,omitempty"`
+	Updated      time.Time         `json:"updated"`
 }
 
 // Settings keeps them on this device and in step with the owner's others.
@@ -92,6 +96,18 @@ func (s *Settings) Run(ctx context.Context) {
 		return
 	}
 	s.Siblings.Share("/v1/sibling/settings", func() any { return s.Get() })
+	// A phone of the owner's says whether it hides that it's on: its own
+	// choice, which it can't spread itself (devices take settings from
+	// stationary machines).
+	s.Siblings.Answer("/v1/sibling/quiet/", func(device, way string) any {
+		if way == "rest" {
+			way = ""
+		}
+		if err := s.setQuiet(device, way); err != nil {
+			return map[string]string{"error": err.Error()}
+		}
+		return map[string]bool{"ok": true}
+	})
 	t := time.NewTicker(20 * time.Second)
 	defer t.Stop()
 	for {
@@ -350,20 +366,88 @@ func (s *Settings) View() any { return s.Get() }
 
 func (s *Settings) Update(raw json.RawMessage) error {
 	o := s.Get() // what isn't named stays
+	before := maps.Clone(o.QuietDevices)
 	if err := json.Unmarshal(raw, &o); err != nil {
 		return err
+	}
+	// A phone decides for itself only, and its machines take that on.
+	if me := s.me(); me != nil && me.Mobile {
+		for d, v := range o.QuietDevices {
+			if d != me.Name && before[d] != v {
+				return errors.New("a phone decides whether it's shown, not whether the others are")
+			}
+		}
+		if way, ok := o.QuietDevices[me.Name]; ok && before[me.Name] != way {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				arg := way
+				if arg == "" {
+					arg = "rest"
+				}
+				s.Siblings.EachStationaryAnswer(ctx, "/v1/sibling/quiet/"+arg, func(string, json.RawMessage) {})
+			}()
+		}
+	}
+	for d, v := range o.QuietDevices { // "": like the rest again
+		switch v {
+		case "hide", "show":
+		case "":
+			delete(o.QuietDevices, d)
+		default:
+			return errors.New(`a device is "hide", "show" or "" (like the rest)`)
+		}
 	}
 	return s.Set(o)
 }
 
-// KeepQuiet has this device go by the owner's Quiet setting.
-func (s *Settings) KeepQuiet(ctx context.Context, g *p2p.Gossip, rs []string, meeting bool) {
+func (s *Settings) me() *cert.Certificate {
+	if s.Siblings == nil || s.Siblings.Peer == nil {
+		return nil
+	}
+	return s.Siblings.Peer.DeviceCert()
+}
+
+// setQuiet is one device's choice: "hide", "show" or "" (like the rest).
+func (s *Settings) setQuiet(device, way string) error {
+	if way != "" && way != "hide" && way != "show" {
+		return errors.New(`"hide", "show" or "rest"`)
+	}
+	o := s.Get()
+	if o.QuietDevices[device] == way {
+		return nil
+	}
+	if way == "" {
+		delete(o.QuietDevices, device)
+	} else {
+		if o.QuietDevices == nil {
+			o.QuietDevices = map[string]string{}
+		}
+		o.QuietDevices[device] = way
+	}
+	return s.Set(o)
+}
+
+// QuietFor is whether device hides that it's on: its own choice, else
+// the owner's for all.
+func (o OwnerSettings) QuietFor(device string) bool {
+	switch o.QuietDevices[device] {
+	case "hide":
+		return true
+	case "show":
+		return false
+	}
+	return o.Quiet
+}
+
+// KeepQuiet has this device go by the owner's Quiet setting (or its own).
+func (s *Settings) KeepQuiet(ctx context.Context, g *p2p.Gossip, device string, rs []string, meeting bool) {
 	if g == nil {
 		return
 	}
 	shown := meeting || slices.Contains(rs, "server")
 	for {
-		g.SetQuiet(s.Get().Quiet && !shown)
+		g.SetQuiet(s.Get().QuietFor(device) && !shown)
 		sleepCtx(ctx, 5*time.Second)
 		if ctx.Err() != nil {
 			return

@@ -66,6 +66,7 @@ fun SettingsScreen(vm: RatVM) {
             Dim(if (id.decentralized) "Now: decentralized" else "Now: ${id.coordinator.ifEmpty { "nothing set" }}")
         }
         NetworksCard(vm)
+        QuietCard(vm, id.certName ?: "")
         ExitCard(vm)
         AutopanicCard(vm)
         OwnerKeyCard(vm)
@@ -195,6 +196,27 @@ fun OwnerKeyCard(vm: RatVM) {
                 val a = ctx as? android.app.Activity ?: return@Secondary
                 org.ratlines.app.KeyUnlock.ask(a, { vm.openOwnerKey() }, { vm.notify(it) })
             })
+        }
+    }
+}
+
+/** Whether others see that this phone is on: like your other devices, or its own way. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun QuietCard(vm: RatVM, name: String) {
+    val st by vm.ownerSettings.collectAsState()
+    KeepCurrent(10000) { vm.loadOwnerSettings() }
+    val s = st ?: return
+    if (name.isEmpty()) return
+    val way = s.optJSONObject("quiet_devices")?.optString(name).orEmpty()
+    val all = if (s.optBoolean("quiet")) "hidden" else "shown"
+    BfCard {
+        Text("Whether this phone is on", style = MaterialTheme.typography.titleLarge)
+        Dim("Others see it, or they don't. Your own devices always do.")
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((k, t) in listOf("" to "Like the rest ($all)", "hide" to "Hidden", "show" to "Shown")) {
+                androidx.compose.material3.FilterChip(way == k, { if (way != k) vm.setQuiet(name, k) }, { Text(t) })
+            }
         }
     }
 }

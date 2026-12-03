@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -56,10 +55,18 @@ func (s specSources) parts() []coown.Part {
 		}
 	}
 	dmi := readDMI(filepath.Join(s.sys, "firmware/dmi/tables/DMI"))
-	add("Graphics card", s.gpu())
+	// Each piece of hardware is a part: each card, each stick, each disk
+	// (each can be someone's own).
+	for _, g := range s.gpu() {
+		add("Graphics card", g)
+	}
 	add("Processor", s.cpu())
-	add("RAM", s.ram(dmi))
-	add("Disks", s.disks())
+	for _, r := range s.ram(dmi) {
+		add("RAM", r)
+	}
+	for _, d := range s.disks() {
+		add("Disk", d)
+	}
 	board := s.read("class/dmi/id/board_name")
 	if socket := dmi.socket(); socket != "" && board != "" && !strings.Contains(board, socket) {
 		board = socket + ", " + board
@@ -94,7 +101,7 @@ func (s specSources) cpu() string {
 // chip is a graphics card's model as it's sold.
 var chip = regexp.MustCompile(`(?i)\b(RX ?\d{3,4}(?: ?(?:XTX|XT|GRE))?|(?:RTX|GTX|GT) ?\d{3,4}(?: ?Ti)?(?: ?SUPER)?|Arc\s+[AB]\d{3})\b`)
 
-func (s specSources) gpu() string {
+func (s specSources) gpu() []string {
 	var out []string
 	for _, l := range strings.Split(strings.TrimSpace(s.nvidia()), "\n") {
 		name, mem, ok := strings.Cut(l, ",")
@@ -137,7 +144,7 @@ func (s specSources) gpu() string {
 		}
 		out = append(out, name)
 	}
-	return strings.Join(out, " + ")
+	return out
 }
 
 // fields are the words and "quoted words" of a line of lspci -mm, without
@@ -230,13 +237,8 @@ func (t dmiTable) socket() string {
 
 var ramKinds = map[byte]string{0x13: "DDR2", 0x18: "DDR3", 0x1A: "DDR4", 0x1B: "LPDDR", 0x1C: "LPDDR2", 0x1D: "LPDDR3", 0x1E: "LPDDR4", 0x22: "DDR5", 0x23: "LPDDR5"}
 
-func (s specSources) ram(t dmiTable) string {
-	type stick struct {
-		mb    int
-		kind  string
-		speed int
-	}
-	count := map[stick]int{}
+func (s specSources) ram(t dmiTable) []string {
+	var out []string
 	for _, e := range t {
 		if e.kind != 17 || len(e.data) < 0x17 {
 			continue
@@ -250,23 +252,19 @@ func (s specSources) ram(t dmiTable) string {
 		case mb&0x8000 != 0: // in KB
 			mb = (mb & 0x7FFF) / 1024
 		}
-		count[stick{mb, ramKinds[e.data[0x12]], e.word(0x15)}]++
-	}
-	var out []string
-	for k, n := range count {
+		// One stick: its kind, size and speed.
 		var f []string
-		if k.kind != "" {
-			f = append(f, k.kind)
+		if k := ramKinds[e.data[0x12]]; k != "" {
+			f = append(f, k)
 		}
-		f = append(f, fmt.Sprintf("%d × %d GB", n, k.mb/1024))
-		if k.speed > 0 && k.speed != 0xFFFF {
-			f = append(f, strconv.Itoa(k.speed))
+		f = append(f, fmt.Sprintf("%d GB", mb/1024))
+		if sp := e.word(0x15); sp > 0 && sp != 0xFFFF {
+			f = append(f, strconv.Itoa(sp))
 		}
 		out = append(out, strings.Join(f, ", "))
 	}
-	sort.Strings(out)
 	if len(out) > 0 {
-		return strings.Join(out, " + ")
+		return out
 	}
 	// Not told: at least how much.
 	raw, _ := os.ReadFile(s.meminfo)
@@ -274,10 +272,10 @@ func (s specSources) ram(t dmiTable) string {
 		if v, ok := strings.CutPrefix(l, "MemTotal:"); ok {
 			kb, _ := strconv.ParseInt(strings.Fields(v)[0], 10, 64)
 			// What the kernel keeps for itself is missing: to the next even GB.
-			return fmt.Sprintf("%d GB", (kb/(1<<20)+2)/2*2)
+			return []string{fmt.Sprintf("%d GB", (kb/(1<<20)+2)/2*2)}
 		}
 	}
-	return ""
+	return nil
 }
 
 func size(b int64) string {
@@ -288,10 +286,9 @@ func size(b int64) string {
 	return fmt.Sprintf("%.0f GB", gb)
 }
 
-func (s specSources) disks() string {
+func (s specSources) disks() []string {
 	ds, _ := os.ReadDir(filepath.Join(s.sys, "block"))
-	count := map[string]int{}
-	var order []string
+	var out []string
 	for _, d := range ds {
 		n := d.Name()
 		if !strings.HasPrefix(n, "sd") && !strings.HasPrefix(n, "nvme") && !strings.HasPrefix(n, "mmcblk") || strings.Contains(n, "boot") || s.read("block/"+n+"/removable") == "1" {
@@ -318,14 +315,7 @@ func (s specSources) disks() string {
 		default:
 			spec += " SSD, SATA"
 		}
-		if count[spec]++; count[spec] == 1 {
-			order = append(order, spec)
-		}
+		out = append(out, spec)
 	}
-	for i, spec := range order {
-		if n := count[spec]; n > 1 {
-			order[i] = fmt.Sprintf("%d × %s", n, spec)
-		}
-	}
-	return strings.Join(order, " + ")
+	return out
 }

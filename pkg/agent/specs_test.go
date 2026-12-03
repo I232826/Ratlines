@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -47,22 +48,21 @@ func TestSpecs(t *testing.T) {
 			return `0000:03:00.0 "VGA compatible controller" "Advanced Micro Devices, Inc. [AMD/ATI]" "Navi 33 [Radeon RX 7600/7600 XT/7600M XT]" -rcf -p00 "Sapphire" "PULSE RX 7600"
 0000:12:00.0 "VGA compatible controller" "Advanced Micro Devices, Inc. [AMD/ATI]" "Raphael" -rc6 -p00 "Maker" "Device d000"`
 		}}
-	want := map[string]string{"Graphics card": "RX 7600, 8 GB", "Processor": "Ryzen 5 5600", "RAM": "DDR4, 2 × 8 GB, 3200",
-		"Disks": "1 TB NVMe SSD, PCIe 4 + 2 × 4 TB hard disk", "Mainboard": "AM4, B550 TOMAHAWK"}
-	got := map[string]string{}
+	// Each piece of hardware is a part of its own.
+	want := []string{"Graphics card: RX 7600, 8 GB", "Processor: Ryzen 5 5600", "RAM: DDR4, 8 GB, 3200", "RAM: DDR4, 8 GB, 3200",
+		"Disk: 1 TB NVMe SSD, PCIe 4", "Disk: 4 TB hard disk", "Disk: 4 TB hard disk", "Mainboard: AM4, B550 TOMAHAWK"}
+	var all []string
 	for _, p := range s.parts() {
-		got[p.Kind] = p.Spec
+		all = append(all, p.Kind+": "+p.Spec)
 	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("%s: %q, not %q", k, got[k], v)
-		}
+	if strings.Join(all, " | ") != strings.Join(want, " | ") {
+		t.Errorf("%q\nnot %q", all, want)
 	}
 	// Told less: nothing made up.
 	put("meminfo", "MemTotal:       32451236 kB\n")
 	s = specSources{sys: filepath.Join(dir, "nowhere"), cpuinfo: "", meminfo: filepath.Join(dir, "meminfo"), lspci: func() string { return "" },
 		nvidia: func() string { return "NVIDIA GeForce RTX 3060 Ti, 8192\n" }}
-	got = map[string]string{}
+	got := map[string]string{}
 	for _, p := range s.parts() {
 		got[p.Kind] = p.Spec
 	}

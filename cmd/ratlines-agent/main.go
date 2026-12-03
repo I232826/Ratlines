@@ -886,7 +886,7 @@ func main() {
 			go settings.Run(ctx)
 			api.Settings = settings
 			if rt != nil {
-				go settings.KeepQuiet(ctx, rt.Gossip(), rt.Config.Roles, rt.Config.IsMeetingPoint())
+				go settings.KeepQuiet(ctx, rt.Gossip(), peer.DeviceCert().Name, rt.Config.Roles, rt.Config.IsMeetingPoint())
 			}
 			(&agent.ExitService{Offers: offers, Siblings: sib}).Start()
 			// A new cloud key when one of the owner's devices is gone.

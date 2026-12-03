@@ -61,6 +61,22 @@ private fun Machine(m: JSONObject) {
             Fact(mem.optString("name") + if (mem.optString("owner") == m.optString("me")) " (you)" else "", "%.1f %%".format(mem.optLong("basis") * 100.0 / total))
         }
         for (f in st.optJSONArray("former").list()) Fact(f.optString("name"), "left, not paid out yet")
+        // Parts someone owns of their own, and what becomes of them.
+        val parts = st.optJSONArray("parts").list()
+        for (part in parts) {
+            val own = part.optJSONArray("owners").list()
+            if (own.isEmpty() && part.optLong("taken") == 0L) continue
+            val whose = when {
+                part.optLong("taken") > 0 -> "taken out"
+                own.size == 1 -> who(own[0].optString("owner")) + "'s"
+                else -> own.joinToString { o -> "${who(o.optString("owner"))} %.0f %%".format(o.optLong("paid") * 100.0 / own.sumOf { it.optLong("paid") }.coerceAtLeast(1)) }
+            }
+            Fact(part.optString("kind"), whose)
+        }
+        for (d in st.optJSONArray("deals").list().filter { it.optString("state") in listOf("open", "offered") }) {
+            val kind = parts.getOrNull(d.optInt("part"))?.optString("kind")?.lowercase() ?: "part"
+            Fact("${d.optString("name")}'s $kind", if (d.optString("state") == "offered") "offered %.2f".format(d.optLong("offer") / 100.0) else "being decided")
+        }
         val open = st.optJSONArray("proposals").list().filter { it.optString("state") == "open" }
         if (open.isNotEmpty()) Section("Being decided")
         for (o in open) {
@@ -75,6 +91,8 @@ private fun Machine(m: JSONObject) {
                 "sell" -> "Sell it"
                 "wipe" -> "Wipe it"
                 "dissolve" -> "End the co-ownership"
+                "buy-part" -> "An offer for a part: %.2f".format(pr.optLong("cents") / 100.0)
+                "take-part" -> "A part is taken out"
                 else -> pr.optString("what")
             }
             Fact(what, "yes: " + yes.joinToString().ifEmpty { "–" })

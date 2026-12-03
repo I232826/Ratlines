@@ -97,7 +97,7 @@ A=$(id ann); B=$(id bea); C=$(id cem); N=$(id nils)
 
 echo
 echo "=== founding ==="
-CH="{\"title\":\"the box\",\"currency\":\"EUR\",\"neutral\":\"$N\",\"parts\":[{\"kind\":\"GPU\",\"spec\":\"RX 7600, 8 GB\"}],\"founders\":[{\"owner\":\"$A\",\"name\":\"ann\",\"paid\":50000},{\"owner\":\"$B\",\"name\":\"bea\",\"paid\":30000},{\"owner\":\"$C\",\"name\":\"cem\",\"paid\":20000}]}"
+CH="{\"title\":\"the box\",\"currency\":\"EUR\",\"neutral\":\"$N\",\"parts\":[{\"kind\":\"GPU\",\"spec\":\"RX 7600, 8 GB\"},{\"kind\":\"RAM\",\"spec\":\"DDR4, 2 x 8 GB\",\"owners\":[{\"owner\":\"$C\",\"paid\":4000}]}],\"founders\":[{\"owner\":\"$A\",\"name\":\"ann\",\"paid\":50000},{\"owner\":\"$B\",\"name\":\"bea\",\"paid\":30000},{\"owner\":\"$C\",\"name\":\"cem\",\"paid\":20000}]}"
 check "not without allowing it on the machine" yes bash -c "echo '$(says ann found "$CH")' | grep -q 'allow it'"
 x box curl -s --unix-socket /run/ratlines/b.sock -X PUT -d '{"open":true}' http://agent/coown/open
 FID=$(step ann found "$CH")
@@ -157,6 +157,16 @@ P4=$(step ann propose "{\"what\":\"remove\",\"owner\":\"$C\"}")
 step bea vote "{\"proposal\":\"$P4\",\"yes\":true}" >/dev/null
 eventually "two of three remove cem" 40 seen ann '.state.members | length == 2'
 check "cem proposes nothing anymore" yes bash -c "echo '$(says cem propose '{"what":"sell"}')' | grep -q 'only co-owners'"
+eventually "cem's own RAM is being decided" 30 seen ann '.state.deals[0].state == "open" and .state.deals[0].part == 1'
+check "and isn't in cem's share" yes seen ann '.state.payouts[0].parts | length == 1'
+D=$(api ann agent GET /coown | jq -r '.[] | select(.device == "box") | .state.deals[0].id')
+O=$(step ann propose "{\"what\":\"buy-part\",\"deal\":\"$D\",\"cents\":3000}")
+eventually "bea sees the offer" 30 seen bea ".state.proposals[] | select(.id == \"$O\")"
+step bea vote "{\"proposal\":\"$O\",\"yes\":true}" >/dev/null
+eventually "they offer cem 30 € for it" 30 seen ann '.state.deals[0].state == "offered" and .state.deals[0].offer == 3000'
+ANS=$(says ann accept "{\"deal\":\"$D\"}"); [[ $ANS == *"offer to you"* ]] && ok "nobody but cem answers" || bad "nobody but cem answers: $ANS"
+step cem decline "{\"deal\":\"$D\"}" >/dev/null
+eventually "cem declines: the RAM is theirs to take out" 30 seen ann '.state.deals[0].state == "taken" and .state.parts[1].taken > 0'
 P5=$(step ann propose '{"what":"dissolve"}')
 step bea vote "{\"proposal\":\"$P5\",\"yes\":true}" >/dev/null
 check "dissolving waits for cem" yes seen ann '.state.ended == null'

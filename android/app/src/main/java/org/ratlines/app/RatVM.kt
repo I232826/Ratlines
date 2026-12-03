@@ -545,6 +545,21 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     private val _inventory = MutableStateFlow<List<JSONObject>>(emptyList())
     val inventory: StateFlow<List<JSONObject>> = _inventory.asStateFlow()
 
+    /** The owner's settings all their devices share (GET /owner/settings). */
+    private val _ownerSettings = MutableStateFlow<JSONObject?>(null)
+    val ownerSettings: StateFlow<JSONObject?> = _ownerSettings.asStateFlow()
+
+    fun loadOwnerSettings() = act(busy = false, quiet = true) {
+        val (code, body) = io { Core.api("GET", "/owner/settings") }
+        if (code == 200) _ownerSettings.value = (body as? JSONObject)?.optJSONObject("settings")
+    }
+
+    /** Whether device hides that it's on: "hide", "show" or "" (like the rest). */
+    fun setQuiet(device: String, way: String) = act {
+        val (code, body) = io { Core.api("PUT", "/owner/settings", JSONObject().put("quiet_devices", JSONObject().put(device, way))) }
+        if (code == 200) _ownerSettings.value = body as? JSONObject else notify(body?.toString() ?: "Not changed")
+    }
+
     /** People in the network (identity → name) and this one's identity. */
     private val _people = MutableStateFlow<Pair<String, Map<String, String>>>("" to emptyMap())
     val people: StateFlow<Pair<String, Map<String, String>>> = _people.asStateFlow()

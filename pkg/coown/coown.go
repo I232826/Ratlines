@@ -195,6 +195,10 @@ type Part struct {
 	Kind      string `json:"kind"`
 	Spec      string `json:"spec"`
 	Condition string `json:"condition,omitempty"`
+	// Owners: owned by these people, not shared like the machine (parts.go).
+	Owners []PartOwner `json:"owners,omitempty"`
+	// Taken: when its owner took it out of the machine.
+	Taken int64 `json:"taken,omitempty"`
 }
 
 // Charter founds the group.
@@ -226,6 +230,7 @@ type Proposal struct {
 	Cents int64   `json:"cents,omitempty"` // add, upgrade: what they pay in
 	Value int64   `json:"value,omitempty"` // add, upgrade: what it's worth before that
 	Parts []Part  `json:"parts,omitempty"`
+	Deal  string  `json:"deal,omitempty"` // buy-part, take-part
 	// Hours: seal: how long it may be silent; service: how long it takes.
 	Hours int `json:"hours,omitempty"`
 	// Accounts, with seal: whose the accounts on the machine are.
@@ -308,6 +313,11 @@ type Payout struct {
 	From    []*Payment                    `json:"from,omitempty"`
 	Settled int64                         `json:"settled,omitempty"`
 	Waited  int64                         `json:"waited,omitempty"` // since when nothing of theirs is open
+	// Part: a part's payout (parts.go): a portion of it, or it bought.
+	Part *int `json:"part,omitempty"`
+	// Payers: who pays, by these weights (a part's other owners); else
+	// the co-owners by their shares.
+	Payers []PartOwner `json:"payers,omitempty"`
 }
 
 // State is what the steps so far add up to.
@@ -330,6 +340,7 @@ type State struct {
 	Parts     []Part    `json:"parts"`
 	NeutralID string    `json:"neutral,omitempty"`
 	Seal      *Seal     `json:"seal,omitempty"`
+	Deals     []*Deal   `json:"deals,omitempty"`
 	seen      map[string]bool
 }
 
@@ -358,7 +369,7 @@ func (s *State) Total() int64 {
 // (everyone, and those who left and aren't paid out).
 func Need(p Proposal) string {
 	switch p.What {
-	case Do, Uncut, Remove, Service:
+	case Do, Uncut, Remove, Service, BuyPart, TakePart:
 		return "majority"
 	case Sell, Wipe, Dissolve, Neutral, Give:
 		// Who settles disputes matters to whoever isn't paid out yet.
@@ -498,6 +509,12 @@ func (s *State) apply(op Op, by string, now int64) error {
 			return errors.New("only co-owners withdraw")
 		}
 		s.leave(by, "withdrew", op.ID(), now)
+	case Accept, Decline:
+		var e DealEntry
+		if err := dec(&e); err != nil {
+			return err
+		}
+		return s.dealStep(op.Kind, by, e, now)
 	case CutOff:
 		if !mine {
 			return errors.New("only co-owners cut it off")
@@ -621,7 +638,7 @@ func (c Charter) check(by string) error {
 	case len(c.Parts) == 0:
 		return errors.New("what is it made of? (parts)")
 	}
-	return nil
+	return checkParts(c.Parts, seen)
 }
 
 func (s *State) checkProposal(p Proposal) error {
@@ -653,6 +670,18 @@ func (s *State) checkProposal(p Proposal) error {
 		if len(p.Parts) == 0 {
 			return errors.New("what is it made of?")
 		}
+		owners := map[string]bool{}
+		for _, m := range s.Members {
+			owners[m.Owner] = true
+		}
+		if err := checkParts(p.Parts, owners); err != nil {
+			return err
+		}
+		if len(s.Deals) > 0 && slices.ContainsFunc(s.Deals, func(d *Deal) bool { return d.State == "open" || d.State == "offered" }) {
+			return errors.New("a part is being decided: the list waits")
+		}
+	case BuyPart, TakePart:
+		return s.checkDeal(p)
 	case Neutral:
 		if p.Owner == "" || member(s.Members, p.Owner) >= 0 || member(s.Former, p.Owner) >= 0 {
 			return errors.New("the neutral person isn't one of the owners")
@@ -769,6 +798,8 @@ func (s *State) carryOut(o *Open, now int64) {
 		s.Members[member(s.Members, p.Owner)].Basis += p.Cents
 	case SetParts:
 		s.Parts = p.Parts
+	case BuyPart, TakePart:
+		s.carryDeal(p, now)
 	case Neutral:
 		s.NeutralID = p.Owner
 	case Sell:
@@ -809,6 +840,12 @@ func (s *State) leave(owner, why, id string, now int64) {
 		if len(s.Members) == 0 {
 			break
 		}
+		if p.Payers != nil {
+			p.Payers = slices.DeleteFunc(p.Payers, func(o PartOwner) bool { return o.Owner == owner })
+			if len(p.Payers) == 0 {
+				continue // nobody else owns that part: it stays theirs to pay
+			}
+		}
 		for k := 0; k < len(p.From); k++ {
 			if f := p.From[k]; f.Owner == owner && !f.Done && f.Paid == 0 {
 				p.From = slices.Delete(p.From, k, k+1)
@@ -818,11 +855,12 @@ func (s *State) leave(owner, why, id string, now int64) {
 		}
 	}
 	p := &Payout{ID: id, Owner: owner, Name: m.Name, Why: why, Opened: now, Basis: m.Basis, Total: total,
-		Parts: s.Parts, Prices: map[int]map[string]PriceEntry{}}
+		Parts: s.SharedParts(), Prices: map[int]map[string]PriceEntry{}}
 	s.Payouts = append(s.Payouts, p)
 	if m.Basis == 0 && !s.unsettled(owner) { // nothing to pay
 		s.fixAt(p, 0, now)
 	}
+	s.partsOf(owner, m.Name, id, now)
 }
 
 // eligible enter prices for p.
@@ -874,12 +912,19 @@ func (s *State) fixAt(p *Payout, value, now int64) {
 // owe has the co-owners pay cents of p, in proportion to their shares.
 func (s *State) owe(p *Payout, cents, now int64) {
 	var w []int64
-	for _, m := range s.Members {
-		w = append(w, m.Basis)
+	var who []string
+	if p.Payers != nil {
+		for _, o := range p.Payers {
+			w, who = append(w, o.Paid), append(who, o.Owner)
+		}
+	} else {
+		for _, m := range s.Members {
+			w, who = append(w, m.Basis), append(who, m.Owner)
+		}
 	}
 	var none []*Payment
 	for i, c := range split(cents, w) {
-		owner := s.Members[i].Owner
+		owner := who[i]
 		k := slices.IndexFunc(p.From, func(f *Payment) bool { return f.Owner == owner && !f.Done && f.Paid == 0 })
 		if k >= 0 {
 			p.From[k].Cents += c
@@ -930,6 +975,13 @@ func (s *State) came(p *Payout, f *Payment, now int64) {
 		}
 	}
 	f.Done, f.Objected = true, false
+	if p.Part != nil {
+		s.cameForPart(p, f, left == 1)
+		if left == 1 {
+			p.Settled = now
+		}
+		return
+	}
 	i := member(s.Former, p.Owner)
 	if i < 0 {
 		return
@@ -990,6 +1042,7 @@ func (s *State) Advance(at time.Time) {
 				}
 			}
 		}
+		s.dueDeals(next, &due)
 		if act == nil {
 			return
 		}

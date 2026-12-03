@@ -848,7 +848,7 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 				}
 			}
 			if s.rt != nil {
-				go settings.KeepQuiet(s.ctx, s.rt.Gossip(), nil, false)
+				go settings.KeepQuiet(s.ctx, s.rt.Gossip(), s.cfg.Name, nil, false)
 			}
 			// The owner's stationary machines set this phone up too: its
 			// autopanic rules, name and roles (siblings.go: manageable).

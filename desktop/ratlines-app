@@ -4741,7 +4741,8 @@ class IdentityPage(Page):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.body.append(box)
 
-        def show(v):
+        def show(r):
+            v, devs = r
             clear(box)
             st = (v or {}).get("settings") or {}
             cands = (v or {}).get("exit_candidates") or []
@@ -4783,10 +4784,27 @@ class IdentityPage(Page):
             row.connect("notify::active", lambda r, _p: run(lambda: agent("PUT", "/owner/settings", {"quiet": r.get_active()}), lambda _r: load(),
                                                             lambda m, _s: self.win.toast(m)))
             quiet.append(row)
+            # Each device its own way, if it should be.
+            own = Adw.ExpanderRow(title="Device by device", subtitle="One of them hidden, or shown, whatever the rest do")
+            mine = sorted((d for d in devs if d.get("mine") and not d.get("revoked")), key=lambda d: d["name"].lower())
+            choice = st.get("quiet_devices") or {}
+            ways = [("", "Like the rest"), ("hide", "Hidden"), ("show", "Shown")]
+            for d in mine:
+                if d.get("meeting_point") or "server" in (d.get("roles") or []):
+                    own.add_row(Adw.ActionRow(title=GLib.markup_escape_text(d["name"]), subtitle="Always shown: others need it"))
+                    continue
+                c = Adw.ComboRow(title=GLib.markup_escape_text(d["name"]), model=Gtk.StringList.new([t for _, t in ways]))
+                c.set_selected([k for k, _ in ways].index(choice.get(d["name"], "")) if choice.get(d["name"], "") in ("", "hide", "show") else 0)
+                c.connect("notify::selected", lambda r, _p, n=d["name"]: run(
+                    lambda: agent("PUT", "/owner/settings", {"quiet_devices": {n: ways[r.get_selected()][0]}}), lambda _r: None,
+                    lambda m, _s: self.win.toast(m)))
+                own.add_row(c)
+            own.set_expanded(bool(choice))
+            quiet.append(own)
             box.append(quiet)
 
         def load():
-            run(lambda: agent("GET", "/owner/settings"), show, lambda *_: None)
+            run(lambda: (agent("GET", "/owner/settings"), agent("GET", "/devices") or []), show, lambda *_: None)
         load()
 
     # ── inviting people
@@ -5750,7 +5768,7 @@ class CoOwnedPage(Page):
             c.append(label(f"This month: it costs {self.money(round(money['total'] * 100), money.get('currency') or cur)}"
                            + (f", guests pay {self.money(round(guests * 100), money.get('currency') or cur)} of it" if guests else "")
                            + f"; your part {self.money(round(mine_part * 100), money.get('currency') or cur)}", ("dim",), wrap=True))
-        c.append(label(" · ".join(f"{p['kind']}: {p['spec']}" + (f" ({p['condition']})" if p.get("condition") else "") for p in st.get("parts") or ch["parts"]), ("dim",), wrap=True))
+        c.append(label(" · ".join(self.part_text(st, p) for p in st.get("parts") or ch["parts"]), ("dim",), wrap=True))
         if m.get("own") and active:
             c.append(label("It takes an identity of its own now" + (": " + m["wait"] if m.get("wait") else ""), ("dim",), wrap=True))
         if not active:
@@ -5764,6 +5782,9 @@ class CoOwnedPage(Page):
         for o in st.get("proposals") or []:
             if o["state"] == "open":
                 self.proposal(c, m, st, o, me, cur)
+        for d in st.get("deals") or []:
+            if d["state"] in ("open", "offered"):
+                self.deal(c, m, st, d, me, cur, mine)
         for p in st.get("payouts") or []:
             if not p.get("settled"):
                 self.payout(c, m, st, p, me, cur, mine)
@@ -5813,7 +5834,64 @@ class CoOwnedPage(Page):
         show("gaming")
         dlg.present(self.win)
 
+    def part_text(self, st, p):
+        t = f"{p['kind']}: {p['spec']}" + (f" ({p['condition']})" if p.get("condition") else "")
+        own = p.get("owners") or []
+        if p.get("taken"):
+            return t + " (taken out)"
+        if len(own) == 1:
+            return t + f" ({self.who(st, own[0]['owner'])}'s)"
+        if own:
+            total = sum(o["paid"] for o in own) or 1
+            return t + " (" + ", ".join(f"{self.who(st, o['owner'])} {round(100 * o['paid'] / total)} %" for o in own) + ")"
+        return t
+
+    def deal(self, c, m, st, d, me, cur, mine):
+        """A part someone who left owned alone: an offer for it, or they take it."""
+        part = (st.get("parts") or [])[d["part"]]
+        what = f"{d['name']}'s {part['kind'].lower()}"
+        if d["state"] == "offered":
+            sub = f"Offered {self.money(d['offer'], cur)}: {d['name']} takes it, or the part"
+        else:
+            sub = "Make them an offer for it, or they take it out (without a decision, they take it)"
+        row = Adw.ActionRow(title=GLib.markup_escape_text(what), subtitle=GLib.markup_escape_text(sub))
+        row.set_subtitle_lines(3)
+        if d["state"] == "offered" and d["owner"] == me:
+            ok = Gtk.Button(label=f"Take {self.money(d['offer'], cur)}", valign=Gtk.Align.CENTER)
+            ok.add_css_class("suggested-action")
+            ok.connect("clicked", lambda *_: self.step(m, "accept", {"deal": d["id"]}, "Taken: they pay you"))
+            no = Gtk.Button(label="I take the part", valign=Gtk.Align.CENTER)
+            no.connect("clicked", lambda *_: self.step(m, "decline", {"deal": d["id"]}, "It's yours to take out"))
+            row.add_suffix(ok)
+            row.add_suffix(no)
+        elif d["state"] == "open" and mine:
+            offer = Gtk.Button(label="Offer…", valign=Gtk.Align.CENTER)
+            amount = entry_row("We offer")
+            offer.connect("clicked", lambda *_: self.ask(f"An offer for {what}", "A majority of you agrees, then they take it or not.", [amount],
+                                                         lambda _r: self.offer(m, d, amount), "Propose"))
+            take = Gtk.Button(label="They take it", valign=Gtk.Align.CENTER)
+            take.connect("clicked", lambda *_: self.step(m, "propose", {"what": "take-part", "deal": d["id"]}, "Proposed"))
+            row.add_suffix(offer)
+            row.add_suffix(take)
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        lst.append(row)
+        c.append(lst)
+
+    def offer(self, m, d, amount):
+        cents = self.cents(amount.get_text())
+        if not cents:
+            self.win.toast("How much?")
+            return
+        self.step(m, "propose", {"what": "buy-part", "deal": d["id"], "cents": cents}, "Proposed")
+
     def proposal_title(self, st, p, cur):
+        if p["what"] in ("buy-part", "take-part"):
+            d = next((d for d in st.get("deals") or [] if d["id"] == p.get("deal")), None)
+            part = (st.get("parts") or [])[d["part"]]["kind"].lower() if d else "part"
+            who = d["name"] if d else "they"
+            return (f"Offer {who} {self.money(p.get('cents') or 0, cur)} for their {part}" if p["what"] == "buy-part"
+                    else f"{who} takes their {part} out")
         if p["what"] == "do":
             a = p["do"]
             what = {"/offers/play": "gaming", "/offers/storage": "cloud storage", "/offers/compute": "compute", "/offers/containers": "containers",
@@ -5854,7 +5932,9 @@ class CoOwnedPage(Page):
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
         share = p["basis"] * 100 / (p["total"] or 1)
-        lst.append(Adw.ActionRow(title=GLib.markup_escape_text(f"{p['name']} {p['why']}: {share:.2f} %"),
+        title = {"part": f"{p['name']}'s part of the {(p['parts'][0]['kind'] if p.get('parts') else 'part').lower()}: {share:.0f} %",
+                 "part bought": f"{p['name']}'s {(p['parts'][0]['kind'] if p.get('parts') else 'part').lower()}, bought"}.get(p["why"], f"{p['name']} {p['why']}: {share:.2f} %")
+        lst.append(Adw.ActionRow(title=GLib.markup_escape_text(title),
                                  subtitle=f"{self.money(p.get('amount') or 0, cur)} of {self.money(p['value'], cur)}" if p.get("fixed") else "What it's worth isn't settled yet"))
         neutral = bool(me) and me == st.get("neutral")
         if not p.get("fixed"):
@@ -6015,7 +6095,32 @@ class CoOwnedPage(Page):
         # In a network with two people there's nobody else to settle them.
         settlers = ([("", "nobody else is here")] if len(people) <= 2 else []) + people
         neutral = Adw.ComboRow(title="Settles disputes", model=Gtk.StringList.new([n for _, n in settlers]))
-        parts = [entry_row(t) for t in ("Graphics card (chip, memory)", "Processor (model)", "RAM (type, sticks, speed)", "Disks (kind, size)", "Mainboard (socket, chipset)", "Power supply (watts, class)", "Other")]
+        # A row for each piece of hardware: each card, stick and disk (each
+        # can be someone's own). Hidden rows wait for more of a kind.
+        KINDS = [("Graphics card", "chip, memory", 4), ("Processor", "model", 2), ("RAM", "type, size, speed", 8), ("Disk", "kind, size", 8),
+                 ("Mainboard", "socket, chipset", 1), ("Power supply", "watts, class", 1), ("Case", "model, size", 1), ("Other", "what it is", 6)]
+        whose_opts = ["Shared"] + [n for _, n in people] + ["Several…"]
+        parts, part_rows = [], []   # parts: {"kind", "row", "whose", "sev"}
+        for kind, hint, n in KINDS:
+            mine = []
+            for i in range(n):
+                r = entry_row(f"{kind} ({hint})" if i == 0 else kind)
+                dd = Gtk.DropDown(model=Gtk.StringList.new(whose_opts), valign=Gtk.Align.CENTER, tooltip_text="Whose it is")
+                r.add_suffix(dd)
+                sev = ShareRows(people, None)
+                for row in sev.rows:
+                    row.set_visible(False)
+                dd.connect("notify::selected", lambda d, _p, sev=sev: [row.set_visible(d.get_selected() == len(whose_opts) - 1) for row in sev.rows])
+                it = {"kind": kind, "row": r, "whose": dd, "sev": sev}
+                mine.append(it)
+                r.set_visible(i == 0)
+                part_rows += [r] + sev.rows
+            for i, it in enumerate(mine[:-1]):
+                more = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER, tooltip_text=f"Another {kind.lower()}")
+                more.add_css_class("flat")
+                more.connect("clicked", lambda _b, nxt=mine[i + 1]: (nxt["row"].set_visible(True), nxt["row"].grab_focus()))
+                it["row"].add_suffix(more)
+            parts += mine
 
         # What the machine can tell of its parts; what's typed in stays.
         filled = {}
@@ -6029,12 +6134,17 @@ class CoOwnedPage(Page):
             def got(specs):
                 if devices[dev.get_selected()] is not d:
                     return
-                told = {p["kind"]: p["spec"] for p in specs or []}
-                for r in parts:
-                    k = r.get_title().split(" (")[0]
-                    if not r.get_text().strip() or r.get_text() == filled.get(k):
-                        filled[k] = told.get(k, "")
-                        r.set_text(filled[k])
+                told = {}
+                for p in specs or []:
+                    told.setdefault(p["kind"], []).append(p["spec"])
+                for kind, _h, _n in KINDS:
+                    rows = [it for it in parts if it["kind"] == kind]
+                    for i, it in enumerate(rows):
+                        r = it["row"]
+                        if not r.get_text().strip() or r.get_text() == filled.get(id(r)):
+                            filled[id(r)] = told.get(kind, [])[i] if i < len(told.get(kind, [])) else ""
+                            r.set_text(filled[id(r)])
+                        r.set_visible(i == 0 or bool(r.get_text().strip()))
             run(lambda: agent("GET", path), got, lambda *_: None)
         dev.connect("notify::selected", fill)
         fill()
@@ -6042,7 +6152,24 @@ class CoOwnedPage(Page):
         def go(_r):
             # A share is what counts; 1 % is 100 of 10000.
             founders = [{"owner": it["owner"], "name": it["name"], "paid": it["pct"] * 100} for it in shares.owners()]
-            ps = [{"kind": r.get_title().split(" (")[0], "spec": r.get_text().strip()} for r in parts if r.get_text().strip()]
+            ps = []
+            for it in parts:
+                r, dd, sev = it["row"], it["whose"], it["sev"]
+                if not r.get_text().strip():
+                    continue
+                part = {"kind": it["kind"], "spec": r.get_text().strip()}
+                sel = dd.get_selected()
+                if 0 < sel <= len(people):
+                    part["owners"] = [{"owner": people[sel - 1][0], "paid": 10000}]
+                elif sel == len(whose_opts) - 1:
+                    part["owners"] = [{"owner": it["owner"], "paid": it["pct"] * 100} for it in sev.owners() if it["pct"] > 0]
+                    if not part["owners"]:
+                        self.win.toast(f"Whose is the {part['kind'].lower()}?")
+                        return
+                if any(o["owner"] not in [f["owner"] for f in founders] for o in part.get("owners", [])):
+                    self.win.toast(f"The {part['kind'].lower()} is someone's who owns the machine too")
+                    return
+                ps.append(part)
             if len(founders) < 2:
                 self.win.toast("Who owns it with you?")
                 return
@@ -6062,7 +6189,9 @@ class CoOwnedPage(Page):
                 return
             path = "/coown/open" if d.get("self") else "/machines/" + urllib.parse.quote(d["name"], safe="") + "/manage/coown/open"
             run(lambda: agent("PUT", path, {"open": True, "own": True}), lambda _r: found(), lambda m, _s: self.win.toast(m))
-        self.ask("Own a machine together", "Shares are for money; votes count people.", [dev, title] + shares.rows + [neutral] + parts, go, "Found")
+        self.ask("Own a machine together", "Shares are for money; votes count people. A part someone brought can stay theirs: "
+                 "then it isn't in the shares, and leaving they take it or get an offer for it.",
+                 [dev, title] + shares.rows + [neutral] + part_rows, go, "Found")
 
 
 INV_KINDS = [("phone", "📱 Phone"), ("laptop", "💻 Laptop"), ("tablet", "📟 Tablet"), ("desktop", "🖥️ Desktop"), ("other", "🧰 Other")]
