@@ -522,6 +522,10 @@ func (e *Engine) enrollWait(server, name string) (*cert.Certificate, error) {
 // device shows (pkg/pair): the phone sends its public keys and waits until
 // the owner approves there. Blocking; cancelled by join.cancel.
 func (e *Engine) join(codeText, name string) (*cert.Certificate, error) {
+	codeText, err := longCode(codeText)
+	if err != nil {
+		return nil, err
+	}
 	code, err := pair.Parse(codeText)
 	if err != nil {
 		return nil, err
@@ -1384,4 +1388,23 @@ func (e *Engine) takeCert(c cert.Certificate) error {
 	}
 	e.mu.Unlock()
 	return nil
+}
+
+// longCode is the long code for a short one (five words, three numbers),
+// looked for nearby and on the public DHT; a long code stays as it is.
+func longCode(text string) (string, error) {
+	if !pair.LooksShort(text) {
+		return text, nil
+	}
+	s, err := pair.ParseShort(text)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	blob, err := p2p.FindShort(ctx, s.ID(), nil)
+	if err != nil {
+		return "", err
+	}
+	return s.Open(blob)
 }

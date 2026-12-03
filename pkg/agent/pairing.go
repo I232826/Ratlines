@@ -38,6 +38,9 @@ type Pairing struct {
 	Elsewhere bool
 	// N, if set, is the network as this device sees it (names taken).
 	N *node.Node
+	// Short, if set, offers each pairing's short code (five words, three
+	// numbers) nearby and on the public DHT.
+	Short *p2p.ShortServer
 
 	mu       sync.Mutex
 	code     *pair.Code
@@ -46,6 +49,25 @@ type Pairing struct {
 	approved []string // roles, once the owner confirmed (without a coordinator)
 	mobile   bool     // the owner marked the joining device mobile
 	done     string   // the paired device, once approved
+	short    *pair.Short
+}
+
+// current is the running pairing's code and when it ends ("": none).
+func (p *Pairing) current() (string, time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.code == nil {
+		return "", time.Time{}
+	}
+	return p.code.String(), p.expires
+}
+
+// endShort stops offering the short code (with p.mu held).
+func (p *Pairing) endShort() {
+	if p.short != nil && p.Short != nil {
+		p.Short.Withdraw(p.short.ID())
+	}
+	p.short = nil
 }
 
 // Wire lets the pairing answer over libp2p (no coordinator).
@@ -106,6 +128,7 @@ func (p *Pairing) answerOwn(req p2p.InviteRequest) (p2p.InviteAnswer, bool) {
 	}
 	oc := b.OwnerCert
 	p.code, p.joined, p.approved, p.done = nil, nil, nil, j.Name
+	p.endShort()
 	return p2p.InviteAnswer{OwnerCert: &oc, Identity: sealed, Roles: roles, Cert: dc, MAC: code.OwnMAC(oc, sealed, roles, dc), MeshIP: p.Invites.FreeIP()}, true
 }
 
@@ -114,6 +137,7 @@ func (p *Pairing) answerOwn(req p2p.InviteRequest) (p2p.InviteAnswer, bool) {
 type PairView struct {
 	Active  bool      `json:"active"`
 	Code    string    `json:"code,omitempty"`
+	Short   string    `json:"short,omitempty"`  // five words, three numbers
 	QRPNG   string    `json:"qr_png,omitempty"` // base64 PNG
 	QRText  string    `json:"qr_text,omitempty"`
 	Expires time.Time `json:"expires,omitempty"`
@@ -150,16 +174,27 @@ func (p *Pairing) Start(ctx context.Context) (any, error) {
 	} else if code, err = (pair.Main{Src: p.Src, Owner: o}).Open(ctx); err != nil {
 		return nil, err
 	}
+	var short *pair.Short
+	if p.Short != nil {
+		s := pair.NewShort()
+		short = &s
+	}
 	p.mu.Lock()
+	p.endShort()
 	p.code, p.expires, p.joined, p.approved, p.done, p.mobile = &code, time.Now().Add(10*time.Minute), nil, nil, "", false
+	p.short = short
+	expires := p.expires
 	p.mu.Unlock()
+	if short != nil {
+		p.Short.Offer(short.ID(), short.Seal(code.String()), expires)
+	}
 	return p.Status(ctx), nil
 }
 
 // Status is GET /pair; it also looks for a device that scanned the code.
 func (p *Pairing) Status(ctx context.Context) any {
 	p.mu.Lock()
-	code, joined, done, expires := p.code, p.joined, p.done, p.expires
+	code, joined, done, expires, short := p.code, p.joined, p.done, p.expires, p.short
 	p.mu.Unlock()
 	v := PairView{Paired: done}
 	if o, err := p.owner(); err == nil {
@@ -176,6 +211,9 @@ func (p *Pairing) Status(ctx context.Context) any {
 		}
 	}
 	v.Active, v.Code, v.Expires = true, code.String(), expires
+	if short != nil {
+		v.Short = short.String()
+	}
 	if q, err := qr.Encode(code.String(), qr.M); err == nil {
 		q.Scale = 8
 		v.QRPNG = base64.StdEncoding.EncodeToString(q.PNG())
@@ -230,6 +268,7 @@ func (p *Pairing) Approve(ctx context.Context, roles []string, mobile bool) (any
 	}
 	p.mu.Lock()
 	p.code, p.joined, p.done = nil, nil, joined.Name
+	p.endShort()
 	p.mu.Unlock()
 	return map[string]string{"name": joined.Name, "mesh_ip": ip}, nil
 }
@@ -287,6 +326,7 @@ func (p *Pairing) defaultRoles(o *cert.OwnerIdentity) []string {
 func (p *Pairing) Cancel() {
 	p.mu.Lock()
 	p.code, p.joined = nil, nil
+	p.endShort()
 	p.mu.Unlock()
 }
 

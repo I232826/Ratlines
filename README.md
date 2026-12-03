@@ -42,8 +42,21 @@ that downloads Ratlines from this project's GitHub releases and installs
 it only if it matches the SHA-256 the installer carries, or, with
 *Works offline*, a complete one with Ratlines inside. They run it and they're
 in, with an identity of their own made on their device. Your own other
-devices join by QR code (Identity → Add a device) and carry your
-identity too (mobile devices without the owner key). **Identity → Backup** saves it to a drive.
+devices join and carry your identity too (mobile devices without the
+owner key), three ways:
+
+- **Nearby, no code**: on the new machine, *Find my devices nearby* (or
+  `ratlines-agent -nearby`). Your device shows it; *Add…*, and both
+  screens show the same three words and two numbers. *They match*, and
+  it's added. Something in between would show other ones.
+- **A short code**: Identity → Add a device shows five words and three
+  numbers (`maple otter river quartz lantern 47 9 100`). Type them on the
+  new device, or `ratlines-agent -join maple otter …`: it finds your
+  device nearby or, through the public IPFS DHT, anywhere. The code is
+  the key: what's found under it is encrypted with it.
+- **A QR code**: scan it, with a phone or, on Linux, the camera (zbar).
+
+**Identity → Backup** saves it to a drive.
 
 **Machines** is everything in the network: on your own machines, lend
 them for gaming (with a price, if you like), offer cloud storage,

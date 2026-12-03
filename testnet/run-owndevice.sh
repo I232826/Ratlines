@@ -85,8 +85,12 @@ echo "=== ann's two machines, bea, nils, and dana (let in by ann2) ==="
 x ann ratlines-agent -state-dir /var/lib/ratlines -start-network -name ann -owner-name ann >/dev/null 2>&1
 first ann
 eventually "ann's network runs" 30 api ann agent GET /identity
-CODE=$(api ann agent POST /pair | jq -r .code)
-docker exec -d "$P-ann2" sh -c "ratlines-agent -state-dir /var/lib/ratlines -join '$CODE' -name ann2 >/tmp/join.log 2>&1"
+SHORT=$(api ann agent POST /pair | jq -r .short)
+check "ann shows a short code: five words, three numbers" yes bash -c "[ \$(echo '$SHORT' | wc -w) = 8 ]"
+# Typed as someone would: unquoted, the words cut to four letters.
+TYPED=$(echo "$SHORT" | awk '{for (i = 1; i <= NF; i++) printf "%s ", (i <= 5 ? substr($i, 1, 4) : $i)}')
+docker exec -d "$P-ann2" sh -c "ratlines-agent -state-dir /var/lib/ratlines -name ann2 -join $TYPED >/tmp/join.log 2>&1"
+eventually "ann2 finds the long code nearby" 120 x ann2 grep -q 'Found it' /tmp/join.log
 for _ in $(seq 60); do api ann agent GET /pair 2>/dev/null | jq -e .joined >/dev/null && break; sleep 1; done
 api ann agent POST /pair/approve '{"roles":["member"]}' >/dev/null
 eventually "ann2 is hers" 60 x ann2 test -s /var/lib/ratlines/p2p.json

@@ -34,7 +34,12 @@ func runPair(sock string, roles []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("\nScan this with the new device (or give it the code below). It's valid for 10 minutes.\n\n%s\n%s\n\nWaiting for a device", v["qr_text"], v["code"])
+	if sh, _ := v["short"].(string); sh != "" {
+		fmt.Printf("\nOn the new device: ratlines-agent -join %s\n(or type these words and numbers in its app, or scan the QR code). Valid for 10 minutes.\n\n%s\n", sh, v["qr_text"])
+	} else {
+		fmt.Printf("\nScan this with the new device (or give it the code below). It's valid for 10 minutes.\n\n%s\n%s\n", v["qr_text"], v["code"])
+	}
+	fmt.Print("\nWaiting for a device")
 	for {
 		time.Sleep(2 * time.Second)
 		v, err = do(http.MethodGet, "/pair", nil)

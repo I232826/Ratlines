@@ -17,6 +17,7 @@ import (
 
 	"github.com/I232826/Ratlines/pkg/agent"
 	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/p2p"
 	"github.com/I232826/Ratlines/pkg/pair"
 	"github.com/I232826/Ratlines/pkg/secretfile"
 	"github.com/I232826/Ratlines/pkg/vault"
@@ -216,6 +217,7 @@ WantedBy=multi-user.target
 // withMeetingPoint adds an address typed in by hand to an invite (its own
 // may be out of date); the code as it was if that can't be done.
 func withMeetingPoint(code, hostport string) string {
+	code = longCode(code)
 	if hostport == "" {
 		return code
 	}
@@ -271,4 +273,31 @@ func runLeaveNetwork(letter, base string) error {
 	}
 	fmt.Printf("Left network %s.\n", strings.ToUpper(letter))
 	return nil
+}
+
+// longCode is the long code for a short one (five words, three numbers):
+// looked for nearby and on the public DHT. A long code stays as it is.
+func longCode(text string) string {
+	if !pair.LooksShort(text) {
+		return text
+	}
+	s, err := pair.ParseShort(text)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, strings.TrimPrefix(err.Error(), "pair: "))
+		os.Exit(1)
+	}
+	fmt.Println("Looking for the device that shows this code, nearby and on the internet…")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	blob, err := p2p.FindShort(ctx, s.ID(), nil)
+	if err == nil {
+		var long string
+		if long, err = s.Open(blob); err == nil {
+			fmt.Println("Found it.")
+			return long
+		}
+	}
+	fmt.Fprintln(os.Stderr, strings.TrimPrefix(err.Error(), "pair: "))
+	os.Exit(1)
+	return ""
 }

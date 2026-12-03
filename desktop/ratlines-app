@@ -1837,6 +1837,70 @@ def say_memory(total_mb):
     return f
 
 
+def scan_qr(win, then):
+    """then(text) with what a Ratlines QR code says: through the camera
+    (zbarcam), or, without one, from a picture of it (zbarimg)."""
+    cam, img = shutil.which("zbarcam"), shutil.which("zbarimg")
+    if not cam and not img:
+        win.toast("Scanning needs zbar: install zbar-tools (Debian, Ubuntu) or zbar (Fedora, Arch)")
+        return
+
+    def got(text):
+        text = text.strip()
+        if not text.startswith("ratlines-"):
+            win.toast("That QR code isn't a Ratlines code")
+            return
+        then(text)
+
+    def picture(*_):
+        if not img:
+            win.toast("No camera here: install zbar-tools to read a picture of the code instead")
+            return
+        f = Gtk.FileFilter(name="Pictures")
+        f.add_mime_type("image/*")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(f)
+        d = Gtk.FileDialog(title="A picture or screenshot of the QR code", filters=filters)
+
+        def chosen(dlg, res):
+            try:
+                path = dlg.open_finish(res).get_path()
+            except GLib.Error:
+                return
+            r = subprocess.run([img, "--raw", "-q", path], capture_output=True, text=True, timeout=60)
+            if r.returncode != 0 or not r.stdout.strip():
+                win.toast("No QR code found in that picture")
+                return
+            got(next((l for l in r.stdout.splitlines() if l.startswith("ratlines-")), r.stdout.splitlines()[0]))
+        d.open(win, None, chosen)
+
+    if not cam or not glob.glob("/dev/video*"):
+        picture()
+        return
+    win.toast("Hold the QR code up to the camera")
+
+    def look():
+        r = subprocess.run([cam, "--raw", "--oneshot"], capture_output=True, text=True, timeout=180)
+        if r.returncode != 0 or not r.stdout.strip():
+            raise ApiError("the camera didn't read a code")
+        return next((l for l in r.stdout.splitlines() if l.startswith("ratlines-")), r.stdout.splitlines()[0])
+    run(look, got, lambda _m, _s: picture())
+
+
+def scannable(entry, win):
+    """A code field that also takes a QR code (the camera icon)."""
+    if isinstance(entry, Adw.EntryRow):
+        b = Gtk.Button(icon_name="camera-photo-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Scan its QR code")
+        b.add_css_class("flat")
+        b.connect("clicked", lambda *_: scan_qr(win, entry.set_text))
+        entry.add_suffix(b)
+    else:
+        entry.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY, "camera-photo-symbolic")
+        entry.set_icon_tooltip_text(Gtk.EntryIconPosition.SECONDARY, "Scan its QR code")
+        entry.connect("icon-press", lambda *_: scan_qr(win, entry.set_text))
+    return entry
+
+
 def entry_row(title, text=""):
     r = Adw.EntryRow(title=title)
     r.set_text(text)
@@ -3708,7 +3772,7 @@ class MachinesPage(Page):
 
         def join(*_):
             dlg = Adw.AlertDialog(heading=f"{m.get('name')} joins a network", body="Paste the invite.")
-            code, meet = entry_row("Invite"), entry_row("Meeting point (optional, host:port)")
+            code, meet = scannable(entry_row("Invite"), self.win), entry_row("Meeting point (optional, host:port)")
             bx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             bx.append(code)
             bx.append(meet)
@@ -4687,6 +4751,9 @@ class IdentityPage(Page):
         self.pair_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.pair_tick = None
         self.last_paired = ""
+        # Machines nearby that want to be added (no code to carry over).
+        self.nearby_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.nearby_tick = None
 
     def refresh(self):
         def load():
@@ -4721,6 +4788,8 @@ class IdentityPage(Page):
         carries = ident.get("carries")
         self.is_owner = carries
         if carries:
+            self.body.append(self.nearby_box)
+            self.load_nearby()
             if pv is not None:
                 self.body.append(label("Add a device", ("section",)))
                 self.body.append(self.pair_box)
@@ -4733,6 +4802,62 @@ class IdentityPage(Page):
                                     "or restore a backup on it.", "info"))
         self.show_devices(devs, lost)
         self.show_verification(getattr(self, "ver", None))
+
+    # ── machines nearby
+
+    def load_nearby(self):
+        run(lambda: agent("GET", "/nearby") or [], self.show_nearby, lambda *_: None)
+
+    def show_nearby(self, items):
+        clear(self.nearby_box)
+        if items:
+            self.nearby_box.append(label("Nearby", ("section",)))
+            lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            lst.add_css_class("boxed-list")
+            for it in items:
+                state = it.get("state") or ""
+                sub = {"joining": "Joining… it sets itself up now", "added": "Added: it's one of yours now"}.get(state, state) or \
+                    ("A phone, tablet or laptop that wants to be yours" if it.get("mobile") else "A machine that wants to be yours")
+                row = Adw.ActionRow(title=GLib.markup_escape_text(it["name"]), subtitle=GLib.markup_escape_text(sub))
+                if not state:
+                    no = Gtk.Button(label="Not mine", valign=Gtk.Align.CENTER)
+                    no.add_css_class("flat")
+                    no.connect("clicked", lambda *_, i=it: self.act("DELETE", "/nearby/" + i["id"], then=self.load_nearby))
+                    add = Gtk.Button(label="Add…", valign=Gtk.Align.CENTER)
+                    add.add_css_class("suggested-action")
+                    add.connect("clicked", lambda *_, i=it: run(lambda: agent("POST", f"/nearby/{i['id']}/hello"), self.compare, lambda m, _s: self.win.toast(m)))
+                    row.add_suffix(no)
+                    row.add_suffix(add)
+                lst.append(row)
+            self.nearby_box.append(lst)
+        # Asked again while this page shows: someone may come, or finish.
+        if not self.nearby_tick:
+            def tick():
+                if self.win.current() is not self:
+                    self.nearby_tick = None
+                    return False
+                self.load_nearby()
+                return True
+            self.nearby_tick = GLib.timeout_add_seconds(3, tick)
+
+    def compare(self, v):
+        """Both screens show the same words and numbers: nobody's in between."""
+        dlg = Adw.AlertDialog(heading=f"Add {v['name']}?", body=f"{v['name']} shows words and numbers now. Are they these?")
+        big = label(v["check"], ("title-1",), xalign=0.5, wrap=True, selectable=True)
+        big.set_margin_top(12)
+        dlg.set_extra_child(big)
+        dlg.add_response("no", "They're different")
+        dlg.add_response("yes", "They match")
+        dlg.set_response_appearance("yes", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_response_appearance("no", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def answer(_d, r):
+            if r == "yes":
+                self.act("POST", f"/nearby/{v['id']}/add", ok=f"Adding {v['name']}: it sets itself up now", then=self.load_nearby)
+            else:
+                self.act("DELETE", f"/nearby/{v['id']}", ok="Not added: something may be in between", then=self.load_nearby)
+        dlg.connect("response", answer)
+        dlg.present(self.win)
 
     # ── your way out, for all your devices
 
@@ -4977,7 +5102,7 @@ class IdentityPage(Page):
         c.append(label("Join another network", ("card-title",)))
         c.append(label("With an invite someone there made: you're the same person in both, with the same cloud. "
                        "The networks stay apart; nothing passes between them.", ("dim",), wrap=True))
-        code = Gtk.Entry(placeholder_text="ratlines-invite:…")
+        code = scannable(Gtk.Entry(placeholder_text="ratlines-invite:… (or scan its QR code)"), self.win)
         code.add_css_class("bf-entry")
         c.append(code)
         meet = Gtk.Entry(placeholder_text="Meeting point, host:port (only if the invite's is out of date)")
@@ -5474,9 +5599,16 @@ class IdentityPage(Page):
             pic.add_css_class("qr")
             inner.append(pic)
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.CENTER, hexpand=True)
-        side.append(label("Scan this with the new device.", ("card-title",), wrap=True))
-        side.append(label("Or, on the new device:", ("dim",)))
-        side.append(label(f"ratlines-agent -join {pv['code']}", ("code",), wrap=True, selectable=True))
+        if pv.get("short"):
+            side.append(label("Type this on the new device:", ("card-title",), wrap=True))
+            side.append(label(pv["short"], ("title-2",), wrap=True, selectable=True))
+            side.append(label(f"ratlines-agent -join {pv['short']}", ("code",), wrap=True, selectable=True))
+            side.append(label("Or scan the QR code with it. On this network, it finds this device by itself: "
+                              "Find my devices nearby, in its setup.", ("dim",), wrap=True))
+        else:
+            side.append(label("Scan this with the new device.", ("card-title",), wrap=True))
+            side.append(label("Or, on the new device:", ("dim",)))
+            side.append(label(f"ratlines-agent -join {pv['code']}", ("code",), wrap=True, selectable=True))
         side.append(label("Waiting for a device… The code works for 10 minutes.", ("dim",), wrap=True))
         cancel = pill_button("Cancel")
         cancel.set_halign(Gtk.Align.START)
@@ -6840,7 +6972,7 @@ class SetupView:
 
         inv = card()
         inv.append(label("Join with an invite", ("card-title",)))
-        code = Gtk.Entry(placeholder_text="ratlines-invite:…")
+        code = scannable(Gtk.Entry(placeholder_text="ratlines-invite:… (or scan its QR code)"), win)
         code.add_css_class("bf-entry")
         inv.append(code)
         meet = Gtk.Entry(placeholder_text="Meeting point, host:port (only if the invite's is out of date)")
@@ -6855,12 +6987,20 @@ class SetupView:
         own.append(label("One of your devices", ("card-title",)))
         own.append(label("On a device of yours: Identity → Add a device, then paste its code here and confirm there.",
                          ("dim",), wrap=True))
-        pc = Gtk.Entry(placeholder_text="ratlines-invite:… or ratlines-pair:…")
+        pc = scannable(Gtk.Entry(placeholder_text="The code, or scan its QR code"), win)
         pc.add_css_class("bf-entry")
         own.append(pc)
         b3 = pill_button("Add this machine", primary=True)
         b3.set_halign(Gtk.Align.START)
         own.append(b3)
+        # Nearby: no code at all. One of your devices on this network adds it.
+        own.append(label("Or, with one of your devices on this network:", ("dim",), wrap=True))
+        b4 = pill_button("Find my devices nearby")
+        b4.set_halign(Gtk.Align.START)
+        own.append(b4)
+        self.near = label("", wrap=True, selectable=True)
+        own.append(self.near)
+        b4.connect("clicked", lambda *_: self.nearby(b4))
         box.append(own)
         box.append(self.info)
 
@@ -6871,6 +7011,37 @@ class SetupView:
                                                      "invite", code.get_text().strip()))
         b3.connect("clicked", lambda *_: self.setup([], "join", pc.get_text().strip(), "Confirm on your other device…"))
         self.buttons = (b1, b2, b3)
+
+    def nearby(self, button):
+        """Announce this machine nearby; show the check; set up with the code."""
+        exe = shutil.which("ratlines-agent") or "/usr/bin/ratlines-agent"
+        button.set_sensitive(False)
+        self.near.remove_css_class("title-2")
+        self.near.set_label("Looking… open Ratlines on one of your devices nearby.")
+        proc = subprocess.Popen([exe, "-nearby", "-json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        def event(v):
+            if v.get("check"):
+                self.near.add_css_class("title-2")
+                self.near.set_label(f"{v['check']}\n\n(the same on {v.get('from') or 'your device'}? Confirm there.)")
+            elif v.get("code"):
+                self.near.remove_css_class("title-2")
+                self.near.set_label("Confirmed.")
+                self.setup([], "join", v["code"], "Joining: your device says yes by itself…")
+            elif v.get("state"):
+                self.near.set_label(v["state"])
+            return False
+
+        def read():
+            for line in proc.stdout:
+                try:
+                    GLib.idle_add(event, json.loads(line))
+                except ValueError:
+                    pass
+            err = proc.stderr.read().strip()
+            if proc.wait() != 0:
+                GLib.idle_add(lambda: (self.near.set_label(err.splitlines()[-1] if err else "Nobody added it"), button.set_sensitive(True), False)[2])
+        threading.Thread(target=read, daemon=True).start()
 
     def setup(self, flags, how, arg, waiting="Setting up…"):
         if how != "start" and not arg:
@@ -7033,6 +7204,16 @@ class Window(Adw.ApplicationWindow):
             self.toasts.add_toast(t)
         self.join_told = who
 
+    def nearby_asked(self, items):
+        told = getattr(self, "nearby_told", set())
+        for it in items:
+            if not it.get("state") and it["id"] not in told:
+                t = Adw.Toast(title=GLib.markup_escape_text(f"“{it['name']}” nearby wants to be yours"), timeout=0, button_label="Look")
+                t.connect("button-clicked", lambda *_: self.show_page(IdentityPage))
+                self.toasts.add_toast(t)
+                told.add(it["id"])
+        self.nearby_told = told
+
     def show_page(self, cls):
         for i, p in enumerate(self.pages):
             if isinstance(p, cls):
@@ -7067,6 +7248,7 @@ class Window(Adw.ApplicationWindow):
         # A device asking to join your identity: told whichever page is open.
         if not isinstance(self.current(), IdentityPage):
             run(lambda: agent("GET", "/pair") or {}, self.join_asked, lambda *_: None)
+            run(lambda: agent("GET", "/nearby") or [], self.nearby_asked, lambda *_: None)
         # The status feeds the sidebar pill and tells pages what's available.
         run(lambda: agent("GET", "/status"), self.set_status, lambda _m, _s: self.set_status(None))
         if self.is_suspended():  # nobody can see it

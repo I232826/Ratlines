@@ -1,0 +1,3 @@
+bip39-english.txt: the English word list of BIP-39
+(https://github.com/bitcoin/bips/blob/master/bip-0039/english.txt),
+BSD-2-Clause, used for short pairing codes (pkg/pair/short.go).

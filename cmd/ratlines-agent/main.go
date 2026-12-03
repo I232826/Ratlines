@@ -35,6 +35,7 @@ import (
 	"github.com/I232826/Ratlines/pkg/netmark"
 	"github.com/I232826/Ratlines/pkg/node"
 	"github.com/I232826/Ratlines/pkg/p2p"
+	"github.com/I232826/Ratlines/pkg/pair"
 	"github.com/I232826/Ratlines/pkg/playsession"
 	"github.com/I232826/Ratlines/pkg/rali"
 	"github.com/I232826/Ratlines/pkg/relay"
@@ -119,6 +120,8 @@ func main() {
 		alsoStart    = flag.Bool("also-start", false, "start another network, to share with people, as the same person, as its own service next to this one (root)")
 		addNetwork   = flag.String("add-network", "", "(the agent's own) make the network prepared in this folder one of this machine's, as its own service")
 		serviceMode  = flag.Bool("service", false, "run as the packaged system service, with the settings -setup wrote (/var/lib/ratlines/service.json)")
+		nearbyMode   = flag.Bool("nearby", false, "be added to your devices by one nearby, no code: it announces this machine on the local network (-json: events for the app)")
+		nearbyJSON   = flag.Bool("json", false, "with -nearby: one JSON line per event")
 		removeAll    = flag.Bool("remove", false, "take this machine out of all its networks and delete what Ratlines keeps here (root); then remove the package")
 		setupHow     = flag.String("setup", "", "set this machine up as a system service (root): start (a new network), invite CODE, or join CODE (from another of your devices); with -name, -owner-name, -public ADDRESS, -for-user USER")
 		publicAddr   = flag.String("public", "", "with -setup: this machine is a meeting point, reachable at this address (its router forwards port 4001, TCP and UDP)")
@@ -184,7 +187,11 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	setupArg := flag.Arg(0)
+	// A short code may come in several words, unquoted.
+	setupArg := strings.Join(flag.Args(), " ")
+	if *joinCode != "" && flag.NArg() > 0 && pair.LooksShort(*joinCode+" x") {
+		*joinCode += " " + strings.Join(flag.Args(), " ")
+	}
 	// On a machine with the package, joining is setting it up as the
 	// service (with sudo when it isn't root): not a copy in the user's
 	// folder that no service runs.
@@ -201,6 +208,13 @@ func main() {
 			os.Exit(asRoot(append(args, *joinCode)))
 		}
 		setupArg = *joinCode
+	}
+	if *nearbyMode {
+		if err := runNearby(*name, *nearbyJSON); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 	if *removeAll {
 		if err := runRemove(); err != nil {
@@ -761,8 +775,19 @@ func main() {
 		offers.StorageUsed, offers.StorageUsedBy = storage.Used, storage.UsedBy
 		go storage.Run(ctx)
 	}
+	// Short codes (five words, three numbers) for adding devices: the
+	// machine's first network answers for them nearby and on the public DHT.
+	var shorts *p2p.ShortServer
+	if *localRange == "" {
+		shorts = &p2p.ShortServer{Logger: logger}
+		go func() {
+			if err := shorts.ServeLAN(ctx); err != nil && ctx.Err() == nil {
+				logger.Warn("short codes nearby", "err", err)
+			}
+		}()
+	}
 	if hs, ok := src.(*coord.HTTPSource); ok && hs.DeviceCert() != nil {
-		api.Pair = (&agent.Pairing{Src: hs, StateDir: dir, N: n}).API()
+		api.Pair = (&agent.Pairing{Src: hs, StateDir: dir, N: n, Short: shorts}).API()
 		lc := &agent.LostControl{Src: hs, StateDir: dir}
 		lostCtl = lc
 		api.Lost = lc.API()
@@ -876,9 +901,19 @@ func main() {
 			api.Invites = inv
 			if api.Pair == nil && rt != nil {
 				// Adding own devices without a coordinator: over libp2p.
-				pr := &agent.Pairing{StateDir: dir, Invites: inv, N: n, Elsewhere: *localRange != "" && rt.Config.Private != ""}
+				pr := &agent.Pairing{StateDir: dir, Invites: inv, N: n, Elsewhere: *localRange != "" && rt.Config.Private != "", Short: shorts}
 				pr.Wire()
 				api.Pair = pr.API()
+				// Machines nearby that want to be added (the first network only).
+				if *localRange == "" && !peer.DeviceCert().Mobile {
+					nb := &agent.Nearby{Pairing: pr, Name: peer.DeviceCert().Name, Logger: logger}
+					go func() {
+						if err := nb.Serve(ctx); err != nil && ctx.Err() == nil {
+							logger.Warn("machines nearby", "err", err)
+						}
+					}()
+					api.Nearby = nb.API()
+				}
 			}
 			inv.Start(ctx)
 			// The owner's ways out, for all their devices and containers.

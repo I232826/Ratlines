@@ -199,6 +199,8 @@ type Server struct {
 	// Pair adds devices to this owner's identity by QR code (nil: needs a
 	// coordinator).
 	Pair PairControl
+	// Nearby: machines nearby that want to be added.
+	Nearby NearbyControl
 	// Lost is lost mode, the owner's side (nil: needs a coordinator).
 	Lost LostControl
 	// Verify is verification and co-ownership (nil: needs a coordinator).
@@ -371,6 +373,14 @@ type CreditsControl interface {
 }
 
 // PairControl is "add a device" on the owner's main device.
+// NearbyControl is adding machines nearby (pkg/agent nearby.go).
+type NearbyControl interface {
+	List() any
+	Hello(id string) (any, error)
+	Add(ctx context.Context, id string) (any, error)
+	Dismiss(id string)
+}
+
 type PairControl interface {
 	Start(ctx context.Context) (any, error)
 	Status(ctx context.Context) any
@@ -800,6 +810,34 @@ func (s *Server) Handler() http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
+	// Machines nearby that want to be added (no code to carry over).
+	mux.HandleFunc("GET /nearby", func(w http.ResponseWriter, r *http.Request) {
+		if s.Nearby == nil {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Nearby.List())
+	})
+	nearby := func(fn func(id string, r *http.Request) (any, error)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if s.Nearby == nil {
+				http.Error(w, "not here: add devices from the one that holds your identity", http.StatusNotFound)
+				return
+			}
+			v, err := fn(r.PathValue("id"), r)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			writeJSON(w, http.StatusOK, v)
+		}
+	}
+	mux.HandleFunc("POST /nearby/{id}/hello", nearby(func(id string, _ *http.Request) (any, error) { return s.Nearby.Hello(id) }))
+	mux.HandleFunc("POST /nearby/{id}/add", nearby(func(id string, r *http.Request) (any, error) { return s.Nearby.Add(r.Context(), id) }))
+	mux.HandleFunc("DELETE /nearby/{id}", nearby(func(id string, _ *http.Request) (any, error) {
+		s.Nearby.Dismiss(id)
+		return map[string]bool{"ok": true}, nil
+	}))
 	lostOr := func(w http.ResponseWriter) bool {
 		if s.Lost == nil {
 			http.Error(w, "lost mode needs a coordinator", http.StatusNotFound)

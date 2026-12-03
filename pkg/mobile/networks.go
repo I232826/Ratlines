@@ -81,6 +81,10 @@ func (e *Engine) joinAlso(codeText, name string) (any, error) {
 		return nil, errors.New("it's joining a network already")
 	}
 	defer joiningAlso.Unlock()
+	codeText, err := longCode(codeText)
+	if err != nil {
+		return nil, err
+	}
 	code, err := pair.Parse(codeText)
 	if err != nil {
 		return nil, err
