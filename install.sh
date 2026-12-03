@@ -1,7 +1,7 @@
 #!/bin/sh
 # Ratlines in one command, on any Linux:
 #
-#   curl -fsSL https://raw.githubusercontent.com/I232826/Ratlines/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/I232826/Ratlines/master/install.sh | sh
 #
 # It picks the package for this system (.deb for Debian, Ubuntu, Mint,
 # Raspberry Pi OS…; .rpm for Fedora, openSUSE, RHEL…; Arch's for Arch,

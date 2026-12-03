@@ -21,7 +21,7 @@ On any Linux (Debian, Ubuntu, Mint, Raspberry Pi OS, Fedora, openSUSE,
 Arch, Manjaro…; x86-64, ARM64 or ARMv7), one command:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/I232826/Ratlines/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/I232826/Ratlines/master/install.sh | sh
 ```
 
 It takes the package for your system from the newest release, checks
