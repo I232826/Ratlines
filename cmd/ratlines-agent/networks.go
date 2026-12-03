@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/I232826/Ratlines/pkg/agent"
 	"github.com/I232826/Ratlines/pkg/cert"
 	"github.com/I232826/Ratlines/pkg/pair"
 	"github.com/I232826/Ratlines/pkg/secretfile"
@@ -246,10 +248,19 @@ func runLeaveNetwork(letter, base string) error {
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 		}}}
-	if resp, err := c.Post("http://agent/leave", "application/json", nil); err != nil {
+	req, _ := http.NewRequest(http.MethodPost, "http://agent/leave", nil)
+	if os.Getenv("RATLINES_DECIDED") != "" {
+		// Run by the co-ownership itself: the co-owners decided it.
+		req.Header.Set(agent.DecidedHeader, "1")
+	}
+	if resp, err := c.Do(req); err != nil {
 		fmt.Fprintf(os.Stderr, "Its agent didn't answer (%v): the others there see this machine go quiet instead.\n", err)
 	} else {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 		resp.Body.Close()
+		if resp.StatusCode == http.StatusForbidden {
+			return errors.New(strings.TrimSpace(string(msg)))
+		}
 	}
 	svc := "ratlines-agent-" + letter + ".service"
 	exec.Command("systemctl", "disable", "--now", svc).Run()

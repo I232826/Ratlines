@@ -494,3 +494,21 @@ func TestTwoPeopleWithoutANeutralOne(t *testing.T) {
 	}
 	w.replays()
 }
+
+func TestGive(t *testing.T) {
+	w := newWorld(t)
+	w.found(map[string]int64{"a": 1, "b": 1}, "a", "b")
+	w.no("a", Propose, Proposal{What: Give, Owner: "user:x"})
+	out := w.do("b", Withdraw, nil)
+	id := w.do("a", Propose, Proposal{What: Give, Owner: "user:a"})
+	if w.s.Ended != "" {
+		t.Fatal("given over b's veto")
+	}
+	w.do("b", Vote, Ballot{id, true})
+	if w.s.Ended != "given" || w.s.GivenTo != "user:a" {
+		t.Fatal(w.s.Ended, w.s.GivenTo)
+	}
+	_ = out
+	w.no("a", Propose, Proposal{What: Sell})
+	w.replays()
+}

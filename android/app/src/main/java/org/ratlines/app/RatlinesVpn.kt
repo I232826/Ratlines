@@ -166,12 +166,14 @@ class RatlinesVpn : VpnService() {
         }
         watcher?.cancel()
         val sim = Autopanic.SimWatch(this)
+        var ticks = 0
         watcher = scope.launch {
             while (true) {
                 sim.check()
                 val st = runCatching { Core.op("state") as JSONObject }.getOrNull()
                 if (st != null) {
                     Autopanic.handle(this@RatlinesVpn, st)
+                    if (++ticks % 3 == 0) runCatching { SealAlerts.check(this@RatlinesVpn) }
                     if (st.optBoolean("routes_changed")) {
                         // New shares (or an exit gone): the VPN needs new routes.
                         reconnect()

@@ -309,6 +309,9 @@ type CoOwnControl interface {
 	View() any
 	Step(ctx context.Context, device, kind string, body json.RawMessage) (any, error)
 	Allow(on, own bool) error
+	// BecomeOwnBase: the machine's first network takes the machine's new
+	// identity (from its own agent in another network only).
+	BecomeOwnBase(seed string) error
 }
 
 // InventoryControl is the network's list of things (pkg/agent/inventory.go).
@@ -1692,6 +1695,20 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, s.CoOwn.View())
+	})
+	mux.HandleFunc("POST /coown/become-own", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Key string `json:"key"`
+		}
+		if s.CoOwn == nil || PeerUID(r.Context()) != 0 || json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
+			http.Error(w, "for this machine's own agent only", http.StatusForbidden)
+			return
+		}
+		if err := s.CoOwn.BecomeOwnBase(req.Key); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("PUT /coown/open", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

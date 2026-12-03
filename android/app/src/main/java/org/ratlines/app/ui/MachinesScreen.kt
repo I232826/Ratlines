@@ -55,6 +55,7 @@ fun MachinesScreen(vm: RatVM) {
     when {
         more == "devices" -> { BackHandler { more = null }; Column { Back("Machines") { more = null }; DevicesScreen(vm) } }
         more == "sharing" -> { BackHandler { more = null }; Column { Back("Machines") { more = null }; ShareScreen(vm) } }
+        more == "coowned" -> { BackHandler { more = null }; Column { Back("Machines") { more = null }; CoOwnedScreen(vm) } }
         more == "inventory" -> { BackHandler { more = null }; Column { Back("Machines") { more = null }; InventoryScreen(vm) } }
         open != null -> { BackHandler { open = null }; MachineScreen(vm, open!!) { open = null } }
         else -> SwipeRefresh({ vm.loadMachines() }) { LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -67,6 +68,7 @@ fun MachinesScreen(vm: RatVM) {
             items(others, key = { "o" + it.optString("name") }) { d -> MachineCard(d, resources) { open = d.optString("name") } }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                    Secondary("Co-owned", { more = "coowned" })
                     Secondary("Inventory", { more = "inventory" })
                     Secondary("Lost devices", { more = "devices" })
                     Secondary("Credit & hidden services", { more = "sharing" })

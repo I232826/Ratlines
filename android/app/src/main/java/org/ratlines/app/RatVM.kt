@@ -530,6 +530,16 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         loadMachines()
     }
 
+    // --- co-owned machines (shown here; decided on a computer)
+
+    private val _coowned = MutableStateFlow<List<JSONObject>>(emptyList())
+    val coowned: StateFlow<List<JSONObject>> = _coowned.asStateFlow()
+
+    fun loadCoOwned() = act(busy = false) {
+        val (code, body) = runCatching { io { Core.api("GET", "/coown") } }.getOrElse { 0 to null }
+        if (code == 200) _coowned.value = (body as? JSONArray).objects()
+    }
+
     // --- the network's inventory
 
     private val _inventory = MutableStateFlow<List<JSONObject>>(emptyList())

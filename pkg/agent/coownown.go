@@ -4,15 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/I232826/Ratlines/pkg/cert"
+	"github.com/I232826/Ratlines/pkg/coown"
 	"github.com/I232826/Ratlines/pkg/vault"
 )
 
@@ -34,13 +40,10 @@ func (c *CoOwn) canBecomeOwn() error {
 		return errors.New("this device has no owner")
 	case me.Mobile:
 		return errors.New("a mobile device isn't co-owned")
-	case c.Dir != c.Base:
+	case c.Dir != c.Base && func() bool { d, _ := PrivateHere(c.Base); return d != c.Base }():
 		return errors.New("do it in the machine's first network")
 	case c.Gossip == nil:
 		return errors.New("only without a coordinator")
-	}
-	if _, err := os.Stat(filepath.Join(c.Dir, "network-anchor")); err == nil {
-		return errors.New("this device holds the network's root key: it certifies people, and can't become someone else's")
 	}
 	if _, err := cert.LoadOwnerIdentity(c.Dir); err != nil {
 		return errors.New("this device doesn't carry your key")
@@ -55,13 +58,20 @@ type leaving struct {
 }
 
 type leavingAnswer struct {
-	Key string `json:"key,omitempty"` // the owner key this machine holds
+	Key  string `json:"key,omitempty"`  // the owner key this machine holds
+	Seal string `json:"seal,omitempty"` // to seal the network's root key to, if it comes
 }
+
+// anchorDir is where the network's root key is kept (the device that
+// started the network holds it: it certifies people's keys anew).
+func anchorDir(dir string) string { return filepath.Join(dir, "network-anchor") }
 
 // startOwn answers the owner's other devices.
 func (c *CoOwn) startOwn() {
 	c.Siblings.Answer("/v1/sibling/coown-leaving/", c.takeLeaving)
 	c.Siblings.StationaryOnly("/v1/sibling/coown-leaving/")
+	c.Siblings.Answer("/v1/sibling/coown-anchor/", c.takeAnchor)
+	c.Siblings.StationaryOnly("/v1/sibling/coown-anchor/")
 }
 
 // takeLeaving notes that another device of the owner's becomes co-owned:
@@ -87,7 +97,72 @@ func (c *CoOwn) takeLeaving(device, arg string) any {
 		return leavingAnswer{}
 	}
 	c.Logger.Info("one of your devices becomes co-owned", "device", device)
-	return leavingAnswer{Key: o.Cert.Key}
+	a := leavingAnswer{Key: o.Cert.Key}
+	if seal, err := vault.LoadOrCreateSealKey(c.Dir); err == nil {
+		a.Seal = seal.Public()
+	}
+	return a
+}
+
+// takeAnchor keeps the network's root key that another device of the
+// owner's hands over before it becomes co-owned.
+func (c *CoOwn) takeAnchor(device, arg string) any {
+	no := map[string]bool{"taken": false}
+	sealed, err := base64.RawURLEncoding.DecodeString(arg)
+	if err != nil {
+		return no
+	}
+	seal, err := vault.LoadOrCreateSealKey(c.Dir)
+	if err != nil {
+		return no
+	}
+	plain, err := seal.OpenBytes(sealed)
+	if err != nil {
+		return no
+	}
+	k, err := cert.SigningIdentityFromSeedHex(string(plain))
+	if err != nil {
+		return no
+	}
+	if have, err := cert.LoadSigningIdentity(anchorDir(c.Dir)); err == nil {
+		return map[string]bool{"taken": have.PublicKeyHex() == k.PublicKeyHex()}
+	}
+	if err := os.MkdirAll(anchorDir(c.Dir), 0o700); err != nil || k.Save(anchorDir(c.Dir)) != nil {
+		return no
+	}
+	c.Logger.Warn("this machine holds the network's root key now", "from", device)
+	return map[string]bool{"taken": true}
+}
+
+// handAnchor gives the network's root key to another stationary machine of
+// the owner's (sealed to it), if this one holds it.
+func (c *CoOwn) handAnchor(ctx context.Context, seals map[string]string) error {
+	k, err := cert.LoadSigningIdentity(anchorDir(c.Dir))
+	if err != nil {
+		return nil // not here
+	}
+	for device, pub := range seals {
+		sealed, err := vault.SealBytes([]byte(hex.EncodeToString(k.Private.Seed())), pub)
+		if err != nil {
+			continue
+		}
+		taken := false
+		c.Siblings.EachStationary(ctx, "/v1/sibling/coown-anchor/"+base64.RawURLEncoding.EncodeToString(sealed), func(from string, raw json.RawMessage) {
+			var a map[string]bool
+			if from == device && json.Unmarshal(raw, &a) == nil && a["taken"] {
+				taken = true
+			}
+		})
+		if taken {
+			for _, f := range []string{"signing.key", "signing.pub"} {
+				wipeFile(filepath.Join(anchorDir(c.Dir), f))
+			}
+			os.RemoveAll(anchorDir(c.Dir))
+			c.Logger.Warn("the network's root key is with another of your machines now", "device", device)
+			return nil
+		}
+	}
+	return errors.New("the network's root key has to go to another of your computers first")
 }
 
 // retire replaces the owner's keys (the owner key and the cloud's) that a
@@ -102,7 +177,9 @@ func (c *CoOwn) retire() {
 	}
 	me := c.Peer.DeviceCert()
 	for _, d := range c.N.Network().Devices {
-		if to := book[d.PublicKey]; to == "" || d.Owner != to {
+		// Announced, and no longer the owner's (whichever identity it took:
+		// a retry may have made another).
+		if to := book[d.PublicKey]; to == "" || d.Owner == "" || d.Owner == me.Owner {
 			continue
 		}
 		// Noted first: once. (What's certified anew is the owner's, the
@@ -166,25 +243,35 @@ func (c *CoOwn) becomeOwn(ctx context.Context) {
 	// Another machine of the owner's has to have the key, and keep it.
 	raw, _ := json.Marshal(leaving{Owner: cert.UserOwnerID(nk), Invited: c.Invites.Invited()})
 	held := false
-	c.Siblings.EachStationary(ctx, "/v1/sibling/coown-leaving/"+base64.RawURLEncoding.EncodeToString(raw), func(_ string, raw json.RawMessage) {
+	seals := map[string]string{}
+	c.Siblings.EachStationary(ctx, "/v1/sibling/coown-leaving/"+base64.RawURLEncoding.EncodeToString(raw), func(device string, raw json.RawMessage) {
 		var a leavingAnswer
 		if json.Unmarshal(raw, &a) == nil && a.Key == o.Cert.Key {
 			held = true
+			if a.Seal != "" {
+				seals[device] = a.Seal
+			}
 		}
 	})
 	if !held {
 		c.waitFor("another of your computers has to be on, and hold your identity")
 		return
 	}
+	if err := c.handAnchor(ctx, seals); err != nil {
+		c.waitFor(err.Error())
+		return
+	}
 	c.waitFor("")
 	// Its other networks are the owner's: it leaves them.
 	if exe, err := os.Executable(); err == nil {
 		for _, l := range networkLetters {
-			if _, err := os.Stat(filepath.Join(c.Base, "networks", string(l))); err != nil {
+			if _, err := os.Stat(filepath.Join(c.Base, "networks", string(l))); err != nil || filepath.Join(c.Base, "networks", string(l)) == c.Dir {
 				continue
 			}
 			lctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-			out, err := exec.CommandContext(lctx, exe, "-leave-network", string(l), "-state-dir", c.Base).CombinedOutput()
+			cmd := exec.CommandContext(lctx, exe, "-leave-network", string(l), "-state-dir", c.Base)
+			cmd.Env = append(os.Environ(), "RATLINES_DECIDED=1")
+			out, err := cmd.CombinedOutput()
 			cancel()
 			if err != nil {
 				c.waitFor("it couldn't leave another network: " + lastLine(string(bytes.TrimSpace(out))))
@@ -196,6 +283,15 @@ func (c *CoOwn) becomeOwn(ctx context.Context) {
 	if err != nil {
 		c.waitFor(err.Error())
 		return
+	}
+	if c.Dir != c.Base {
+		// Its first network is the owner's private one: it leaves that, and
+		// has a private network of its own instead, with its new key.
+		body, _ := json.Marshal(map[string]string{"key": hex.EncodeToString(nk.Private.Seed())})
+		if err := c.act(ctx, coown.Action{Method: http.MethodPost, Path: "/coown/become-own", Body: body, First: true}); err != nil {
+			c.waitFor("its first network didn't take its own identity: " + err.Error())
+			return
+		}
 	}
 	if err := cert.ReplaceOwnerKey(c.Dir, nk, oc); err != nil {
 		c.waitFor(err.Error())
@@ -239,6 +335,164 @@ func (c *CoOwn) ownDone() {
 	c.local.Own, c.local.Wait, c.local.Rekeyed = false, "", true
 	if err := c.write("coown-local.json", c.local); err != nil {
 		c.Logger.Warn("co-ownership", "err", err)
+	}
+}
+
+// BecomeOwnBase is the machine's first network, the owner's private one,
+// when the machine becomes co-owned in another: it leaves it and makes a
+// private network of its own, with key (the machine's new identity).
+func (c *CoOwn) BecomeOwnBase(seed string) error {
+	me := c.Peer.DeviceCert()
+	nk, err := cert.SigningIdentityFromSeedHex(seed)
+	switch {
+	case err != nil:
+		return errors.New("that isn't a key")
+	case me == nil || me.Mobile || c.Dir != c.Base:
+		return errors.New("only a machine's first network does that")
+	}
+	dir, old := PrivateHere(c.Base)
+	if dir != c.Base {
+		return errors.New("this machine's first network isn't its owner's private one")
+	}
+	if o, err := cert.LoadOwnerKey(c.Dir); err == nil && o.PublicKeyHex() == nk.PublicKeyHex() {
+		return nil // done already
+	}
+	if c.Gossip != nil {
+		if err := c.Gossip.RevokeSelf("it's co-owned now: not its old owner's"); err == nil {
+			time.Sleep(PanicSpreadTime) // let it reach the owner's other devices
+		}
+	}
+	for _, f := range append([]string{"owner.key", "owner.cert", "devices.json", "known-peers.json", "chat.json", "inventory.json",
+		"owner-cuts.json", "seen.json", "successions.json"}, ownersFiles...) {
+		wipeFile(filepath.Join(c.Dir, f))
+	}
+	if err := cert.SaveOwnerKey(c.Dir, nk); err != nil {
+		return err
+	}
+	if _, err := vault.CloudKey(c.Dir); err != nil {
+		return err
+	}
+	if err := NewPrivate(c.Dir, me.Name, cert.Owner{ID: cert.UserOwnerID(nk), Name: me.Name}, false, old.Policy); err != nil {
+		return err
+	}
+	// Where it listens and is found stays.
+	if cfg, err := LoadP2PConfig(filepath.Join(c.Dir, "p2p.json")); err == nil {
+		cfg.Listen, cfg.Announce, cfg.MeetingPoint, cfg.PublicPort = old.Listen, old.Announce, old.MeetingPoint, old.PublicPort
+		raw, _ := json.MarshalIndent(cfg, "", "  ")
+		writeFileAtomic(filepath.Join(c.Dir, "p2p.json"), raw, 0o600)
+	}
+	c.Logger.Warn("this machine is co-owned: its first network is a private one of its own now")
+	if c.Exit != nil {
+		go func() { time.Sleep(time.Second); c.Exit() }()
+	}
+	return nil
+}
+
+// --- handed back: one of the owners takes the machine as their own
+
+// giveBack answers the machine a group gave to this device's owner: their
+// identity, sealed to it, and its certificate (stationary machines that
+// hold the key answer).
+func (c *CoOwn) giveBack(from *cert.Certificate, arg string) (any, int) {
+	var req struct {
+		Seal string `json:"seal"`
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(arg)
+	if err != nil || json.Unmarshal(raw, &req) != nil || req.Seal == "" {
+		return coownAnswer{Error: "bad request"}, http.StatusBadRequest
+	}
+	me := c.Peer.DeviceCert()
+	o, err := cert.LoadOwnerIdentity(c.Dir)
+	if me == nil || me.Mobile || err != nil || cert.Retired(o.Cert.Key) {
+		return coownAnswer{Error: "not here"}, http.StatusNotFound
+	}
+	c.mu.Lock()
+	m := c.known[from.PublicKey]
+	given := m != nil && m.state != nil && m.state.Ended == "given" && m.state.GivenTo == me.Owner && m.Cert.SigningKey == from.SigningKey
+	c.mu.Unlock()
+	if !given {
+		return coownAnswer{Error: "it wasn't given to you"}, http.StatusForbidden
+	}
+	b, err := vault.Load(c.Dir)
+	if err != nil {
+		return coownAnswer{Error: err.Error()}, http.StatusConflict
+	}
+	sealed, err := b.Seal(req.Seal)
+	if err != nil {
+		return coownAnswer{Error: err.Error()}, http.StatusBadRequest
+	}
+	dc, err := cert.SignDeviceCert(from.Name, from.PublicKey, from.SigningKey, from.Roles, time.Time{}, o.Cert, o.Key)
+	if err != nil {
+		return coownAnswer{Error: err.Error()}, http.StatusConflict
+	}
+	c.Logger.Info("a machine your group gave you is yours", "device", from.Name)
+	return map[string]any{"identity": sealed, "cert": dc}, http.StatusOK
+}
+
+// takenBack is this machine, given to one of its owners: it takes their
+// identity from one of their stationary machines and becomes theirs.
+func (c *CoOwn) takenBack(ctx context.Context) {
+	c.mu.Lock()
+	to := ""
+	if c.state.Ended == "given" {
+		to = c.state.GivenTo
+	}
+	c.mu.Unlock()
+	me := c.Peer.DeviceCert()
+	if to == "" || me == nil || me.Owner == to {
+		return
+	}
+	seal, err := vault.LoadOrCreateSealKey(c.Dir)
+	if err != nil {
+		return
+	}
+	raw, _ := json.Marshal(map[string]string{"seal": seal.Public()})
+	nw := c.N.Network()
+	for _, d := range nw.Devices {
+		if d.Owner != to || d.Mobile || d.MeshIP == "" || nw.IsCutOff(d.PublicKey) {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		resp, err := c.Peer.PeerRequest(cctx, http.MethodGet, "http://"+net.JoinHostPort(d.MeshIP, strconv.Itoa(SiblingPort))+"/v1/open/coown/give/"+base64.RawURLEncoding.EncodeToString(raw), nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		var a struct {
+			Identity []byte           `json:"identity"`
+			Cert     cert.Certificate `json:"cert"`
+		}
+		ok := resp.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&a) == nil
+		resp.Body.Close()
+		cancel()
+		if !ok {
+			continue
+		}
+		b, err := seal.Open(a.Identity)
+		switch {
+		case err != nil || b.OwnerKey == "" || b.OwnerCert.Owner != to:
+			continue
+		case a.Cert.PublicKey != me.PublicKey || a.Cert.SigningKey != me.SigningKey || a.Cert.Owner != to || a.Cert.Verify(c.Anchors) != nil:
+			continue
+		}
+		// Its own identity goes; theirs comes.
+		for _, f := range append([]string{"owner.key", "owner.cert", "owner-cuts.json"}, ownersFiles...) {
+			wipeFile(filepath.Join(c.Dir, f))
+		}
+		if err := b.Install(c.Dir); err != nil {
+			c.Logger.Warn("co-ownership: taking the identity it was given", "err", err)
+			return
+		}
+		raw, _ := json.MarshalIndent(a.Cert, "", "  ")
+		if err := writeFileAtomic(filepath.Join(c.Dir, "device.cert"), raw, 0o600); err != nil {
+			c.Logger.Warn("co-ownership", "err", err)
+			return
+		}
+		c.Logger.Info("this machine is its owner's own again", "owner", b.OwnerCert.OwnerName)
+		if c.Exit != nil {
+			c.Exit()
+		}
+		return
 	}
 }
 

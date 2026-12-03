@@ -5482,6 +5482,25 @@ class IdentityPage(Page):
             self.pair_tick = None
 
 
+class ProposePanel(OfferPanel):
+    """What a co-owned machine offers, as its owners see it: a change is a
+    proposal, carried out when enough of them agree."""
+
+    def __init__(self, win, body, refresh, device):
+        super().__init__(win, body, refresh, "/machines/" + urllib.parse.quote(device, safe="") + "/manage")
+        self.device = device
+
+    def call(self, method, path, body=None):
+        if method in ("GET", "HEAD"):
+            return super().call(method, path, body)
+        p = {"what": "do", "note": f"{method} {path}", "do": {"method": method, "path": path}}
+        if body is not None:
+            p["do"]["body"] = body
+        agent("POST", "/coown/" + urllib.parse.quote(self.device, safe=""), {"kind": "propose", "body": p})
+        # Shown as it is until they agreed.
+        raise ApiError("Proposed: it changes once a majority of you agree")
+
+
 def split_percent(rest, weights):
     """rest whole percents in proportion to weights (evenly, if they're all
     0): they add up to rest exactly."""
@@ -5565,7 +5584,7 @@ class CoOwnedPage(Page):
 
     WHAT = {"remove": "Remove {who}", "add": "Add {who}", "upgrade": "{who} pays for a part", "parts": "Change the parts list",
             "neutral": "{who} settles disputes", "sell": "Sell it", "wipe": "Wipe it", "dissolve": "End the co-ownership", "uncut": "Connect it again",
-            "seal": "Seal it as it is now", "service": "Planned work"}
+            "seal": "Seal it as it is now", "service": "Planned work", "give": "{who} takes it as their own"}
     NEED = {"majority": "majority", "everyone": "everyone", "veto": "everyone, and whoever isn't paid out yet"}
 
     def __init__(self, win):
@@ -5671,7 +5690,8 @@ class CoOwnedPage(Page):
         ch, cur, me, active = st["charter"], st["charter"].get("currency") or "EUR", m.get("me"), st.get("active")
         c.append(label(ch["title"], ("dim",), wrap=True))
         if st.get("ended"):
-            c.append(notice({"sold": "Sold.", "dissolved": "Not co-owned anymore."}.get(st["ended"], st["ended"])))
+            c.append(notice({"sold": "Sold.", "dissolved": "Not co-owned anymore.",
+                             "given": f"{self.who(st, st.get('given_to'))}'s own now."}.get(st["ended"], st["ended"])))
         elif m.get("cut"):
             cut = m["cut"]
             c.append(notice(f"Cut off in the whole network by {self.who(st, cut['by'])}. {cut['lifts']} of {cut['need']} say it may come back.", "warn"))
@@ -5722,6 +5742,13 @@ class CoOwnedPage(Page):
             if ch.get("neutral"):
                 people.append(Adw.ActionRow(title=GLib.markup_escape_text(self.who(st, ch["neutral"])), subtitle="settles disputes"))
         c.append(people)
+        money = m.get("money")
+        if active and money and money.get("total"):
+            mine_part = sum(p["amount"] for p in money.get("parts") or [] if p.get("host") and p.get("owner") == me)
+            guests = sum(p["amount"] for p in money.get("parts") or [] if not p.get("host"))
+            c.append(label(f"This month: it costs {self.money(round(money['total'] * 100), money.get('currency') or cur)}"
+                           + (f", guests pay {self.money(round(guests * 100), money.get('currency') or cur)} of it" if guests else "")
+                           + f"; your part {self.money(round(mine_part * 100), money.get('currency') or cur)}", ("dim",), wrap=True))
         c.append(label(" · ".join(f"{p['kind']}: {p['spec']}" + (f" ({p['condition']})" if p.get("condition") else "") for p in st.get("parts") or ch["parts"]), ("dim",), wrap=True))
         if m.get("own") and active:
             c.append(label("It takes an identity of its own now" + (": " + m["wait"] if m.get("wait") else ""), ("dim",), wrap=True))
@@ -5744,6 +5771,9 @@ class CoOwnedPage(Page):
             b = pill_button("Propose…", primary=True)
             b.connect("clicked", lambda *_: self.propose(m, st, cur))
             row.append(b)
+            b = pill_button("What it offers…")
+            b.connect("clicked", lambda *_: self.offers(m))
+            row.append(b)
             if not st.get("cut") and not m.get("cut"):
                 b = pill_button("Cut off")
                 b.connect("clicked", lambda *_: self.ask(f"Cut {m['device']} off?", "Everyone in the network drops it, with anything it let in, until a majority of you brings it back.", [],
@@ -5755,9 +5785,40 @@ class CoOwnedPage(Page):
             row.append(b)
             c.append(row)
 
+    def offers(self, m):
+        """What it offers, each part: a change there is a proposal."""
+        dlg = Adw.Dialog(title=f"What {m['device']} offers", content_width=640, content_height=620)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        stack = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=18, margin_start=18, margin_end=18)
+        sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        sw.set_child(stack)
+        tv.set_content(sw)
+        dlg.set_child(tv)
+        pick = Gtk.Box(spacing=6)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        stack.append(label("Changes here are proposals: they count once a majority of you agree.", ("dim",), wrap=True))
+        stack.append(pick)
+        stack.append(body)
+
+        def show(kind):
+            clear(body)
+            panel = ProposePanel(self.win, body, lambda: panel.open(kind), m["device"])
+            panel.open(kind)
+        for kind, text in (("gaming", "Gaming"), ("storage", "Cloud storage"), ("compute", "Compute"), ("containers", "Containers"), ("shares", "Services")):
+            b = Gtk.Button(label=text)
+            b.connect("clicked", lambda _b, k=kind: show(k))
+            pick.append(b)
+        show("gaming")
+        dlg.present(self.win)
+
     def proposal_title(self, st, p, cur):
         if p["what"] == "do":
             a = p["do"]
+            what = {"/offers/play": "gaming", "/offers/storage": "cloud storage", "/offers/compute": "compute", "/offers/containers": "containers",
+                    "/offers": "a service", "/grants": "who may use a service"}.get(a["path"].split("?")[0])
+            if what and (p.get("note") or "").startswith(a["method"] + " "):
+                return ("Stop offering " if a["method"] == "DELETE" or a.get("body") is None and a["path"] == "/offers/play" else "Change ") + what
             return p.get("note") or f"{a['method']} {a['path']}"
         t = self.WHAT.get(p["what"], p["what"]).format(who=p.get("name") or self.who(st, p.get("owner")))
         if p["what"] in ("add", "upgrade"):
@@ -5859,7 +5920,7 @@ class CoOwnedPage(Page):
         people = [(p["owner"], p["name"]) for p in st["members"]]
         others = [(o, n) for o, n in self.names.items() if o not in dict(people) and o != st.get("neutral") and o not in [f["owner"] for f in st.get("former") or []]]
         kinds = [("Update Ratlines on it", None), ("Restart it", None), ("Offer cloud storage", None), ("Remove someone", people), ("Add someone", others),
-                 ("Someone pays for a part", people), ("Another person for disputes", others), ("Seal it as it is now", None), ("Planned work", None), ("Sell it", None), ("Wipe it", None), ("End the co-ownership", None)]
+                 ("Someone pays for a part", people), ("Another person for disputes", others), ("Seal it as it is now", None), ("Planned work", None), ("Sell it", None), ("Wipe it", None), ("End the co-ownership", None), ("One of us takes it", people)]
         if st.get("cut"):
             kinds.insert(0, ("Connect it again", None))
         kind = Adw.ComboRow(title="What", model=Gtk.StringList.new([k for k, _ in kinds]))
@@ -5896,7 +5957,7 @@ class CoOwnedPage(Page):
             p = {"Connect it again": {"what": "uncut"}, "Sell it": {"what": "sell"}, "Wipe it": {"what": "wipe"}, "End the co-ownership": {"what": "dissolve"},
                  "Update Ratlines on it": {"what": "do", "note": "Update Ratlines on it", "do": {"method": "POST", "path": "/update", "first": True}},
                  "Restart it": {"what": "do", "note": "Restart it", "do": {"method": "POST", "path": "/machine/restart", "first": True}},
-                 "Remove someone": {"what": "remove", "owner": owner}, "Another person for disputes": {"what": "neutral", "owner": owner}}.get(name)
+                 "Remove someone": {"what": "remove", "owner": owner}, "One of us takes it": {"what": "give", "owner": owner}, "Another person for disputes": {"what": "neutral", "owner": owner}}.get(name)
             if name == "Offer cloud storage":
                 try:
                     n = int(gb.get_text())

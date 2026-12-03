@@ -516,7 +516,7 @@ func (s *Server) book(p *principal, resource string, from time.Time, minutes int
 			return roles.Booking{}, http.StatusConflict, "already booked then (" + b.From.UTC().Format(time.RFC3339) + " to " + b.Until.UTC().Format(time.RFC3339) + ")"
 		}
 	}
-	if class.WeeklyHours > 0 && s.bookedHours(res, owner, class.Name, from)+length.Hours() > class.WeeklyHours+1e-9 {
+	if h := class.HoursFor(owner); h > 0 && s.bookedHours(res, owner, class.Name, from)+length.Hours() > h+1e-9 {
 		return roles.Booking{}, http.StatusConflict, "that's over your weekly hours for this class"
 	}
 	if why := s.guestRefusal(res, owner, ci, from, until, now); why != "" {
@@ -732,7 +732,7 @@ func (s *Server) extendIfUnwanted(r roles.Resource, now time.Time) bool {
 		ci := classIndex(r, b.Class)
 		until, _ = s.guestUntil(r, b.Owner, ci, b.Until, until, now)
 		if ci >= 0 {
-			if c := r.Classes[ci]; c.WeeklyHours > 0 && s.bookedHours(r, b.Owner, c.Name, now)+until.Sub(b.Until).Hours() > c.WeeklyHours+1e-9 {
+			if c := r.Classes[ci]; c.HoursFor(b.Owner) > 0 && s.bookedHours(r, b.Owner, c.Name, now)+until.Sub(b.Until).Hours() > c.HoursFor(b.Owner)+1e-9 {
 				return false // the week's hours are used up
 			}
 		}

@@ -158,6 +158,7 @@ func main() {
 		grExpires    = flag.Duration("expires", 0, "with -grant: how long it lasts (e.g. 720h; 0: until revoked)")
 		grRevoke     = flag.String("revoke-grant", "", "revoke a grant (its ID)")
 		resOffer     = flag.String("offer", "", "on/off: offer this machine (an exclusive resource) to others while nobody is at it")
+		invCmd       = flag.Bool("inventory", false, "the network's inventory: -inventory list [WORDS] | add NAME [key=value...] | set ID key=value... | rm ID")
 		chatCmd      = flag.Bool("chat", false, "talk to the running agent's chat: -chat rooms | read ROOM | post ROOM TEXT | delete ROOM ID | room ROOM [DESC]")
 
 		genSigningKey = flag.Bool("gen-signing-key", false, "print this device's signing public key (creating one if needed) and exit")
@@ -392,6 +393,13 @@ func main() {
 		return
 	}
 
+	if *invCmd {
+		if err := runInventory(controlSocket(dir, *ctlSocket), flag.Args()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *chatCmd {
 		if err := runChat(controlSocket(dir, *ctlSocket), flag.Args()); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -812,7 +820,7 @@ func main() {
 				}
 				api.CoOwn, api.Guard, coOwn = co, co.Guard, co
 				if offers != nil {
-					offers.CoOwners, offers.Suspended = co.Members, co.CutOff
+					offers.CoOwners, offers.Suspended = co.Shares, co.CutOff
 				}
 				co.API, co.Exit = api.Handler(), machine.Exit
 			}
@@ -955,6 +963,10 @@ func main() {
 			up.Usage = gw.Usage
 		}
 		upkeep = up
+		if coOwn != nil {
+			up.CoOwners = coOwn.Shares
+			coOwn.MeasuresUpkeep(func() *energy.Statement { st := up.Statement(); return &st })
+		}
 		api.Upkeep = func() any { return up.View() }
 		go up.Run(ctx)
 		logger.Info("measuring upkeep", "config", *energyCfg)

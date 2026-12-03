@@ -838,6 +838,16 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 			go (&agent.OwnerKeys{Dir: e.dir, N: s.node, Siblings: sib, Peer: peer, Anchors: anchors, Logger: e.logger}).RunMobile(s.ctx)
 			api.Settings = settings
 			if s.rt != nil {
+				// Co-owned machines: this phone shows them and tells of their
+				// seal; deciding is for its owner's computers.
+				co := &agent.CoOwn{Dir: e.dir, Base: e.dir, N: s.node, Peer: peer, Signer: s.rt.Peer.Signer, Anchors: anchors,
+					Siblings: sib, Gossip: s.rt.Gossip(), Logger: e.logger}
+				if err := co.Load(); err == nil {
+					api.CoOwn = co
+					co.Start(s.ctx)
+				}
+			}
+			if s.rt != nil {
 				go settings.KeepQuiet(s.ctx, s.rt.Gossip(), nil, false)
 			}
 			// The owner's stationary machines set this phone up too: its

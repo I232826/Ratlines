@@ -107,7 +107,10 @@ check "ann2 has ann's identity and cloud key" yes bash -c "[ '$(id ann2)' = '$A'
 
 echo
 echo "=== founding it as it is ==="
-check "ann herself holds the network's root: not that one" yes bash -c "docker exec $P-ann curl -s --unix-socket /run/ratlines/agent.sock -X PUT -d '{\"open\":true,\"own\":true}' http://agent/coown/open | grep -q 'root key'"
+x ann sh -c 'mkdir -p /var/lib/ratlines.x && cp -a /var/lib/ratlines/network-anchor /var/lib/ratlines.x/'
+x ann2 test ! -e /var/lib/ratlines/network-anchor && ok "only ann holds the network's root key" || bad "root key"
+docker cp "$P-ann:/var/lib/ratlines/network-anchor" "$WORK/anchor" && docker cp "$WORK/anchor" "$P-ann2:/var/lib/ratlines/network-anchor" && x ann sh -c 'rm -rf /var/lib/ratlines/network-anchor'
+ok "(for the test: ann2 holds it, as if it had started the network)"
 check "bea can't allow it on ann2" no api bea agent PUT /machines/ann2/manage/coown/open '{"open":true,"own":true}'
 check "ann allows it from her other machine" yes api ann agent PUT /machines/ann2/manage/coown/open '{"open":true,"own":true}'
 NOONE="{\"title\":\"x\",\"currency\":\"EUR\",\"neutral\":\"\",\"parts\":[{\"kind\":\"RAM\",\"spec\":\"x\"}],\"founders\":[{\"owner\":\"$A\",\"name\":\"ann\",\"paid\":1},{\"owner\":\"$B\",\"name\":\"bea\",\"paid\":1}]}"
@@ -140,12 +143,22 @@ eventually "her cloud key too" 120 newc
 eventually "everyone still sees everyone, dana too" 120 hasnames bea agent "ann ann2 bea dana nils"
 eventually "ann2 is reached" 60 x bea ping -c1 -W2 "$(x ann2 jq -r .mesh_ip /var/lib/ratlines/p2p.json)"
 eventually "ann2 left ann's private network" 90 hasnames ann b "ann"
+check "the network's root key went to ann's other machine" yes bash -c "docker exec $P-ann test -s /var/lib/ratlines/network-anchor/signing.key && ! docker exec $P-ann2 test -e /var/lib/ratlines/network-anchor"
 check "ann doesn't own it alone: no change from her" no api ann agent PUT /machines/ann2/manage/offers/storage '{"gb":2,"for":[]}'
 check "nor on it" yes bash -c "[ \$(docker exec $P-ann2 curl -s -o /dev/null -w '%{http_code}' --unix-socket /run/ratlines/agent.sock -X PUT -d '{\"gb\":2,\"for\":[]}' http://agent/offers/storage) = 403 ]"
 P1=$(step ann propose '{"what":"do","do":{"method":"PUT","path":"/offers/storage","body":{"gb":3,"for":[]}}}')
+eventually "bea sees the proposal" 60 seen bea ".state.proposals[] | select(.id == \"$P1\")"
 step bea vote "{\"proposal\":\"$P1\",\"yes\":true}" >/dev/null
 eventually "together they change it" 60 bash -c "docker exec $P-ann2 curl -s --unix-socket /run/ratlines/agent.sock http://agent/offers | jq -e '.storage.gb == 3'"
 check "60 % is ann's" yes seen ann '(.state.members[] | select(.name == "ann") | .basis) == 60000'
+
+echo
+echo "=== handed back: ann takes it as her own ==="
+G=$(step bea propose "{\"what\":\"give\",\"owner\":\"$A\"}")
+step ann vote "{\"proposal\":\"$G\",\"yes\":true}" >/dev/null
+eventually "ann2 is ann's own again" 120 bash -c "[ \$(docker exec $P-ann2 jq -r .owner /var/lib/ratlines/device.cert) = '$A' ]"
+eventually "she changes it alone again" 90 api ann agent PUT /machines/ann2/manage/offers/storage '{"gb":5,"for":[]}'
+check "bea doesn't" no api bea agent PUT /machines/ann2/manage/offers/storage '{"gb":6,"for":[]}'
 
 echo
 echo "=== taking an offline device off the list ==="
@@ -166,7 +179,7 @@ NK=$(api nils agent GET /status | jq -r .public_key)
 eventually "nor pings him (no keepalive)" 60 bash -c "docker exec $P-bea wg show all persistent-keepalive | grep -F '$NK' | grep -q off"
 check "but reaches him" yes x bea ping -c1 -W3 "$(x nils jq -r .mesh_ip /var/lib/ratlines/p2p.json)"
 check "ann's is shown" yes peer bea ann '.quiet | not'
-check "the co-owned machine stays shown" yes peer bea ann2 '.quiet | not'
+check "ann2, hers again since it was handed back, is hidden too" yes peer bea ann2 '.quiet'
 
 echo
 echo "=== the inventory ==="
@@ -183,6 +196,10 @@ api ann agent POST /inventory "{\"id\":\"$IT\",\"name\":\"old router\",\"status\
 eventually "ann changes hers" 60 inv bea '.[] | select(.name == "old router") | .status == "broken"'
 check "ann removes it" yes api ann agent DELETE "/inventory/$IT"
 eventually "gone everywhere, the drill stays" 60 inv bea 'length == 1 and .[0].name == "drill"'
+CLI=$(x nils ratlines-agent -state-dir /var/lib/ratlines -control-socket /run/ratlines/agent.sock -inventory add "ladder" kind=tool status=spare)
+check "the command line enters things" yes bash -c "docker exec $P-nils ratlines-agent -state-dir /var/lib/ratlines -control-socket /run/ratlines/agent.sock -inventory list ladder | grep -q spare"
+check "and changes them" yes bash -c "docker exec $P-nils ratlines-agent -state-dir /var/lib/ratlines -control-socket /run/ratlines/agent.sock -inventory set $CLI status=broken && docker exec $P-nils ratlines-agent -state-dir /var/lib/ratlines -control-socket /run/ratlines/agent.sock -inventory list ladder | grep -q broken"
+check "and takes them off" yes bash -c "docker exec $P-nils ratlines-agent -state-dir /var/lib/ratlines -control-socket /run/ratlines/agent.sock -inventory rm $CLI && ! docker exec $P-nils ratlines-agent -state-dir /var/lib/ratlines -control-socket /run/ratlines/agent.sock -inventory list | grep -q ladder"
 check "it's kept encrypted" no x bea grep -q drill /var/lib/ratlines/inventory.json
 
 echo

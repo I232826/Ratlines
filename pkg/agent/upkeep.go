@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/I232826/Ratlines/pkg/cert"
@@ -20,8 +21,45 @@ type Upkeep struct {
 	n      *node.Node
 	// Usage reports bytes per source address since the last call (the
 	// netshare gateway's counters); nil when this device shares nothing.
-	Usage  func() map[string]int64
-	logger *slog.Logger
+	Usage func() map[string]int64
+	// CoOwners: the machine's co-owners and their shares (coown.go); its
+	// own part is theirs, by shares.
+	CoOwners func() map[string]float64
+	logger   *slog.Logger
+}
+
+// split gives a co-owned machine's own part to its co-owners, by shares.
+func (u *Upkeep) split(st energy.Statement) energy.Statement {
+	if u.CoOwners == nil {
+		return st
+	}
+	shares := u.CoOwners()
+	if len(shares) == 0 {
+		return st
+	}
+	ids := make([]string, 0, len(shares))
+	for id := range shares {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var out []energy.Part
+	for _, p := range st.Parts {
+		if !p.Host {
+			out = append(out, p)
+			continue
+		}
+		left := p.Amount
+		for i, id := range ids {
+			amt := float64(int64(p.Amount*shares[id]*100+0.5)) / 100
+			if i == len(ids)-1 {
+				amt = float64(int64(left*100+0.5)) / 100
+			}
+			left -= amt
+			out = append(out, energy.Part{Owner: id, Amount: amt, Host: true})
+		}
+	}
+	st.Parts = out
+	return st
 }
 
 // NewUpkeep loads the owner's settings (cfgPath) and the ledger kept in
@@ -97,7 +135,7 @@ type UpkeepView struct {
 
 // Statement is the current month's statement (reported to the coordinator).
 func (u *Upkeep) Statement() energy.Statement {
-	return u.ledger.Statement(time.Now().UTC().Format("2006-01"), u.cfg, u.hostOwner())
+	return u.split(u.ledger.Statement(time.Now().UTC().Format("2006-01"), u.cfg, u.hostOwner()))
 }
 
 // StatementJSON is Statement as JSON, for announcements.
@@ -112,8 +150,8 @@ func (u *Upkeep) View() UpkeepView {
 	host := u.hostOwner()
 	v := UpkeepView{
 		Watts: u.ledger.LastWatts, Source: u.ledger.LastSource, LearnedBase: u.ledger.LearnedBase, PricePerKWh: u.cfg.PricePerKWh,
-		ThisMonth: u.ledger.Statement(now.Format("2006-01"), u.cfg, host),
-		LastMonth: u.ledger.Statement(now.AddDate(0, -1, 0).Format("2006-01"), u.cfg, host),
+		ThisMonth: u.split(u.ledger.Statement(now.Format("2006-01"), u.cfg, host)),
+		LastMonth: u.split(u.ledger.Statement(now.AddDate(0, -1, 0).Format("2006-01"), u.cfg, host)),
 		Names:     OwnerNames(u.n),
 	}
 	return v

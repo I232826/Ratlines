@@ -174,6 +174,17 @@ type Class struct {
 	// WeeklyHours caps what one owner of this class may book per ISO week
 	// (0: no cap).
 	WeeklyHours float64 `json:"weekly_hours,omitempty"`
+	// Hours, if it names someone, is their cap instead (co-owners: their
+	// share of the week).
+	Hours map[string]float64 `json:"hours,omitempty"`
+}
+
+// HoursFor is what owner may book of this class per week (0: no cap).
+func (c Class) HoursFor(owner string) float64 {
+	if h, ok := c.Hours[owner]; ok {
+		return h
+	}
+	return c.WeeklyHours
 }
 
 // HostOwner in a class's For: the owner of the resource's machine.
@@ -336,7 +347,11 @@ func (p Policy) validateResources() error {
 			return fmt.Errorf("roles: resource %q: needs at least one class", r.Name)
 		}
 		for _, c := range r.Classes {
-			if c.Name == "" || len(c.For) == 0 || c.WeeklyHours < 0 {
+			neg := false
+			for _, h := range c.Hours {
+				neg = neg || h < 0
+			}
+			if c.Name == "" || len(c.For) == 0 || c.WeeklyHours < 0 || neg {
 				return fmt.Errorf("roles: resource %q: each class needs a name and \"for\"", r.Name)
 			}
 			for _, f := range c.For {

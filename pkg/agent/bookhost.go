@@ -45,7 +45,7 @@ func (b *BookHost) own() []roles.Resource {
 	if p := b.Offers.Play(); p != nil {
 		r := p.Resource(b.N.Status().Name)
 		if b.Offers.CoOwners != nil {
-			r.Classes[0].For = append(r.Classes[0].For, b.Offers.CoOwners()...)
+			r = CoOwnedResource(r, b.Offers.CoOwners())
 		}
 		return []roles.Resource{r}
 	}

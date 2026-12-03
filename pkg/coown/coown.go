@@ -61,6 +61,7 @@ const (
 	Sell     = "sell"     // recorded: it's sold
 	Wipe     = "wipe"     // everything on it
 	Dissolve = "dissolve" // the group
+	Give     = "give"     // the machine, to one of them: their own device again
 	SealIt   = "seal"     // seal the machine as it is now
 	Service  = "service"  // planned work: what changes in it doesn't break the seal
 )
@@ -316,7 +317,8 @@ type State struct {
 	ID      string            `json:"id,omitempty"` // the founding step's
 	Signed  map[string]bool   `json:"signed,omitempty"`
 	Active  bool              `json:"active"`
-	Ended   string            `json:"ended,omitempty"` // sold, dissolved
+	Ended   string            `json:"ended,omitempty"` // sold, dissolved, given
+	GivenTo string            `json:"given_to,omitempty"`
 	Members []Member          `json:"members"`
 	Invited map[string]Member `json:"invited,omitempty"` // added, not agreed yet
 	// Former left and aren't paid out: they hold their share, and their
@@ -358,7 +360,7 @@ func Need(p Proposal) string {
 	switch p.What {
 	case Do, Uncut, Remove, Service:
 		return "majority"
-	case Sell, Wipe, Dissolve, Neutral:
+	case Sell, Wipe, Dissolve, Neutral, Give:
 		// Who settles disputes matters to whoever isn't paid out yet.
 		return "veto"
 	}
@@ -668,6 +670,10 @@ func (s *State) checkProposal(p Proposal) error {
 		if p.Hours < 1 || p.Hours > 72 {
 			return errors.New("planned work takes 1 to 72 hours")
 		}
+	case Give:
+		if member(s.Members, p.Owner) < 0 {
+			return errors.New("it goes to one of its owners")
+		}
 	case Sell, Wipe, Dissolve:
 	default:
 		return errors.New("unknown proposal")
@@ -769,6 +775,8 @@ func (s *State) carryOut(o *Open, now int64) {
 		s.Ended = "sold"
 	case Dissolve:
 		s.Ended = "dissolved"
+	case Give:
+		s.Ended, s.GivenTo = "given", p.Owner
 	}
 }
 

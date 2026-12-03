@@ -24,6 +24,7 @@ import (
 	"github.com/I232826/Ratlines/pkg/cert"
 	"github.com/I232826/Ratlines/pkg/coord"
 	"github.com/I232826/Ratlines/pkg/coown"
+	"github.com/I232826/Ratlines/pkg/energy"
 	"github.com/I232826/Ratlines/pkg/node"
 	"github.com/I232826/Ratlines/pkg/p2p"
 	"github.com/I232826/Ratlines/pkg/tpmseal"
@@ -48,6 +49,8 @@ type CoOwn struct {
 	Logger   *slog.Logger
 	// API is this machine's own agent API (decided actions run on it).
 	API http.Handler
+	// money is this month's upkeep statement (nil: not measured here).
+	money func() *energy.Statement
 	// Gossip spreads who co-owns a machine, and cut-offs, network-wide.
 	Gossip *p2p.Gossip
 	// Base is the first network's state dir, RunDir the control sockets':
@@ -86,17 +89,18 @@ type coownLocal struct {
 
 // coownCopy is a co-owner's copy of a machine's list.
 type coownCopy struct {
-	Device  string           `json:"device"`
-	Machine string           `json:"machine"`
-	Key     string           `json:"key"` // the machine's signing key
-	List    []coown.Entry    `json:"list"`
-	Waiting []coown.Op       `json:"waiting,omitempty"` // steps not delivered yet
-	Refused []string         `json:"refused,omitempty"` // why some didn't count
-	Seen    time.Time        `json:"seen"`
-	state   *coown.State     `json:"-"`
-	Cert    cert.Certificate `json:"cert"`
-	Own     bool             `json:"own,omitempty"`
-	Wait    string           `json:"wait,omitempty"`
+	Device  string            `json:"device"`
+	Machine string            `json:"machine"`
+	Key     string            `json:"key"` // the machine's signing key
+	List    []coown.Entry     `json:"list"`
+	Waiting []coown.Op        `json:"waiting,omitempty"` // steps not delivered yet
+	Refused []string          `json:"refused,omitempty"` // why some didn't count
+	Seen    time.Time         `json:"seen"`
+	state   *coown.State      `json:"-"`
+	Cert    cert.Certificate  `json:"cert"`
+	Own     bool              `json:"own,omitempty"`
+	Wait    string            `json:"wait,omitempty"`
+	Money   *energy.Statement `json:"money,omitempty"`
 	// The last proof of its seal: when, and what was wrong ("": nothing).
 	Asked  time.Time `json:"-"`
 	Proved time.Time `json:"proved,omitzero"`
@@ -129,6 +133,8 @@ type CoOwned struct {
 	Cut    *CoOwnCut `json:"cut,omitempty"`
 	Sealed string    `json:"sealed,omitempty"`
 	Proved time.Time `json:"proved,omitzero"`
+	// Money is this month's upkeep, as the machine measures it.
+	Money *energy.Statement `json:"money,omitempty"`
 }
 
 // CoOwnCut is a machine's network-wide cut-off.
@@ -141,6 +147,7 @@ type CoOwnCut struct {
 }
 
 type coownAnswer struct {
+	Money *energy.Statement `json:"money,omitempty"`
 	Own   bool              `json:"own,omitempty"`
 	Wait  string            `json:"wait,omitempty"`
 	Proof *tpmseal.Proof    `json:"proof,omitempty"`
@@ -207,6 +214,7 @@ func (c *CoOwn) Start(ctx context.Context) {
 	c.Siblings.Open("/v1/open/coown/list/", func(from *cert.Certificate, _ string) (any, int) { return c.giveList(from) })
 	c.Siblings.Open("/v1/open/coown/op/", c.takeOp)
 	c.Siblings.Open("/v1/open/coown/prove/", c.prove)
+	c.Siblings.Open("/v1/open/coown/give/", c.giveBack)
 	c.startOwn()
 	c.Siblings.CoOwner, c.Siblings.CoOwns = c.Is, c.Owns
 	go func() {
@@ -214,6 +222,7 @@ func (c *CoOwn) Start(ctx context.Context) {
 		defer t.Stop()
 		for i := 0; ; i++ {
 			c.becomeOwn(ctx)
+			c.takenBack(ctx)
 			c.retire()
 			c.carryOut(ctx)
 			c.keepSeal()
@@ -245,14 +254,40 @@ func (c *CoOwn) Owns(publicKey string) bool {
 	return m != nil && me != nil && m.state.Is(me.Owner)
 }
 
-// Members are this machine's co-owners (none: it isn't co-owned).
-func (c *CoOwn) Members() []string {
+// MeasuresUpkeep has its upkeep statement shown to the co-owners.
+func (c *CoOwn) MeasuresUpkeep(f func() *energy.Statement) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.money = f
+}
+
+// Members are this machine's co-owners (none: it isn't co-owned).
+func (c *CoOwn) Members() []string {
 	var out []string
-	if c.state.Active {
-		for _, m := range c.state.Members {
-			out = append(out, m.Owner)
+	for id := range c.Shares() {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Shares are this machine's co-owners and their shares (parts of 1).
+func (c *CoOwn) Shares() map[string]float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := map[string]float64{}
+	if !c.state.Active || c.state.Ended != "" || c.local.Own {
+		return out
+	}
+	var total int64
+	for _, m := range c.state.Members {
+		total += m.Basis
+	}
+	for _, m := range c.state.Members {
+		if total > 0 {
+			out[m.Owner] = float64(m.Basis) / float64(total)
+		} else {
+			out[m.Owner] = 1 / float64(len(c.state.Members))
 		}
 	}
 	return out
@@ -293,13 +328,26 @@ func involved(s *coown.State, owner string) bool {
 		!s.Active && slices.ContainsFunc(s.Charter.Founders, func(f coown.Founder) bool { return f.Owner == owner })
 }
 
+// moneyNow is this month's upkeep (it asks for the shares: not while c.mu
+// is held).
+func (c *CoOwn) moneyNow() *energy.Statement {
+	c.mu.Lock()
+	f := c.money
+	c.mu.Unlock()
+	if f == nil {
+		return nil
+	}
+	return f()
+}
+
 func (c *CoOwn) giveList(from *cert.Certificate) (any, int) {
+	money := c.moneyNow()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !involved(c.state, from.Owner) {
 		return coownAnswer{Error: "not a co-owner"}, http.StatusForbidden
 	}
-	return coownAnswer{Cert: c.Peer.DeviceCert(), List: c.list, Done: c.local.Done, Own: c.local.Own, Wait: c.local.Wait}, http.StatusOK
+	return coownAnswer{Money: money, Cert: c.Peer.DeviceCert(), List: c.list, Done: c.local.Done, Own: c.local.Own, Wait: c.local.Wait}, http.StatusOK
 }
 
 func (c *CoOwn) takeOp(from *cert.Certificate, arg string) (any, int) {
@@ -438,7 +486,7 @@ func (c *CoOwn) Guard(r *http.Request) error {
 		return nil
 	}
 	fromRoot := r.Header.Get(DecidedHeader) != "" && agentapi.PeerUID(r.Context()) == 0
-	if fromRoot && r.Method == http.MethodPost && r.URL.Path == "/identity/new-owner-key" {
+	if fromRoot && r.Method == http.MethodPost && (r.URL.Path == "/identity/new-owner-key" || r.URL.Path == "/coown/become-own") {
 		return nil // handed over by the first network's agent
 	}
 	if !c.active() {
@@ -572,6 +620,9 @@ func (c *CoOwn) note(id, result string) {
 // Allow lets this machine be founded as co-owned for a day (on the machine).
 // (own: as its owner's own device, which takes an identity of its own.)
 func (c *CoOwn) Allow(on, own bool) error {
+	if me := c.Peer.DeviceCert(); me == nil || me.Mobile {
+		return errors.New("a mobile device isn't co-owned")
+	}
 	if on && own {
 		if err := c.canBecomeOwn(); err != nil {
 			return err
@@ -662,7 +713,7 @@ func (c *CoOwn) keep(d coord.Device, a coownAnswer) {
 			return
 		}
 	}
-	m.Own, m.Wait = a.Own, a.Wait
+	m.Own, m.Wait, m.Money = a.Own, a.Wait, a.Money
 	m.Device, m.List, m.state, m.Cert, m.Seen = d.Name, a.List, s, *a.Cert, time.Now().UTC()
 	c.write("coown-known.json", c.known)
 }
@@ -796,18 +847,20 @@ func (c *CoOwn) View() any {
 		}
 		return v
 	}
+	money := c.moneyNow()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := []CoOwned{}
 	if c.state.Charter != nil || now.Before(c.local.OpenUntil) {
 		v := CoOwned{Device: c.N.Status().Name, Machine: c.machine(), Here: true, Seen: now.UTC(), Me: me, Done: c.local.Done, Own: c.local.Own, Wait: c.local.Wait}
+		v.Money = money
 		if !c.state.Active {
 			v.Open = c.local.OpenUntil
 		}
 		out = append(out, fill(v, c.state))
 	}
 	for _, m := range c.known {
-		v := fill(CoOwned{Device: m.Device, Machine: m.Machine, Seen: m.Seen, Me: me, Waiting: len(m.Waiting), Refused: m.Refused, Proved: m.Proved, Own: m.Own, Wait: m.Wait}, m.state)
+		v := fill(CoOwned{Device: m.Device, Machine: m.Machine, Seen: m.Seen, Me: me, Waiting: len(m.Waiting), Refused: m.Refused, Proved: m.Proved, Own: m.Own, Wait: m.Wait, Money: m.Money}, m.state)
 		v.Cut = c.cutView(m, me)
 		v.Alerts = sealAlerts(m.Device, m.state, me, m.Bad, m.Proved, m.Seen, now)
 		out = append(out, v)

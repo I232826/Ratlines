@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -45,9 +46,9 @@ type Offers struct {
 	// CanPlay: this machine runs play sessions (the agent has a sandbox
 	// user), so its owner can share it for gaming.
 	CanPlay bool
-	// CoOwners are this machine's co-owners (nil: none), Suspended whether
-	// one of them cut it off (coown.go).
-	CoOwners  func() []string
+	// CoOwners are this machine's co-owners (nil: none) with their shares
+	// (parts of 1), Suspended whether one of them cut it off (coown.go).
+	CoOwners  func() map[string]float64
 	Suspended func() bool
 	// StorageUsed reports what the storage offer keeps (nil: not serving),
 	// StorageUsedBy per person.
@@ -139,8 +140,13 @@ func (o *Offers) current(now time.Time) *coord.Offers {
 		return out // a co-owner cut this machine off
 	}
 	var coOwners []string
+	var shares map[string]float64
 	if o.CoOwners != nil {
-		coOwners = o.CoOwners()
+		shares = o.CoOwners()
+		for id := range shares {
+			coOwners = append(coOwners, id)
+		}
+		sort.Strings(coOwners)
 	}
 	self := o.n.Status().Name
 	for _, s := range o.state.Netshares {
@@ -196,9 +202,7 @@ func (o *Offers) current(now time.Time) *coord.Offers {
 		out.Grants = append(out.Grants, g)
 	}
 	if p := o.state.Play; p != nil {
-		res := p.Resource(self)
-		res.Classes[0].For = append(res.Classes[0].For, coOwners...)
-		out.Resources = append(out.Resources, res)
+		out.Resources = append(out.Resources, CoOwnedResource(p.Resource(self), shares))
 		if o.Holds != nil {
 			out.Holds = o.Holds()
 		}
@@ -783,6 +787,23 @@ func (p PlayOffer) Resource(self string) roles.Resource {
 	return roles.Resource{Name: p.Name, Device: self, Volunteer: p.OnlyWhenOffered, MaxSessionMinutes: p.MaxSessionMinutes, TurnMinutes: p.TurnMinutes,
 		PricePerHour: p.PricePerHour, Currency: p.Currency, Open: p.Open, TZ: p.TZ,
 		Play: &spec, Classes: classes}
+}
+
+// CoOwnedResource gives a co-owned machine's owners a class of their own,
+// right after its owner's (its own identity: nobody), each up to their share
+// of the week.
+func CoOwnedResource(r roles.Resource, shares map[string]float64) roles.Resource {
+	if len(shares) == 0 {
+		return r
+	}
+	c := roles.Class{Name: "co-owners", Hours: map[string]float64{}}
+	for id, s := range shares {
+		c.For = append(c.For, id)
+		c.Hours[id] = max(1, math.Round(s*168*10)/10)
+	}
+	sort.Strings(c.For)
+	r.Classes = append([]roles.Class{r.Classes[0], c}, r.Classes[1:]...)
+	return r
 }
 
 // Play is the gaming offer, if any.
