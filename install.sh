@@ -91,12 +91,19 @@ if have sha256sum; then GOT=$(sha256sum "$TMP/$FILE" | cut -d' ' -f1); else GOT=
 
 # Installed by the system, with what it needs (GTK, libadwaita, polkit).
 say "Installing (your password, if asked, is for the package manager)…"
+# The system may be updating itself right now (Ubuntu's unattended
+# upgrades, say): it waits for that, up to 10 minutes, rather than fail.
 case "$FAMILY" in
-  deb) $SUDO apt-get install -y "$TMP/$FILE" ;;
+  deb) $SUDO apt-get -o DPkg::Lock::Timeout=600 install -y "$TMP/$FILE" ;;
   rpm) if have dnf; then $SUDO dnf install -y "$TMP/$FILE"
-       elif have zypper; then $SUDO zypper --non-interactive install --allow-unsigned-rpm "$TMP/$FILE"
+       elif have zypper; then $SUDO env ZYPP_LOCK_TIMEOUT=600 zypper --non-interactive install --allow-unsigned-rpm "$TMP/$FILE"
        else $SUDO rpm -U "$TMP/$FILE"; fi ;;
-  arch) $SUDO pacman -U --noconfirm "$TMP/$FILE" ;;
+  arch) n=0
+        while [ -e /var/lib/pacman/db.lck ] && [ $n -lt 600 ]; do
+          [ $n = 0 ] && say "Waiting for the system's own update to finish…"
+          sleep 5; n=$((n + 5))
+        done
+        $SUDO pacman -U --noconfirm "$TMP/$FILE" ;;
 esac
 say ""
 say "Ratlines $VER is installed."
