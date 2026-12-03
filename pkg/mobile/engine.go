@@ -931,8 +931,11 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 }
 
 func (e *Engine) afterPanic(mode string) {
-	if mode == "p2p" {
-		time.Sleep(agent.PanicSpreadTime) // let the self-revocation spread
+	// The phone's other networks (its owner's private one, say) carry the
+	// same identity: it revokes itself there too, before it goes quiet.
+	elsewhere := e.revokeElsewhere()
+	if mode == "p2p" || elsewhere {
+		time.Sleep(agent.PanicSpreadTime) // let the self-revocations spread
 	}
 	e.logger.Warn("PANIC: revoked; wiping keys")
 	e.Stop()
@@ -941,6 +944,26 @@ func (e *Engine) afterPanic(mode string) {
 	e.mu.Lock()
 	e.panicked = true
 	e.mu.Unlock()
+}
+
+// revokeElsewhere revokes this phone in each of its further networks;
+// whether there was one.
+func (e *Engine) revokeElsewhere() bool {
+	e.mu.Lock()
+	nets := slices.Clone(e.extras)
+	e.mu.Unlock()
+	any := false
+	for _, x := range nets {
+		if x.rt == nil || x.rt.Gossip() == nil {
+			continue
+		}
+		if err := x.rt.Gossip().RevokeSelf("panic: revoked by the device itself"); err != nil {
+			e.logger.Warn("panic in another network", "network", strings.ToUpper(x.letter), "err", err)
+			continue
+		}
+		any = true
+	}
+	return any
 }
 
 // Stop disconnects (the app then closes its TUN fd / VpnService).
