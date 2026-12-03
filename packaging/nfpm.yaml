@@ -1,0 +1,69 @@
+# The Linux packages (.deb, .rpm, Arch's .pkg.tar.zst), with nfpm:
+# packaging/release-linux.sh runs it for each architecture and format.
+# ${VERSION} and ${ARCH} (amd64, arm64, arm7) come from there, and the
+# agent built for it in build/nfpm/.
+name: ratlines
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: semver
+section: net
+priority: optional
+maintainer: Ratlines <ratlines@users.noreply.invalid>
+description: |
+  people's devices in one private mesh
+  Ratlines puts your devices and your people's in one private network
+  and lets them share what they have (storage, containers, gaming PCs,
+  a way out) safely among each other. The agent, rali, and the desktop app.
+homepage: https://github.com/I232826/Ratlines
+license: GPL-3.0-or-later
+
+contents:
+  - src: build/nfpm/ratlines-agent
+    dst: /usr/bin/ratlines-agent
+    file_info: {mode: 0755}
+  - src: /usr/bin/ratlines-agent
+    dst: /usr/bin/rali
+    type: symlink
+  - src: ../desktop/ratlines-app
+    dst: /usr/bin/ratlines-app
+    file_info: {mode: 0755}
+  - src: ../desktop/org.ratlines.Ratlines.desktop
+    dst: /usr/share/applications/org.ratlines.Ratlines.desktop
+  - src: ../desktop/org.ratlines.Ratlines.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/org.ratlines.Ratlines.svg
+  - src: ../desktop/fonts/*
+    dst: /usr/share/fonts/ratlines/
+  - src: ratlines-agent.service
+    dst: /usr/lib/systemd/system/ratlines-agent.service
+  - src: org.ratlines.owner-key.policy
+    dst: /usr/share/polkit-1/actions/org.ratlines.owner-key.policy
+  - src: ../LICENSE
+    dst: /usr/share/doc/ratlines/copyright
+
+scripts:
+  postinstall: postinst
+  preremove: prerm
+
+overrides:
+  deb:
+    depends:
+      - python3-gi
+      - gir1.2-gtk-4.0
+      - gir1.2-adw-1
+      - iptables
+      - pkexec | policykit-1
+  rpm:
+    depends:
+      - python3-gobject
+      - gtk4
+      - libadwaita
+      - iptables
+      - polkit
+  archlinux:
+    depends:
+      - python-gobject
+      - gtk4
+      - libadwaita
+      - iptables
+      - polkit

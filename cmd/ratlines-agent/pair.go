@@ -91,7 +91,10 @@ func runPair(sock string, roles []string) error {
 // the main device. Its keys are made here and never leave it.
 func runJoin(codeText, name, stateDir string, roles []string) error {
 	if name == "" {
-		return fmt.Errorf("-join needs -name (what this device should be called)")
+		h, _ := os.Hostname()
+		if name = strings.ToLower(strings.SplitN(h, ".", 2)[0]); name == "" {
+			return fmt.Errorf("-join needs -name (what this device should be called)")
+		}
 	}
 	code, err := pair.Parse(codeText)
 	if err != nil {

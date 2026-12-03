@@ -14,6 +14,7 @@ import copy
 import json
 import math
 import os
+import pwd
 import re
 import socket
 import subprocess
@@ -5413,7 +5414,7 @@ class IdentityPage(Page):
         if not pv.get("active"):
             self.stop_tick()
             c.append(label("Show a code here and scan it with the new device (the Ratlines app), or give it the code:", wrap=True))
-            c.append(label("ratlines-agent -join CODE -name NAME", ("code",), selectable=True))
+            c.append(label("ratlines-agent -join CODE", ("code",), selectable=True))
             b = pill_button("Add a device", primary=True)
             b.set_halign(Gtk.Align.START)
             b.connect("clicked", lambda *_: run(lambda: agent("POST", "/pair"), self.show_pair, lambda m, _s: self.win.toast(m)))
@@ -5457,7 +5458,7 @@ class IdentityPage(Page):
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.CENTER, hexpand=True)
         side.append(label("Scan this with the new device.", ("card-title",), wrap=True))
         side.append(label("Or, on the new device:", ("dim",)))
-        side.append(label(f"ratlines-agent -join {pv['code']} -name NAME", ("code",), wrap=True, selectable=True))
+        side.append(label(f"ratlines-agent -join {pv['code']}", ("code",), wrap=True, selectable=True))
         side.append(label("Waiting for a device… The code works for 10 minutes.", ("dim",), wrap=True))
         cancel = pill_button("Cancel")
         cancel.set_halign(Gtk.Align.START)
@@ -6652,7 +6653,24 @@ class SettingsPage(Page):
 # ── window ───────────────────────────────────────────────────────────────
 
 
+class StartingView:
+    """The service runs, its agent isn't answering yet."""
+    starting = True
+
+    def __init__(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        # Adw.Spinner from libadwaita 1.6; Ubuntu 24.04 has 1.5.
+        sp = Adw.Spinner() if hasattr(Adw, "Spinner") else Gtk.Spinner(spinning=True)
+        sp.set_size_request(40, 40)
+        box.append(sp)
+        box.append(label("Ratlines is starting…", ("title-2",), xalign=0.5))
+        box.append(label("It finds its networks first: that can take a minute.", ("dim",), xalign=0.5, wrap=True))
+        self.widget = box
+
+
 class SetupView:
+    starting = False
+
     """No agent on this machine yet: set it up here (the password once,
     through the system's prompt), no terminal."""
 
@@ -6664,24 +6682,32 @@ class SetupView:
         box.set_size_request(min(560, 9999), -1)
         scroll.set_child(box)
         self.widget = scroll
-        box.append(label("Ratlines on this machine", ("title-1",)))
-        box.append(label("Start with your own devices, join a network with an invite, or add this machine to your devices.",
-                         ("dim",), wrap=True))
+        self.box = box
+        logo = Gtk.Image(icon_name="org.ratlines.Ratlines", pixel_size=96, halign=Gtk.Align.CENTER)
+        box.append(logo)
+        box.append(label("Welcome to Ratlines", ("title-1",), xalign=0.5))
+        box.append(label("Your devices and your people's in one private network, sharing what they have.",
+                         ("dim",), wrap=True, xalign=0.5))
         self.info = label("", ("dim",), wrap=True)
 
         start = card()
-        start.append(label("Start with your own devices", ("card-title",)))
-        start.append(label("A private network: this machine is its first device. Networks to share come on top, any time.", ("dim",), wrap=True))
-        you = Gtk.Entry(placeholder_text="Your name, as others see it")
+        start.add_css_class("accent-card")
+        start.append(label("Start your network", ("title-2",)))
+        start.append(label("This machine is its first device. Your phone and your other machines join it next, "
+                           "and people you invite.", ("dim",), wrap=True))
+        you = Gtk.Entry(placeholder_text="Your name, as others see it", text=pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0] or os.environ.get("USER", ""))
         you.add_css_class("bf-entry")
         start.append(you)
-        pub = Gtk.Entry(placeholder_text="Its public address, if your router forwards port 4001 to it (optional)")
+        more = Gtk.Expander(label="Reachable from the internet?")
+        pub = Gtk.Entry(placeholder_text="Its public address, if your router forwards port 4001 to it")
         pub.add_css_class("bf-entry")
-        start.append(pub)
-        b1 = pill_button("Start", primary=True)
+        more.set_child(pub)
+        start.append(more)
+        b1 = pill_button("Start my network", primary=True)
         b1.set_halign(Gtk.Align.START)
         start.append(b1)
         box.append(start)
+        box.append(label("Or", ("dim",), xalign=0.5))
 
         inv = card()
         inv.append(label("Join with an invite", ("card-title",)))
@@ -6709,6 +6735,7 @@ class SetupView:
         box.append(own)
         box.append(self.info)
 
+        you.connect("activate", lambda *_: b1.emit("clicked"))
         b1.connect("clicked", lambda *_: self.setup(["-owner-name", you.get_text().strip()] +
                                                      (["-public", pub.get_text().strip()] if pub.get_text().strip() else []), "start", None))
         b2.connect("clicked", lambda *_: self.setup(["-meeting-point", meet.get_text().strip()] if meet.get_text().strip() else [],
@@ -6733,8 +6760,11 @@ class SetupView:
             return r.stdout.strip()
 
         def done(out):
-            self.info.set_label(out or "Set up")
             SETTINGS["socket"] = "/run/ratlines/agent.sock"
+            if how == "start":
+                self.celebrate()
+                return
+            self.info.set_label(out or "Set up")
             GLib.timeout_add_seconds(3, lambda: (self.win.refresh_all(), False)[1])
 
         def failed(m, _s):
@@ -6742,6 +6772,34 @@ class SetupView:
                 b.set_sensitive(True)
             self.info.set_label(m)
         run(do, done, failed)
+
+    def celebrate(self):
+        """A network of your own: what's next, before the app."""
+        clear(self.box)
+        self.box.append(Gtk.Image(icon_name="org.ratlines.Ratlines", pixel_size=96, halign=Gtk.Align.CENTER))
+        self.box.append(label("🎉 Your network is up", ("title-1",), xalign=0.5))
+        self.box.append(label("This machine is its first device. Next:", ("dim",), xalign=0.5, wrap=True))
+        self.waiting = True
+        for title, text, go in (("Add your phone", "Install the Ratlines app on it and scan a code.", True),
+                                ("Invite people", "A link for each: they join your network, you decide what they get.", True)):
+            c = card()
+            c.append(label(title, ("card-title",)))
+            c.append(label(text, ("dim",), wrap=True))
+            b = pill_button(title, primary=title == "Add your phone")
+            b.set_halign(Gtk.Align.START)
+            b.connect("clicked", lambda *_: self.open_app(IdentityPage))
+            c.append(b)
+            self.box.append(c)
+        later = Gtk.Button(label="Later: open Ratlines", halign=Gtk.Align.CENTER)
+        later.add_css_class("flat")
+        later.connect("clicked", lambda *_: self.open_app(None))
+        self.box.append(later)
+
+    def open_app(self, page):
+        self.waiting = False
+        self.win.refresh_all()
+        if page:
+            GLib.timeout_add(500, lambda: (self.win.show_page(page), False)[1])
 
 
 MachinesPage.show_autopanic = _autopanic
@@ -6837,6 +6895,15 @@ class Window(Adw.ApplicationWindow):
         self.poll()
         GLib.timeout_add_seconds(POLL_SECONDS, self.poll)
 
+    def join_asked(self, pv):
+        j = pv.get("joined") if pv.get("active") else None
+        who = j and j.get("name")
+        if who and who != getattr(self, "join_told", None):
+            t = Adw.Toast(title=GLib.markup_escape_text(f"“{who}” wants to join your devices"), timeout=0, button_label="Look")
+            t.connect("button-clicked", lambda *_: self.show_page(IdentityPage))
+            self.toasts.add_toast(t)
+        self.join_told = who
+
     def show_page(self, cls):
         for i, p in enumerate(self.pages):
             if isinstance(p, cls):
@@ -6868,6 +6935,9 @@ class Window(Adw.ApplicationWindow):
                         pass
                 return out
             run(sealed, page.notify, lambda *_: None)
+        # A device asking to join your identity: told whichever page is open.
+        if not isinstance(self.current(), IdentityPage):
+            run(lambda: agent("GET", "/pair") or {}, self.join_asked, lambda *_: None)
         # The status feeds the sidebar pill and tells pages what's available.
         run(lambda: agent("GET", "/status"), self.set_status, lambda _m, _s: self.set_status(None))
         if self.is_suspended():  # nobody can see it
@@ -6940,9 +7010,14 @@ class Window(Adw.ApplicationWindow):
         # Nothing set up on this machine yet (no agent's socket): the setup
         # screen, until there is.
         packaged = os.path.exists("/usr/lib/systemd/system/ratlines-agent.service")
-        if st is None and packaged and not os.path.exists(main_socket()):
-            if self.setup_view is None:
-                self.setup_view = SetupView(self)
+        if getattr(self.setup_view, "waiting", False):
+            pass  # just set up: what's next stays until it's chosen
+        elif st is None and packaged and not os.path.exists(main_socket()):
+            # Set up, and the service coming up (that takes a moment): it
+            # says so, rather than offering to set it up again.
+            starting = subprocess.run(["systemctl", "is-active", "--quiet", "ratlines-agent"]).returncode == 0
+            if self.setup_view is None or getattr(self.setup_view, "starting", None) != starting:
+                self.setup_view = StartingView() if starting else SetupView(self)
                 self.toasts.set_child(self.setup_view.widget)
         elif self.setup_view is not None and st is not None:
             self.setup_view = None

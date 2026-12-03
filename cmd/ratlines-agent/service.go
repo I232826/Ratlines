@@ -195,3 +195,25 @@ func makeMeetingPoint(path, public string) error {
 	out, _ := json.MarshalIndent(c, "", "  ")
 	return os.WriteFile(path, out, 0o600)
 }
+
+// packaged: Ratlines is installed here as a package, with its service.
+func packaged() bool {
+	_, err := os.Stat("/usr/lib/systemd/system/ratlines-agent.service")
+	return err == nil
+}
+
+// asRoot runs args again with sudo, in this terminal; its exit code.
+func asRoot(args []string) int {
+	fmt.Println("Setting this machine up as a service needs your password:")
+	cmd := exec.Command("sudo", args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode()
+		}
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}

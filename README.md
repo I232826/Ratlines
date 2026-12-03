@@ -17,7 +17,19 @@ roles.
 
 ## Quick start
 
-On a Linux machine, the first of a new network:
+On any Linux (Debian, Ubuntu, Mint, Raspberry Pi OS, Fedora, openSUSE,
+Arch, Manjaro…; x86-64, ARM64 or ARMv7), one command:
+
+```
+curl -fsSL https://raw.githubusercontent.com/I232826/Ratlines/main/install.sh | sh
+```
+
+It takes the package for your system from the newest release, checks
+it against the release's signature, installs it with your package
+manager, and opens the app: **Start my network**, and this machine is
+its first device. Your phone and other machines join it next.
+
+From a checkout instead:
 
 ```
 sudo desktop/install-agent.sh --start-network YOURNAME   # the agent and rali, as a service
@@ -1306,18 +1318,31 @@ package manager updates it. Android: by hand.
 
 ## Packages
 
-`packaging/build-deb.sh` builds `ratlines_<version>_{amd64,arm64}.deb`
-(dpkg-deb only): the agent, `rali`, the desktop app, its fonts and icon,
-and a system service that runs `ratlines-agent -service`. After
-installing, the app sets the machine up (start a network, an invite, or
-one of your devices; the password once, through the system's prompt), or
-`sudo ratlines-agent -setup start|invite CODE|join CODE`. Upgrading the
-package restarts the agent. `desktop/install-agent.sh` remains for
-running from a checkout.
+`packaging/nfpm.yaml` describes the Linux packages (built with
+[nfpm](https://nfpm.goreleaser.com), pinned): `.deb`, `.rpm` and Arch's
+`.pkg.tar.zst`, each with its system's names for what the app needs
+(GTK 4, libadwaita, PyGObject, polkit). They carry the agent, `rali`,
+the desktop app, its fonts and icon, and a system service that runs
+`ratlines-agent -service`. After installing, the app sets the machine up
+(start a network, an invite, or one of your devices; the password once,
+through the system's prompt), or `sudo ratlines-agent -setup start|invite
+CODE|join CODE`; `ratlines-agent -join CODE` asks for sudo itself.
+Upgrading the package restarts the agent. `sudo ratlines-agent -remove`
+takes the machine out of its networks and deletes its keys, before the
+package goes. `desktop/install-agent.sh` remains for running from a
+checkout.
+
+`install.sh` is the one command: it reads `/etc/os-release` and the
+architecture, takes the matching package from the newest release (or
+`RATLINES_VERSION`), checks `SHA256SUMS.sig` against the release key it
+carries and the package against `SHA256SUMS`, and installs it with apt,
+dnf, zypper or pacman. An unsigned release isn't installed.
 
 `packaging/release-linux.sh` builds what a GitHub release carries for
-Linux: `ratlines-<version>-linux-{amd64,arm64,armv7}.tar.gz` (the agent and the
-desktop app) and `SHA256SUMS`, which the small invite installers fetch.
+Linux: the packages, `ratlines-<version>-linux-{amd64,arm64,armv7}.tar.gz`
+(the agent and the desktop app, for the small invite installers and other
+systems), `install.sh` and `SHA256SUMS`, to be signed into
+`SHA256SUMS.sig` with the release key.
 `testnet/run-installer.sh` covers both kinds of installer.
 
 ## Known gaps

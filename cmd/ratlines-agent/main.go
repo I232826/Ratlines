@@ -93,7 +93,7 @@ func main() {
 		resAt        = flag.String("at", "", "with -book: start at \"YYYY-MM-DD HH:MM\" local time")
 		resFree      = flag.String("release", "", "release a booking (its ID)")
 		pairDev      = flag.Bool("pair", false, "add a device to your identity (on your main device): shows a QR code to scan with it")
-		joinCode     = flag.String("join", "", "join your identity with the code from your main device (-pair there); needs -name")
+		joinCode     = flag.String("join", "", "join your identity with the code from your main device (-pair there): sets this machine up as the service; -name (default: its hostname)")
 		tpmMode      = flag.String("tpm", "auto", "seal this device's key files with a key held by the TPM: auto (if /dev/tpmrm0 is usable), on, off")
 		lostDev      = flag.String("lost", "", "report one of your other devices lost or stolen: it's cut off at once, wipes its keys, and reports where it is")
 		reportTo     = flag.String("report-to", "", "with -lost: also report to these addresses of yours (a device running -beacon-sink), comma-separated")
@@ -119,6 +119,7 @@ func main() {
 		alsoStart    = flag.Bool("also-start", false, "start another network, to share with people, as the same person, as its own service next to this one (root)")
 		addNetwork   = flag.String("add-network", "", "(the agent's own) make the network prepared in this folder one of this machine's, as its own service")
 		serviceMode  = flag.Bool("service", false, "run as the packaged system service, with the settings -setup wrote (/var/lib/ratlines/service.json)")
+		removeAll    = flag.Bool("remove", false, "take this machine out of all its networks and delete what Ratlines keeps here (root); then remove the package")
 		setupHow     = flag.String("setup", "", "set this machine up as a system service (root): start (a new network), invite CODE, or join CODE (from another of your devices); with -name, -owner-name, -public ADDRESS, -for-user USER")
 		publicAddr   = flag.String("public", "", "with -setup: this machine is a meeting point, reachable at this address (its router forwards port 4001, TCP and UDP)")
 		forUser      = flag.String("for-user", "", "with -setup: who uses the app on this machine (default: who asked)")
@@ -183,8 +184,33 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	setupArg := flag.Arg(0)
+	// On a machine with the package, joining is setting it up as the
+	// service (with sudo when it isn't root): not a copy in the user's
+	// folder that no service runs.
+	if *joinCode != "" && *stateDir == "" && *setupHow == "" && packaged() {
+		*setupHow = "join"
+		if os.Geteuid() != 0 {
+			args := []string{os.Args[0], "-setup", "join"}
+			if *name != "" {
+				args = append(args, "-name", *name)
+			}
+			if *meetingAt != "" {
+				args = append(args, "-meeting-point", *meetingAt)
+			}
+			os.Exit(asRoot(append(args, *joinCode)))
+		}
+		setupArg = *joinCode
+	}
+	if *removeAll {
+		if err := runRemove(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *setupHow != "" {
-		if err := runSetup(*setupHow, flag.Arg(0), *name, *ownerName, *publicAddr, *forUser, *meetingAt); err != nil {
+		if err := runSetup(*setupHow, setupArg, *name, *ownerName, *publicAddr, *forUser, *meetingAt); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
