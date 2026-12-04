@@ -183,6 +183,9 @@ type Request struct {
 	// MeetingPoint: join, join.also: a meeting point's address typed in
 	// (host:port), when the invite's are out of date.
 	MeetingPoint string `json:"meeting_point,omitempty"`
+	// Broadcasts: op "lan": the local networks' broadcast addresses, as
+	// Android tells the app (Go can't list interfaces there).
+	Broadcasts []string `json:"broadcasts,omitempty"`
 }
 
 // Response is the answer: Error set, or Result.
@@ -290,6 +293,9 @@ func (e *Engine) do(r Request) (any, error) {
 		return e.enrollBegin(r.Server, r.Name, r.Roles, r.Owner)
 	case "enroll.wait":
 		return e.enrollWait(r.Server, r.Name)
+	case "lan":
+		p2p.SetLANBroadcasts(r.Broadcasts)
+		return nil, nil
 	case "join":
 		return e.join(r.Code, r.Name)
 	case "join.also":

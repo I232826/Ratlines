@@ -62,19 +62,22 @@ fun SetupScreen(vm: RatVM) {
         Text("Join a network", style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
         Dim("This phone has its own keys already. It joins with a code from one of your devices, an invite, by signing in, or with a certificate.")
 
-        val invite = code.startsWith("ratlines-invite:")
+        val invite = code.trim().startsWith("ratlines-invite:")
+        // Five words and three numbers (1 to 100): a short code.
+        val tokens = code.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+        val short = tokens.count { t -> t.toIntOrNull()?.let { it in 1..100 } == true } == 3 && tokens.count { t -> t.toIntOrNull() == null } == 5
         BfCard {
             Text(if (invite) "An invite" else "With a code", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
             if (!joining) {
                 Dim(if (invite) "Your own identity is made on this phone; the invite lets you in." else
-                    "On one of your devices, open Identity → Add a device and scan its QR code, or tap an invite link someone sent you.")
-                Field(code, { code = it }, "Code (ratlines-pair:… or ratlines-invite:…)", mono = true)
+                    "On one of your devices, open Identity → Add a device: type the five words and three numbers it shows, or scan its QR code. Or tap an invite link someone sent you.")
+                Field(code, { code = it }, "The words and numbers, or a code", mono = true)
                 Field(name, { name = it }, "This phone's name")
                 if (code.startsWith("ratlines-invite:v2:")) Field(meet, { meet = it }, "Meeting point, host:port (only if the invite's is out of date)")
                 Primary("Join", { vm.join(code, name, meet) },
-                    enabled = !busy && (code.startsWith("ratlines-pair:") || invite) && name.isNotBlank())
+                    enabled = !busy && (code.trim().startsWith("ratlines-pair:") || invite || short) && name.isNotBlank())
             } else {
-                Dim(if (invite) "Getting you in…" else "Confirm on your other device…")
+                Dim(if (invite) "Getting you in…" else if (short) "Finding your device, then confirm there…" else "Confirm on your other device…")
                 Secondary("Cancel", { vm.joinCancel() })
             }
         }

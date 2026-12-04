@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"net"
 	"net/netip"
 	"strings"
@@ -52,8 +53,11 @@ func JoinOwnP2P(ctx context.Context, node *p2p.Node, code Code, name, wgKey, sig
 	}
 	j := coord.PairJoin{Name: name, WireGuardKey: wgKey, SigningKey: signingKey, SealKey: sealKey, Mobile: mobile}
 	j.MAC = code.JoinMAC(j)
+	// The device that knows the code is asked again and again (every
+	// second) while the owner confirms: the answer comes as they do.
+	var known peer.ID
 	for {
-		ans, err := p2p.TakeInvite(ctx, node, code.P2P.Bootstrap, p2p.InviteRequest{ID: code.ID(), Join: j})
+		ans, err := p2p.AskInviter(ctx, node, code.P2P.Bootstrap, p2p.InviteRequest{ID: code.ID(), Join: j}, &known)
 		switch {
 		case err == nil:
 			if ans.OwnerCert == nil || len(ans.Identity) == 0 || !hmac.Equal([]byte(ans.MAC), []byte(code.OwnMAC(*ans.OwnerCert, ans.Identity, ans.Roles, ans.Cert))) {
@@ -66,10 +70,14 @@ func JoinOwnP2P(ctx context.Context, node *p2p.Node, code Code, name, wgKey, sig
 		case err.Error() != p2p.ErrInviteWaiting && err.Error() != p2p.ErrInviteUnknown && !strings.Contains(err.Error(), "connect") && !strings.Contains(err.Error(), "reached"):
 			return OwnResult{}, err
 		}
+		wait := 3 * time.Second
+		if known != "" {
+			wait = time.Second
+		}
 		select {
 		case <-ctx.Done():
 			return OwnResult{}, ctx.Err()
-		case <-time.After(3 * time.Second):
+		case <-time.After(wait):
 		}
 	}
 }

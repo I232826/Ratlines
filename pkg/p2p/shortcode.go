@@ -297,9 +297,33 @@ func findLAN(ctx context.Context, id []byte) ([]byte, error) {
 	}
 }
 
+var (
+	lanMu     sync.Mutex
+	lanBcasts []net.IP
+)
+
+// SetLANBroadcasts tells the local networks' broadcast addresses, where
+// this program can't list them itself (Android: the app asks the system).
+func SetLANBroadcasts(ips []string) {
+	var out []net.IP
+	for _, s := range ips {
+		if ip := net.ParseIP(s).To4(); ip != nil {
+			out = append(out, ip)
+		}
+	}
+	lanMu.Lock()
+	lanBcasts = out
+	lanMu.Unlock()
+}
+
 // Broadcasts are this machine's local networks' broadcast addresses, at port.
 func Broadcasts(port int) []net.Addr {
 	out := []net.Addr{&net.UDPAddr{IP: net.IPv4bcast, Port: port}}
+	lanMu.Lock()
+	for _, ip := range lanBcasts {
+		out = append(out, &net.UDPAddr{IP: ip, Port: port})
+	}
+	lanMu.Unlock()
 	ifs, _ := net.Interfaces()
 	for _, i := range ifs {
 		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagBroadcast == 0 || i.Flags&net.FlagLoopback != 0 {

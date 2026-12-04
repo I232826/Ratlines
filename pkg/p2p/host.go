@@ -165,18 +165,26 @@ func NewNode(ctx context.Context, cfg Config, logger *slog.Logger) (*Node, error
 // ignored: a node that cannot reach any bootstrap peer is isolated for
 // now but still functional, and will connect when one appears.
 func (n *Node) connectBootstrap(ctx context.Context, peers []peer.AddrInfo) {
+	// All at once: peers that are off don't hold up the ones that are on
+	// (one after another, each one off cost 15 seconds).
+	var wg sync.WaitGroup
 	for _, p := range peers {
 		if p.ID == n.host.ID() {
 			continue
 		}
-		dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		if err := n.host.Connect(dialCtx, p); err != nil {
-			n.logger.Warn("bootstrap peer unreachable", "peer", p.ID.String(), "err", err)
-		} else {
-			n.logger.Info("connected to bootstrap peer", "peer", p.ID.String())
-		}
-		cancel()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			if err := n.host.Connect(dialCtx, p); err != nil {
+				n.logger.Warn("bootstrap peer unreachable", "peer", p.ID.String(), "err", err)
+			} else {
+				n.logger.Info("connected to bootstrap peer", "peer", p.ID.String())
+			}
+		}()
 	}
+	wg.Wait()
 }
 
 // Host returns the underlying libp2p host.

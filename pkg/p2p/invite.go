@@ -68,8 +68,18 @@ func (n *Node) HandleInvites(fn func(InviteRequest) InviteAnswer) {
 	})
 }
 
-// TakeInvite asks the devices at addrs, in turn, until one answers.
+// TakeInvite asks the inviter's devices at addrs, all at once; the first
+// that knows the invite answers.
 func TakeInvite(ctx context.Context, n *Node, addrs []string, req InviteRequest) (InviteAnswer, error) {
+	var known peer.ID
+	return AskInviter(ctx, n, addrs, req, &known)
+}
+
+// AskInviter is TakeInvite that remembers who answered: with *known set,
+// only that device is asked (asking again while the owner confirms is
+// then quick); it's set to the device that knew the invite, or cleared
+// when none did.
+func AskInviter(ctx context.Context, n *Node, addrs []string, req InviteRequest, known *peer.ID) (InviteAnswer, error) {
 	var lastErr error = errors.New("none of the inviter's devices could be reached")
 	// One device has many addresses (LAN, public, IPv6, container
 	// bridges): dial each device with all of them at once, or a dead one
@@ -84,26 +94,49 @@ func TakeInvite(ctx context.Context, n *Node, addrs []string, req InviteRequest)
 	if err != nil {
 		return InviteAnswer{}, err
 	}
+	if *known != "" {
+		for _, info := range infos {
+			if info.ID == *known {
+				infos = []peer.AddrInfo{info}
+				break
+			}
+		}
+	}
+	// All at once: devices that are off don't hold up the one that's on.
+	type result struct {
+		id  peer.ID
+		ans InviteAnswer
+		err error
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	results := make(chan result, len(infos))
 	for _, info := range infos {
 		if sw, ok := n.host.Network().(*swarm.Swarm); ok {
 			sw.Backoff().Clear(info.ID)
 		}
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		ans, err := askInvite(cctx, n, info, req)
-		cancel()
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if ans.Error != "" {
-			lastErr = errors.New(ans.Error)
-			if ans.Error == ErrInviteUnknown || ans.Error == ErrInviteWaiting {
-				continue // not one of the inviter's devices, or it hasn't heard yet: the next
-			}
-			return ans, lastErr
-		}
-		return ans, nil
+		go func() {
+			ans, err := askInvite(cctx, n, info, req)
+			results <- result{info.ID, ans, err}
+		}()
 	}
+	for range infos {
+		r := <-results
+		switch {
+		case r.err != nil:
+			lastErr = r.err
+			continue
+		case r.ans.Error == ErrInviteUnknown:
+			lastErr = errors.New(r.ans.Error)
+			continue // not one of the inviter's devices
+		}
+		*known = r.id
+		if r.ans.Error != "" {
+			return r.ans, errors.New(r.ans.Error)
+		}
+		return r.ans, nil
+	}
+	*known = ""
 	return InviteAnswer{}, lastErr
 }
 

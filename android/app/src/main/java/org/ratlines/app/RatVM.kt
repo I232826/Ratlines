@@ -171,9 +171,30 @@ class RatVM(app: Application) : AndroidViewModel(app) {
     fun setPairCode(code: String) { _pairCode.value = code }
 
     /** Joins with the main device's code; waits until the owner approves there. */
+    /** The local networks' broadcast addresses, as Android knows them (Go
+     *  can't list interfaces in an app): a short code is looked for there. */
+    private fun lanBroadcasts(): List<String> {
+        val cm = getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java) ?: return emptyList()
+        @Suppress("DEPRECATION")
+        return cm.allNetworks.mapNotNull { n ->
+            val caps = cm.getNetworkCapabilities(n) ?: return@mapNotNull null
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) cm.getLinkProperties(n) else null
+        }.flatMap { it.linkAddresses }.mapNotNull { la ->
+            val ip = (la.address as? java.net.Inet4Address)?.address ?: return@mapNotNull null
+            val host = 32 - la.prefixLength
+            if (host <= 0) return@mapNotNull null
+            val v = ((ip[0].toInt() and 0xff) shl 24) or ((ip[1].toInt() and 0xff) shl 16) or ((ip[2].toInt() and 0xff) shl 8) or (ip[3].toInt() and 0xff)
+            val b = v or ((1 shl host) - 1)
+            "${(b ushr 24) and 0xff}.${(b ushr 16) and 0xff}.${(b ushr 8) and 0xff}.${b and 0xff}"
+        }.distinct()
+    }
+
+    private fun tellLan() = runCatching { Core.op("lan") { put("broadcasts", JSONArray(lanBroadcasts())) } }
+
     fun join(code: String, name: String, meetingPoint: String = "") = act(busy = false) {
         _joining.value = true
         try {
+            io { tellLan() }
             io { Core.op("join") { put("code", code.trim()); put("name", name.trim()); if (meetingPoint.isNotBlank()) put("meeting_point", meetingPoint.trim()) } }
             _pairCode.value = ""
             reload()
@@ -193,6 +214,7 @@ class RatVM(app: Application) : AndroidViewModel(app) {
         notify("Joining the network…")
         act(busy = false) {
             try {
+                io { tellLan() }
                 val r = io { Core.op("join.also") { put("code", code.trim()); put("name", name.trim()); if (meetingPoint.isNotBlank()) put("meeting_point", meetingPoint.trim()) } } as? JSONObject
                 loadNetworks()
                 notify("In network ${r?.optString("network") ?: "B"} too")
