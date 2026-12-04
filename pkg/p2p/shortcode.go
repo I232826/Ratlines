@@ -135,23 +135,27 @@ func (s *ShortServer) announce(ctx context.Context, id, blob []byte) {
 		st.Write(blob)
 	})
 	c := shortCID(id)
+	// The DHT's search for the closest peers often doesn't settle; when
+	// its time is up, Provide still stores the record with the closest it
+	// found, and says the time was up. So: a minute each time, and often,
+	// so more of the closest peers get it.
 	for {
-		pctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		pctx, cancel := context.WithTimeout(ctx, time.Minute)
 		t := time.Now()
 		err := kad.Provide(pctx, c, true)
-		if err == nil {
-			s.log("short code: on the public DHT", "took", time.Since(t).Round(time.Second))
-		}
 		cancel()
-		wait := 5 * time.Minute // announced: again before records age
-		if err != nil && ctx.Err() == nil {
+		switch {
+		case err == nil:
+			s.log("short code: on the public DHT", "took", time.Since(t).Round(time.Second))
+		case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+			s.log("short code: on the public DHT, with the closest peers found in a minute")
+		case ctx.Err() == nil:
 			s.log("short code: announcing", "err", err)
-			wait = 5 * time.Second
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-time.After(2 * time.Minute):
 		}
 	}
 }
@@ -353,20 +357,25 @@ func findDHT(ctx context.Context, id []byte, why func(string)) ([]byte, error) {
 		return nil, err
 	}
 	defer h.Close()
+	// Rounds of half a minute: a search doesn't always settle, and one
+	// begun before the code was announced would never see it.
 	for ctx.Err() == nil {
-		for p := range kad.FindProvidersAsync(ctx, shortCID(id), 10) {
+		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		for p := range kad.FindProvidersAsync(rctx, shortCID(id), 10) {
 			if p.ID == h.ID() {
 				continue
 			}
 			b, err := askPeer(ctx, h, p, id)
 			if err == nil {
+				cancel()
 				return b, nil
 			}
 			why("the device that offers it can't be reached (" + err.Error() + ")")
 		}
+		cancel()
 		select {
 		case <-ctx.Done():
-		case <-time.After(5 * time.Second): // it may only now be announced
+		case <-time.After(2 * time.Second): // it may only now be announced
 		}
 	}
 	return nil, ctx.Err()
