@@ -35,7 +35,7 @@ func runPair(sock string, roles []string) error {
 		return err
 	}
 	if sh, _ := v["short"].(string); sh != "" {
-		fmt.Printf("\nOn the new device: ratlines-agent -join %s\n(or type these words and numbers in its app, or scan the QR code). Valid for 10 minutes.\n\n%s\n", sh, v["qr_text"])
+		fmt.Printf("\nOn the new device: ratlines-agent -join %s\n(or type these words and numbers in its app, or scan the QR code). Valid for 10 minutes.\n\n%s\nWhere the words can't be looked up (no network in common, no internet), the full code:\n%s\n", sh, v["qr_text"], v["code"])
 	} else {
 		fmt.Printf("\nScan this with the new device (or give it the code below). It's valid for 10 minutes.\n\n%s\n%s\n", v["qr_text"], v["code"])
 	}
