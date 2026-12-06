@@ -160,7 +160,9 @@ eventually "her laptop made a new cloud key" 30 newkey
 pcnew() { [ "$(key alice-pc)" = "$(key alice)" ]; }
 eventually "her PC fetched it from the laptop" 90 pcnew
 eventually "and still opens her cloud" 60 lists alice-pc
-check "the lost phone only has the old key" yes bash -c "[ '$(key alice-phone)' = '$OLD' ]"
+# It may have wiped its keys by now (it heard it's lost): the old one or none, never the new.
+PK=$(key alice-phone 2>/dev/null)
+check "the lost phone never gets the new key" yes bash -c "[ '$PK' = '$OLD' ] || [ -z '$PK' ]"
 
 echo
 echo "=== withdrawing ==="
