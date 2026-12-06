@@ -76,9 +76,9 @@ id() { x "$1" jq -r .owner /var/lib/ratlines/networks/b/owner.cert; }
 echo
 echo "=== ann: her private network, network B with bea, ann2 in both ==="
 x ann ratlines-agent -for-user root -owner-name ann -name ann -setup start >/dev/null 2>&1
-eventually "ann is set up" 60 api ann agent GET /identity
+eventually "ann is set up" 60 api ann agent GET /invites  # inviting is switched on last
 x ann ratlines-agent -also-start -name ann -control-owner root >/dev/null 2>&1
-eventually "she starts network B" 60 api ann b GET /identity
+eventually "she starts network B" 60 api ann b GET /invites  # inviting is switched on last
 CODE=$(api ann agent POST /pair | jq -r .code)
 docker exec -d "$P-ann2" sh -c "ratlines-agent -for-user root -name ann2 -setup join '$CODE' >/tmp/join.log 2>&1"
 for _ in $(seq 60); do api ann agent GET /pair 2>/dev/null | jq -e .joined >/dev/null && break; sleep 1; done

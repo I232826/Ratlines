@@ -84,7 +84,7 @@ echo
 echo "=== ann's two machines, bea, nils, and dana (let in by ann2) ==="
 x ann ratlines-agent -state-dir /var/lib/ratlines -start-network -name ann -owner-name ann >/dev/null 2>&1
 first ann
-eventually "ann's network runs" 30 api ann agent GET /identity
+eventually "ann's network runs" 30 api ann agent GET /invites  # inviting is switched on last
 SHORT=$(api ann agent POST /pair | jq -r .short)
 check "ann shows a short code: five words, three numbers" yes bash -c "[ \$(echo '$SHORT' | wc -w) = 8 ]"
 # Typed as someone would: unquoted, the words cut to four letters.

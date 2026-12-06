@@ -57,7 +57,7 @@ docker run -d --name "$P-founder" --network "$NET" --cap-add NET_ADMIN --device 
   ratlines-agent -name founder -state-dir /state -p2p-config /state/p2p.json -port 51820 -advertise "$P-founder:51820" -sync-interval 3s >/dev/null
 docker run -d --name "$P-web" --network "$NET" -p 127.0.0.1:18097:8000 -v "$WORK/web:/srv:ro" "$IMAGE" busybox-extras httpd -f -p 8000 -h /srv >/dev/null
 api() { docker exec "$P-$1" curl -sf --unix-socket /state/agent.sock -X "$2" -H "Content-Type: application/json" ${4:+--data "$4"} "http://agent$3"; }
-eventually "the founder's agent runs" 30 api founder GET /identity
+eventually "the founder's agent runs" 30 api founder GET /invites  # inviting is switched on last
 sleep 5
 for who in small complete tampered debian noipt; do
   api founder POST /invites "{\"name\":\"$who\",\"roles\":[\"member\"],\"days\":1}" > "$WORK/inst/$who.json"

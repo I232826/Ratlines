@@ -4,6 +4,9 @@
 # than compiled in a builder stage. That keeps this image small, which
 # matters on hosts where the Docker root filesystem is tight.
 FROM alpine:3.20
+# Test machines are stationary, whatever the host is (a laptop says so in /sys):
+# a test that wants a laptop says -e RATLINES_CHASSIS=mobile.
+ENV RATLINES_CHASSIS=stationary
 # iproute2 and wireguard-tools are for inspecting state during tests;
 # the agent talks netlink directly. iptables is what the agent's packet
 # filter shells out to — without it directionality is never enforced.

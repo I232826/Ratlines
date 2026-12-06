@@ -84,7 +84,7 @@ echo
 echo "=== a network from before: alice's two machines, and bob ==="
 x alice ratlines-agent -state-dir /var/lib/ratlines -start-network -name alice -owner-name alice >/dev/null 2>&1
 first alice
-eventually "alice's network runs" 30 api alice agent GET /identity
+eventually "alice's network runs" 30 api alice agent GET /invites  # inviting is switched on last
 INV=$(api alice agent POST /invites '{"name":"bob","roles":["member"],"days":1}' | jq -r .code)
 x bob ratlines-agent -state-dir /var/lib/ratlines -accept-invite "$INV" -name bob >/dev/null 2>&1
 first bob
@@ -133,7 +133,7 @@ eventually "dave is set up" 60 api dave agent GET /identity
 check "his first network is the private one" yes bash -c "[ \$(docker exec $P-dave curl -s --unix-socket /run/ratlines/agent.sock http://agent/status | jq .private) = true ]"
 check "nobody is invited there" no api dave agent POST /invites '{"name":"erin","roles":["member"],"days":1}'
 x dave ratlines-agent -also-start -name dave -control-owner root > "$WORK/start.out" 2>&1
-eventually "he starts a network to share" 60 api dave b GET /identity
+eventually "he starts a network to share" 60 api dave b GET /invites  # inviting is switched on last
 sleep 5
 INV=$(api dave b POST /invites '{"name":"erin","roles":["member"],"days":1}' | jq -r .code)
 [ -n "$INV" ] && [ "$INV" != null ] && ok "and invites erin there" || bad "no invite"

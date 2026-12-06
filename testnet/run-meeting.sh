@@ -53,7 +53,7 @@ echo
 echo "=== a network with two meeting points ==="
 docker run --rm -v "$WORK/mp1:/state" "$IMAGE" ratlines-agent -state-dir /state -start-network -name mp1 -owner-name rafe >/dev/null 2>&1
 run_agent mp1 --ip 172.31.99.10
-eventually "mp1 runs" 30 api mp1 GET /identity
+eventually "mp1 runs" 30 api mp1 GET /invites  # inviting is switched on last
 check "a server: a meeting point by default" yes bash -c "docker exec $P-mp1 curl -sf --unix-socket /state/agent.sock http://agent/meeting-point | jq -e .on"
 sleep 3
 CM=$(api mp1 POST /invites '{"name":"mara","roles":["member","server"],"days":1}' | jq -r .code)

@@ -81,7 +81,7 @@ echo
 echo "=== the people and the machine ==="
 x ann ratlines-agent -state-dir /var/lib/ratlines -start-network -name ann -owner-name ann >/dev/null 2>&1
 first ann
-eventually "ann's network runs" 30 api ann agent GET /identity
+eventually "ann's network runs" 30 api ann agent GET /invites  # inviting is switched on last
 for p in bea cem nils; do
   INV=$(api ann agent POST /invites "{\"name\":\"$p\",\"roles\":[\"member\"],\"days\":1}" | jq -r .code)
   x $p ratlines-agent -state-dir /var/lib/ratlines -accept-invite "$INV" -name $p >/dev/null 2>&1

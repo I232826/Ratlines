@@ -78,12 +78,16 @@ says() { api "$1" agent POST /coown/box "{\"kind\":\"$2\",\"body\":$3}" 2>&1; }
 seen() { api "$1" agent GET /coown | jq -e ".[] | select(.device == \"box\") | $2"; }
 onbox() { x box curl -s -o /dev/null -w '%{http_code}' --unix-socket "/run/ratlines/$1.sock" -X "$2" -H 'Content-Type: application/json' ${4:+--data "$4"} "http://agent$3"; }
 id() { x "$1" jq -r .owner /var/lib/ratlines/owner.cert; }
+# vote WHO PROPOSAL yes|no: once WHO's machine has the proposal (on a slow
+# host it takes a moment to get there).
+vote() { local i; for i in $(seq 60); do seen "$1" ".state.proposals[] | select(.id == \"$2\")" >/dev/null 2>&1 && break; sleep 1; done
+  step "$1" vote "{\"proposal\":\"$2\",\"yes\":$3}" >/dev/null; }
 
 echo
 echo "=== the people and the machine ==="
 x ann ratlines-agent -state-dir /var/lib/ratlines -start-network -name ann -owner-name ann >/dev/null 2>&1
 first ann
-eventually "ann's network runs" 30 api ann agent GET /identity
+eventually "ann's network runs" 30 api ann agent GET /invites  # inviting is switched on last
 for p in bea cem nils; do
   INV=$(api ann agent POST /invites "{\"name\":\"$p\",\"roles\":[\"member\"],\"days\":1}" | jq -r .code)
   x $p ratlines-agent -state-dir /var/lib/ratlines -accept-invite "$INV" -name $p >/dev/null 2>&1
@@ -121,7 +125,7 @@ check "using it goes on (chat)" yes bash -c "[ '$(onbox b POST /rooms/general/me
 P1=$(step ann propose '{"what":"do","do":{"method":"PUT","path":"/offers/storage","body":{"gb":3,"for":["*"]}}}')
 sleep 12
 check "one vote doesn't do it" no bash -c "docker exec $P-box curl -s --unix-socket /run/ratlines/b.sock http://agent/offers | jq -e '.storage.gb == 3'"
-step bea vote "{\"proposal\":\"$P1\",\"yes\":true}" >/dev/null
+vote bea $P1 true
 eventually "two of three do: the machine carries it out" 40 bash -c "docker exec $P-box curl -s --unix-socket /run/ratlines/b.sock http://agent/offers | jq -e '.storage.gb == 3'"
 P0=$(step ann propose '{"what":"sell"}')
 novote() { local out; out=$(says nils vote "{\"proposal\":\"$P0\",\"yes\":true}"); [[ $out == *"don't vote"* ]]; }
@@ -154,7 +158,7 @@ eventually "it's reached again" 120 x ann ping -c1 -W2 "$BIP"
 echo
 echo "=== removing, and the veto until paid ==="
 P4=$(step ann propose "{\"what\":\"remove\",\"owner\":\"$C\"}")
-step bea vote "{\"proposal\":\"$P4\",\"yes\":true}" >/dev/null
+vote bea $P4 true
 eventually "two of three remove cem" 40 seen ann '.state.members | length == 2'
 check "cem proposes nothing anymore" yes bash -c "echo '$(says cem propose '{"what":"sell"}')' | grep -q 'only co-owners'"
 eventually "cem's own RAM is being decided" 30 seen ann '.state.deals[0].state == "open" and .state.deals[0].part == 1'
@@ -162,15 +166,15 @@ check "and isn't in cem's share" yes seen ann '.state.payouts[0].parts | length 
 D=$(api ann agent GET /coown | jq -r '.[] | select(.device == "box") | .state.deals[0].id')
 O=$(step ann propose "{\"what\":\"buy-part\",\"deal\":\"$D\",\"cents\":3000}")
 eventually "bea sees the offer" 30 seen bea ".state.proposals[] | select(.id == \"$O\")"
-step bea vote "{\"proposal\":\"$O\",\"yes\":true}" >/dev/null
+vote bea $O true
 eventually "they offer cem 30 € for it" 30 seen ann '.state.deals[0].state == "offered" and .state.deals[0].offer == 3000'
 ANS=$(says ann accept "{\"deal\":\"$D\"}"); [[ $ANS == *"offer to you"* ]] && ok "nobody but cem answers" || bad "nobody but cem answers: $ANS"
 step cem decline "{\"deal\":\"$D\"}" >/dev/null
 eventually "cem declines: the RAM is theirs to take out" 30 seen ann '.state.deals[0].state == "taken" and .state.parts[1].taken > 0'
 P5=$(step ann propose '{"what":"dissolve"}')
-step bea vote "{\"proposal\":\"$P5\",\"yes\":true}" >/dev/null
+vote bea $P5 true
 check "dissolving waits for cem" yes seen ann '.state.ended == null'
-step cem vote "{\"proposal\":\"$P5\",\"yes\":false}" >/dev/null
+vote cem $P5 false
 for w in ann:60000 bea:70000 cem:90000; do step ${w%:*} price "{\"payout\":\"$P4\",\"part\":0,\"cents\":${w#*:}}" >/dev/null; done
 eventually "the median price counts: cem gets 140 €" 30 seen ann '.state.payouts[0].amount == 14000'
 for w in ann bea; do step $w pay "{\"payout\":\"$P4\"}" >/dev/null; done
@@ -179,7 +183,7 @@ check "half paid isn't paid" yes seen ann '.state.former | length == 1'
 step cem confirm "{\"payout\":\"$P4\",\"from\":\"$B\"}" >/dev/null
 eventually "paid: cem's share is ann's and bea's" 30 seen ann '(.state.former // [] | length == 0) and .total == 100000'
 P6=$(step ann propose '{"what":"dissolve"}')
-step bea vote "{\"proposal\":\"$P6\",\"yes\":true}" >/dev/null
+vote bea $P6 true
 eventually "now they dissolve it" 30 seen ann '.state.ended == "dissolved"'
 eventually "and box is its own again" 30 bash -c "[ \$(docker exec $P-box curl -s -o /dev/null -w '%{http_code}' --unix-socket /run/ratlines/b.sock -X PUT -d '{\"gb\":1,\"for\":[]}' http://agent/offers/storage) -lt 300 ]"
 
