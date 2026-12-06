@@ -842,6 +842,7 @@ func (e *Engine) startWith(dev *mesh.TUNDevice) error {
 		if err == nil {
 			sib := &agent.Siblings{N: s.node, Peer: peer, Anchors: anchors, Logger: e.logger}
 			settings := &agent.Settings{Dir: e.dir, Siblings: sib}
+			go seen.Sync(s.ctx, sib) // a new device learns of the ones that are off
 			go settings.Run(s.ctx)
 			// A phone is mobile: it lets go of the owner key once one of
 			// the owner's stationary machines holds it.

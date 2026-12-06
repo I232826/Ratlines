@@ -22,8 +22,10 @@ type SeenBook struct {
 	Path string // seen.json in the state dir
 	N    *node.Node
 
-	mu  sync.Mutex
-	got map[string]SeenDevice
+	mu     sync.Mutex
+	got    map[string]SeenDevice
+	forgot map[string]time.Time // the owner took these out: not back from siblings with older news
+	self   func() string        // this device's name
 }
 
 // SeenDevice is a device as last seen.
@@ -33,9 +35,77 @@ func (b *SeenBook) load() {
 	if b.got != nil {
 		return
 	}
-	b.got = map[string]SeenDevice{}
+	b.got, b.forgot = map[string]SeenDevice{}, map[string]time.Time{}
 	if raw, err := os.ReadFile(b.Path); err == nil {
 		json.Unmarshal(raw, &b.got)
+	}
+	if raw, err := os.ReadFile(b.forgotPath()); err == nil {
+		json.Unmarshal(raw, &b.forgot)
+	}
+}
+
+func (b *SeenBook) forgotPath() string {
+	return b.Path[:len(b.Path)-len(filepath.Ext(b.Path))] + "-forgotten.json"
+}
+
+// Learn takes in what another of the owner's devices has seen: a device
+// that was off all the time this one has been in the network is listed
+// here too. The later sighting wins.
+func (b *SeenBook) Learn(theirs map[string]SeenDevice) {
+	nw := b.N.Network()
+	self := ""
+	if b.self != nil {
+		self = b.self()
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.load()
+	changed := false
+	for name, t := range theirs {
+		if name == "" || name != t.Name || name == self || t.PublicKey == "" || nw.IsRevoked(t.PublicKey) {
+			continue
+		}
+		if at, ok := b.forgot[name]; ok && !t.LastSeen.After(at) {
+			continue
+		}
+		mine, ok := b.got[name]
+		switch {
+		case !ok:
+		case mine.PublicKey != t.PublicKey && t.LastSeen.After(mine.LastSeen):
+		case mine.PublicKey == t.PublicKey && t.LastSeen.After(mine.LastSeen):
+			if d, on := nw.Device(name); on && d.PublicKey == mine.PublicKey {
+				mine.LastSeen = t.LastSeen // the network's view stays, the sighting is newer
+				t = mine
+			}
+		default:
+			continue
+		}
+		b.got[name] = t
+		changed = true
+	}
+	if changed {
+		b.save()
+	}
+}
+
+// Sync asks the owner's other devices what they've seen, at once (again
+// soon while none answers) and then every ten minutes, until ctx ends; and answers them.
+func (b *SeenBook) Sync(ctx context.Context, sib *Siblings) {
+	sib.Share("/v1/sibling/seen", func() any { return b.All() })
+	for ctx.Err() == nil {
+		heard := false
+		sib.Each(ctx, "/v1/sibling/seen", func(_ string, raw json.RawMessage) {
+			var theirs map[string]SeenDevice
+			if json.Unmarshal(raw, &theirs) == nil {
+				b.Learn(theirs)
+				heard = true
+			}
+		})
+		if heard {
+			sleepCtx(ctx, 10*time.Minute)
+		} else {
+			sleepCtx(ctx, 15*time.Second) // none reachable yet
+		}
 	}
 }
 
@@ -102,6 +172,10 @@ func (b *SeenBook) Forget(name string) error {
 		return fmt.Errorf("no device called %s in the list", name)
 	}
 	delete(b.got, name)
+	b.forgot[name] = time.Now()
+	if raw, err := json.Marshal(b.forgot); err == nil {
+		os.WriteFile(b.forgotPath(), raw, 0o600)
+	}
 	return b.save()
 }
 
@@ -135,6 +209,7 @@ func (b *SeenBook) Run(ctx context.Context) {
 // unreachable() asks).
 func NewSeenBook(n *node.Node, stateDir string) *SeenBook {
 	b := &SeenBook{N: n, Path: filepath.Join(stateDir, "seen.json")}
+	b.self = func() string { return n.Status().Name }
 	seenBook = b
 	return b
 }

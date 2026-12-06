@@ -877,6 +877,7 @@ func main() {
 			}
 			sib.Manage, api.Remote = api.Handler(), sib.ManageRemote
 			sib.ShareRaw("/v1/sibling/agent", agent.ServeAgent)
+			go seen.Sync(ctx, sib) // a new device learns of the ones that are off
 			if peer.DeviceCert().Mobile {
 				// A mobile device: its owner key (if it holds it) signs only
 				// after its owner unlocked it.
