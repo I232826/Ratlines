@@ -3369,7 +3369,7 @@ class MachinesPage(Page):
             if key in uses and not (key == "play" and ps):
                 chips.append(label(word, ("chip",)))
         if not uses:
-            chips.append(label("Nothing shared" if not d.get("mine") else ("Mobile device" if d.get("mobile") else "Nothing offered"), ("dim", "small")))
+            chips.append(label("Nothing offered" if d.get("mine") else "Nothing shared", ("dim", "small")))
         box.append(chips)
         b.set_child(box)
         b.connect("clicked", lambda *_: self.open_machine(d))
@@ -3851,9 +3851,20 @@ class MachinesPage(Page):
         """Someone else's machine (or another of yours): what you can do on it."""
         gives = d.get("gives") or []
         if own and d.get("mobile") and not d.get("self"):
-            # A phone, tablet or laptop of yours: the machine itself (its
-            # autopanic rules, name, roles), no offers.
-            self.machine_section(body, d, f"/machines/{urllib.parse.quote(d['name'], safe='')}/manage")
+            # A laptop or tablet of yours offers like any machine; a phone's
+            # app offers nothing: the machine itself only (its autopanic
+            # rules, name, roles).
+            prefix = f"/machines/{urllib.parse.quote(d['name'], safe='')}/manage"
+            sub = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            body.append(sub)
+
+            def kind():
+                try:
+                    return agent("GET", prefix + "/machine")
+                except ApiError:
+                    return {}
+            run(kind, lambda m: self.machine_section(sub, d, prefix) if m.get("phone") else self.fill_this(d, sub, refresh, prefix=prefix),
+                lambda *_: self.machine_section(sub, d, prefix))
         elif own:
             sub = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
             body.append(sub)
