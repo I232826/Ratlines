@@ -7518,6 +7518,10 @@ class App(Adw.Application):
         apply_appearance(SETTINGS["appearance"])
         apply_burrowfolk()
         Gtk.Window.set_default_icon_name(APP_ID)
+        # No beep at the end of a list or a field (for this app only).
+        gs = Gtk.Settings.get_default()
+        if gs is not None:
+            gs.set_property("gtk-error-bell", False)
         # Run from a checkout: use the fonts next to the app if the
         # installed ones aren't there (install.sh puts them in ~/.local).
         here = os.path.join(os.path.dirname(os.path.realpath(__file__)), "fonts")
