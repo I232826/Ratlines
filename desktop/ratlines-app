@@ -2337,6 +2337,8 @@ class OfferPanel:
             return False
 
         def poll():
+            if not btn.get_root():
+                return False  # the page went away: no more asking
             run(lambda: self.call("GET", "/play/setup"), shown, lambda m, _s: GLib.timeout_add(3000, poll))
             return False
 
@@ -7520,6 +7522,26 @@ def apply_appearance(i, save=False):
         SETTINGS["appearance"] = i
 
 
+def watch_ui_stalls():
+    """When the window hangs for 5 s, where every thread was then goes to
+    ~/.cache/ratlines/stalls.log (the UI thread is the one to look at)."""
+    import faulthandler
+    try:
+        d = os.path.join(GLib.get_user_cache_dir(), "ratlines")
+        os.makedirs(d, exist_ok=True)
+        f = open(os.path.join(d, "stalls.log"), "a")
+    except OSError:
+        return
+    f.write(f"--- started {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+    f.flush()
+
+    def again():
+        faulthandler.dump_traceback_later(5, repeat=False, file=f)
+        return True
+    again()
+    GLib.timeout_add(1000, again)
+
+
 class App(Adw.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
@@ -7529,6 +7551,7 @@ class App(Adw.Application):
         apply_appearance(SETTINGS["appearance"])
         apply_burrowfolk()
         Gtk.Window.set_default_icon_name(APP_ID)
+        watch_ui_stalls()
         # No beep at the end of a list or a field (for this app only).
         gs = Gtk.Settings.get_default()
         if gs is not None:
